@@ -407,13 +407,7 @@ fn facts_block(facts: &Facts, arrival: u64, reduce: bool, t: &theme::Tokens) -> 
     if reduce || arrival <= 1 {
         inner.into_any_element()
     } else {
-        inner
-            .with_animation(
-                ("peek-card-facts-in", arrival),
-                Animation::new(theme::motion::FAST).with_easing(theme::motion::enter),
-                |el, delta| el.opacity(0.35 + 0.65 * delta),
-            )
-            .into_any_element()
+        arrives(("peek-card-facts-in", arrival), inner, Arrival::fade())
     }
 }
 
@@ -525,22 +519,15 @@ fn arriving(card: impl IntoElement + Styled + 'static, arrival: u64, reduce: boo
     if reduce {
         return card.into_any_element();
     }
-    card.with_animation(
-        ("peek-card-in", arrival),
-        Animation::new(theme::motion::FAST).with_easing(theme::motion::enter),
-        |card, delta| {
-            card.opacity(0.35 + 0.65 * delta)
-                .paint_offset(px(0.), px(4. * (1. - delta)))
-        },
-    )
-    .into_any_element()
+    arrives(("peek-card-in", arrival), card, Arrival::from(0., 4.))
 }
 
 impl Render for PeekHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.forget_undrawn(cx);
         if suppressed(cx) {
-            return div().hidden().into_any_element();
+            // A menu has come up where the card was, or a drag has begun: nothing of the card is left over it.
+            return leaves("peek-card", div().hidden()).into_any_element();
         }
         let Some(shown) = self.shown.as_ref() else {
             return div().hidden().into_any_element();
@@ -549,7 +536,11 @@ impl Render for PeekHost {
         let rtl = i18n::is_rtl();
         let (anchor, dx, dy) = placement(rtl, shown.target.element.starts_with("tab-"));
         let reduce = cx.reduce_motion();
-        let card = arriving(card(shown, rtl, reduce, &t, cx), shown.arrival, reduce);
+        // It fades out where it was when the pointer has gone; going to the next thing, it is the next card.
+        let card = leaves(
+            "peek-card",
+            arriving(card(shown, rtl, reduce, &t, cx), shown.arrival, reduce),
+        );
         deferred(
             anchored()
                 .position(shown.at)

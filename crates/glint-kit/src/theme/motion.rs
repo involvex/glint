@@ -18,6 +18,11 @@ pub const FAST: Duration = Duration::from_millis(110);
 pub const BASE: Duration = Duration::from_millis(170);
 /// Big surfaces: dialogs, sheets sliding in.
 pub const SLOW: Duration = Duration::from_millis(240);
+/// Things leaving: a menu closing, a card going. Over before it is looked at.
+pub const LEAVE: Duration = Duration::from_millis(90);
+/// How far along a move already is in the first frame that shows it. That frame is the answer to what was
+/// asked for, so it isn't spent on showing things as they were.
+pub const HEAD_START: Duration = Duration::from_millis(16);
 /// The step into a folder or out of one (`crate::stage`): over before it is noticed as a wait, and the folder
 /// is usable from its first frame.
 pub const DIVE: Duration = Duration::from_millis(190);
@@ -35,6 +40,9 @@ pub const PRESS: f32 = 0.97;
 pub const RECEDE: f32 = 0.988;
 /// How much smaller something that pops in (a menu, a dialog) starts.
 pub const POP: f32 = 0.97;
+/// How much of something that arrives is there in its first frame: enough to read, so no frame is spent on
+/// nothing.
+pub const DIM: f32 = 0.35;
 
 /// The spring the window's content stands back and comes forward on: quick, and it doesn't swing.
 pub const DEPTH_SPRING: gpui_kit::SpringConfig = gpui_kit::SpringConfig::new(420., 38., 1.);
@@ -49,6 +57,30 @@ pub fn enter(t: f32) -> f32 {
 #[must_use]
 pub fn glide(t: f32) -> f32 {
     bezier(0.2, 0.0, 0.0, 1.0, t)
+}
+
+/// How many times as long the stage's flights and what leaves take: one, unless a debug build is asked to slow
+/// them for a look (`GLINT_SLOW_MOTION=8`).
+#[must_use]
+pub fn slowed() -> f32 {
+    // Read once: the environment is set when the process starts.
+    static BY: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *BY.get_or_init(|| {
+        std::env::var("GLINT_SLOW_MOTION")
+            .ok()
+            .filter(|_| cfg!(debug_assertions))
+            .and_then(|by| by.parse::<f32>().ok())
+            .filter(|by| by.is_finite() && *by >= 1.)
+            .unwrap_or(1.)
+    })
+}
+
+/// How much of something that leaves is still there at `t` (0 to 1) of its way out: most of it goes at once,
+/// the last of it gently. What takes its place comes as `1. - going(t)`, so the two are never both in full.
+#[must_use]
+pub fn going(t: f32) -> f32 {
+    let left = 1. - t.clamp(0., 1.);
+    left * left
 }
 
 /// A CSS cubic-bezier timing curve at `t` (0 to 1): solved for the curve's parameter with a few Newton steps.
@@ -170,7 +202,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_notch_over_short_rows_ends_on_a_rows_edge() {
+        use gpui_kit::{px, wheel_end, wheel_rest};
+        let row = px(32.);
+        // Three lines are 100 px, three rows and an eighth: it goes three, down and up.
+        assert_eq!(wheel_rest(px(0.), px(-100.), row), px(-96.));
+        assert_eq!(wheel_rest(px(-96.), px(-100.), row), px(-192.));
+        assert_eq!(wheel_rest(px(-192.), px(100.), row), px(-96.));
+        // From within a row, where a touchpad or the scroll bar left the list.
+        assert_eq!(wheel_rest(px(-110.), px(-100.), row), px(-192.));
+        assert_eq!(wheel_rest(px(-110.), px(100.), row), px(0.));
+        // A line a notch (a setting of Windows), over rows higher than a line: a row all the same.
+        assert_eq!(wheel_rest(px(-44.), px(-33.3), px(44.)), px(-88.));
+        // Sideways: up and down it stays.
+        assert_eq!(wheel_rest(px(-110.), px(0.), row), px(-110.));
+        // A million rows down, where an f32 can't tell every pixel apart.
+        assert_eq!(wheel_rest(px(-32_000_000.), px(-100.), row), px(-32_000_096.));
+        // 500 px show fifteen rows and 20 px of another: with that much room under the last row, the first one in
+        // view is whole.
+        assert_eq!(wheel_end(px(3200.), px(500.), row), px(20.));
+        // Fifteen rows in view, give or take what a layout loses, or all of them: no room.
+        assert_eq!(wheel_end(px(3200.), px(480.), row), px(0.));
+        assert_eq!(wheel_end(px(3200.), px(479.9), row), px(0.));
+        assert_eq!(wheel_end(px(320.), px(500.), row), px(0.));
+    }
+
+    #[test]
     fn leaving_is_quicker_than_arriving() {
-        assert!(HOVER_IN < HOVER_OUT && FAST < BASE && BASE < SLOW);
+        assert!(HOVER_IN < HOVER_OUT && LEAVE < FAST && FAST < BASE && BASE < SLOW);
+        // What leaves is whole at first, gone at the end, and more than half gone a third of the way.
+        assert!((going(0.) - 1.).abs() < 1e-6 && going(1.).abs() < 1e-6);
+        assert!(going(0.33) < 0.5, "{}", going(0.33));
     }
 }

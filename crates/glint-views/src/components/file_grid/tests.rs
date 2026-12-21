@@ -10,7 +10,7 @@ use crate::actions::QuickLook;
 use crate::core_bridge::CallError;
 use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::explorer::{FileOp, NavOptions, ViewMode};
-use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent};
+use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent, DropPlace};
 use crate::testing::{Scratch, under};
 use crate::{drops, testing};
 use glint_model::location::Location;
@@ -192,6 +192,7 @@ impl Env {
 mod ahead;
 mod covers;
 mod marks;
+mod names;
 
 fn plain() -> Rc<Fake> {
     Rc::new(Fake::default())
@@ -1289,14 +1290,9 @@ impl Dragging {
                     paths: self.files.clone(),
                     x,
                     y,
-                    effect: DropEffect::Copy,
                 }
             } else {
-                DropEvent::Over {
-                    x,
-                    y,
-                    effect: DropEffect::Copy,
-                }
+                DropEvent::Over { x, y }
             };
             drops::dispatch(event, &self.answers, window, cx);
             window.render_frame(cx);
@@ -1312,7 +1308,7 @@ impl Dragging {
                     paths: self.files.clone(),
                     x,
                     y,
-                    effect,
+                    drag: testing::drag_for(effect),
                 },
                 &self.answers,
                 window,
@@ -1353,8 +1349,8 @@ fn files_dragged_onto_a_folder_tile_go_into_it_and_onto_the_background_into_the_
         .grid
         .read_with(&env.visual, |grid, cx| grid.drop_words(Path::new(r"C:\x\docs"), cx));
     assert_eq!(
-        (words.copy.as_str(), words.moves.as_str(), words.always_move),
-        ("Copy to %1", "Move to %1", false)
+        (words.copy.as_str(), words.moves.as_str()),
+        ("Copy to %1", "Move to %1")
     );
     files.drop_at(&mut env, docs, DropEffect::Copy);
     assert_eq!(
@@ -1400,9 +1396,9 @@ fn a_drop_that_would_do_nothing_or_that_nothing_can_take_is_refused(cx: &mut Tes
     // A folder dropped into itself.
     let itself = Dragging::new(&[r"C:\x\docs"]);
     assert_eq!(itself.over(&mut env, docs, true), Answer::Refuse);
-    // A refused drop reaches nobody, even if the shell says copy.
+    // A drop there does nothing, even if Windows makes one.
     here.over(&mut env, below, false);
-    here.drop_at(&mut env, below, DropEffect::None);
+    here.drop_at(&mut env, below, DropEffect::Copy);
     assert_eq!(disk.ops(), Vec::<FileOp>::new());
 
     // Outside the grid nothing is answered.
@@ -1417,15 +1413,15 @@ fn a_drop_that_would_do_nothing_or_that_nothing_can_take_is_refused(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn the_recycle_bin_always_moves_and_a_folders_own_name_is_on_the_drag(cx: &mut TestAppContext) {
+fn the_recycle_bin_is_told_from_a_folder_whose_own_name_is_on_the_drag(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let env = env(cx, &disk(0), plain());
     env.grid.read_with(&env.visual, |grid, cx| {
         let bin = grid.drop_words(Path::new(glint_model::paths::RECYCLE_BIN), cx);
-        assert!(bin.always_move);
+        assert_eq!(bin.place, DropPlace::RecycleBin);
         assert_eq!(bin.name, "Recycle Bin");
         let folder = grid.drop_words(Path::new(r"C:\x\docs"), cx);
-        assert!(!folder.always_move);
+        assert_eq!(folder.place, DropPlace::Folder { drive: "C:".into() });
         assert_eq!(folder.name, "docs");
         let arabic = grid.drop_words(Path::new(r"C:\x\تقارير"), cx);
         assert_eq!(arabic.name, "تقارير");
@@ -2029,7 +2025,7 @@ fn a_tiles_picture_is_where_it_is_drawn_and_the_list_is_asked_to_show_what_the_g
     let grid = env.grid.clone();
     let picture = env
         .visual
-        .update(|_, cx| grid.read(cx).picture_of(Path::new("C:\\x\\b.txt")))
+        .update(|_, cx| grid.read(cx).tiles()?.picture_of(Path::new("C:\\x\\b.txt")))
         .expect("the tile is drawn");
     // Where a row's picture flies from is the square the tile's picture is drawn in.
     let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() < 1.5;
@@ -2043,12 +2039,22 @@ fn a_tiles_picture_is_where_it_is_drawn_and_the_list_is_asked_to_show_what_the_g
     );
     assert_eq!(
         env.visual
-            .update(|_, cx| grid.read(cx).picture_of(Path::new("C:\\x\\nothing"))),
+            .update(|_, cx| grid.read(cx).tiles()?.picture_of(Path::new("C:\\x\\nothing"))),
         None
     );
     // With no pointer on a tile, the first tile on screen is what the next view shows first.
     let anchor = env.visual.update(|_, cx| grid.read(cx).anchor_at(None));
     assert_eq!(anchor, Some((PathBuf::from("C:\\x\\docs"), None)));
+    // The grid goes out of sight and lets go of what it drew. Where its tiles were, taken before that, still
+    // answers: the list that takes its place asks only in the frame after.
+    let tiles = env
+        .visual
+        .update(|_, cx| grid.read(cx).tiles())
+        .expect("the tiles are drawn");
+    env.grid.update(&mut env.visual, FileGrid::pause);
+    assert!(env.visual.update(|_, cx| grid.read(cx).tiles()).is_none());
+    assert_eq!(tiles.picture_of(Path::new("C:\\x\\b.txt")), Some(picture));
+    assert_eq!(tiles.first(), Some((PathBuf::from("C:\\x\\docs"), None)));
 }
 
 #[gpui_kit::test]

@@ -61,17 +61,7 @@ impl AddressBar {
                     .border_1()
                     .border_color(t.primary.opacity(0.7))
                     .bg(t.field_focus);
-                omni.child(if cx.reduce_motion() {
-                    layer.into_any_element()
-                } else {
-                    layer
-                        .with_animation(
-                            "address-omni-lit-in",
-                            Animation::new(theme::motion::FAST),
-                            Styled::opacity,
-                        )
-                        .into_any_element()
-                })
+                omni.child(arrives("address-omni-lit-in", layer, Arrival::fade()))
             })
             .when(seen.tab_state.loading, |omni| {
                 omni.child(
@@ -252,20 +242,10 @@ impl AddressBar {
                     .overflow_y_scroll()
                     .children(rows),
             );
-        let panel = if cx.reduce_motion() {
-            panel.into_any_element()
-        } else {
-            panel
-                .with_animation(
-                    "address-suggestions-in",
-                    Animation::new(theme::motion::FAST).with_easing(theme::motion::enter),
-                    |el, delta| {
-                        el.opacity(0.35 + 0.65 * delta)
-                            .paint_scale(theme::motion::POP + (1. - theme::motion::POP) * delta)
-                    },
-                )
-                .into_any_element()
-        };
+        let panel = leaves(
+            "address-suggestions",
+            arrives("address-suggestions-in", panel, Arrival::pop()),
+        );
         deferred(
             div()
                 .absolute()
@@ -517,9 +497,11 @@ impl AddressBar {
                     None
                 }
                 .filter(|&i| this.seen.crumbs.get(i).is_some_and(crumb_takes_files));
-                if let Some(i) = under {
-                    let name = this.seen.crumbs[i].name.clone();
-                    crate::drops::answer(cx, dragdrop::Answer::Accept(crate::drops::into_folder(&name, false)));
+                if let Some(crumb) = under.and_then(|i| this.seen.crumbs.get(i))
+                    && let Some(folder) = crumb_folder(crumb)
+                {
+                    let words = crate::drops::into_folder(crumb.name.clone(), folder);
+                    crate::drops::answer(cx, dragdrop::Answer::Accept(words));
                 }
                 if this.drop_over != under {
                     this.drop_over = under;
@@ -534,10 +516,10 @@ impl AddressBar {
                 let Some(dest) = this.seen.crumbs.get(i).and_then(crumb_folder).map(Path::to_path_buf) else {
                     return;
                 };
-                let Some(action) = crate::drops::action(cx) else {
+                let paths = drop.paths().to_vec();
+                let Some(action) = crate::drops::action(&paths, &dest, cx) else {
                     return;
                 };
-                let paths = drop.paths().to_vec();
                 this.explorer.update(cx, |_, cx| {
                     Explorer::drop_files(paths, &dest, action, cx).detach();
                 });

@@ -100,8 +100,6 @@ struct Light {
     /// Counts the turns, so each one's fade is its own animation.
     turn: usize,
     turned_at: Option<Instant>,
-    was_active: Option<bool>,
-    active_turn: usize,
 }
 
 /// What a pane showed at the last frame: when it changes, the pane's stage flies from the one to the other.
@@ -199,6 +197,9 @@ pub(crate) struct Workspace {
     stages: [Staged; 2],
     /// Where the zoom asked each pane's next view to be (the item it was over), until the frame that brings it.
     anchors: [Option<stage::Anchor>; 2],
+    /// Where each pane's grid drew its tiles when it went out of sight, until the next frame: the list that took
+    /// its place flies its rows from them.
+    tiles_left: [Option<crate::components::file_grid::Tiles>; 2],
     /// The app's own menu opened from Glint's logo mark.
     mark_menu: Option<tab_menu::Popup>,
     /// When the mark menu last dismissed, so clicking its trigger closes it cleanly instead of reopening.
@@ -291,6 +292,7 @@ impl Workspace {
             shown: [None, None],
             stages: Default::default(),
             anchors: [None, None],
+            tiles_left: [None, None],
             mark_menu: None,
             mark_dismissed: None,
             mark_bounds: Rc::default(),
@@ -503,6 +505,7 @@ impl Workspace {
             }
             if let Some(views) = &self.panes[pane] {
                 if self.shown[pane] == Some(Shown::Grid) && now != Some(Shown::Grid) {
+                    self.tiles_left[pane] = views.grid.read(cx).tiles();
                     views.grid.update(cx, FileGrid::pause);
                 }
                 // The Columns view draws the list too: going between the two keeps it.
