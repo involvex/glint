@@ -10759,6 +10759,20 @@ msgstr ""
 "z rozwijaniem podfolderów strzałką"
 
 #: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Cloud drives in the sidebar"
+msgstr "Dyski w chmurze w pasku bocznym"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"The folders of iCloud Drive, Google Drive and others on this PC, under This "
+"PC. A mirrored Google Drive is found only in your user folder"
+msgstr ""
+"Foldery iCloud Drive, Google Drive i innych na tym komputerze, w sekcji Ten "
+"komputer. Google Drive z odbiciem lustrzanym jest szukany tylko w Twoim "
+"folderze użytkownika"
+
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Sidebar"
 msgstr "Pasek boczny"
 
