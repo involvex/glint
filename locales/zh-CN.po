@@ -856,6 +856,10 @@ msgid ""
 "them."
 msgstr "Glint 以只读方式打开压缩包。要更改其中的项目，请先将其复制出来。"
 
+#: crates/glint-core/src/fsx.rs crates/glint-views/src/notices.rs
+msgid "Shared folders are added, renamed and removed on {server} itself"
+msgstr "共享文件夹只能在 {server} 本机上添加、重命名和删除"
+
 #: crates/glint-core/src/fsx.rs
 #: crates/glint-explorer/src/platform/preview_host.rs
 msgid "This file doesn't exist (anymore)."
@@ -894,6 +898,12 @@ msgstr "操作意外失败"
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 msgid "Stopped before it finished"
 msgstr "在完成前停止"
+
+#: crates/glint-core/src/index.rs
+msgid ""
+"A portable Glint uses instant search when an installed Glint has turned it "
+"on. It can't turn it on, update it or turn it off itself."
+msgstr "已安装的 Glint 开启即时搜索后，便携版 Glint 也可以使用它，但自己不能开启、更新或关闭它。"
 
 #. a count of one: {n} is 1
 #: crates/glint-core/src/jq.rs
@@ -1019,24 +1029,28 @@ msgstr "无法读取 {what}（其中包括“{path}”），因此未导出任�
 #. a count of one: {n} is 1
 #: crates/glint-core/src/marks/export.rs
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/mosaic/island.rs
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
+#: crates/glint-views/src/dialogs/remote.rs
 msgid "{n} folder"
 msgstr "{n} 个文件夹"
 
 #. a count other than one: {n} is the number
 #: crates/glint-core/src/marks/export.rs
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/mosaic/island.rs
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
+#: crates/glint-views/src/dialogs/remote.rs
 msgid "{n} folders"
 msgstr "{n} 个文件夹"
 
@@ -1292,8 +1306,10 @@ msgid "Moved, but its marks didn't come along: {why}"
 msgstr "已移动，但其标记未随之带过去：{why}"
 
 #: crates/glint-core/src/remote/smb.rs
-msgid "Which share? Its address goes in the connection, as \\\\server\\share"
-msgstr "哪个共享？请在连接中填写其地址，格式为 \\\\server\\share"
+msgid ""
+"Which server or share? Its address goes in the connection, as \\\\server or "
+"\\\\server\\share"
+msgstr "哪个服务器或共享？请在连接中填写其地址，格式为 \\\\server 或 \\\\server\\share"
 
 #: crates/glint-core/src/remote/smb.rs
 msgid ""
@@ -1308,8 +1324,16 @@ msgid ""
 msgstr "Glint 无法读取它在凭据管理器中为 {share} 保存的密码：{error}"
 
 #: crates/glint-core/src/remote/smb.rs
+msgid "Glint has no password for {share} on this PC"
+msgstr "Glint 在此电脑上没有 {share} 的密码"
+
+#: crates/glint-core/src/remote/smb.rs
 msgid "{server} didn't take that user name and password"
 msgstr "{server} 未接受该用户名和密码"
+
+#: crates/glint-core/src/remote/smb.rs
+msgid "{server} doesn't show that account what it shares"
+msgstr "{server} 不向该账户显示它共享的内容"
 
 #: crates/glint-core/src/remote/smb.rs
 msgid "{server} doesn't let that account into “{name}”"
@@ -1479,6 +1503,12 @@ msgstr "Windows 找不到程序 {name}"
 #: crates/glint-core/src/shell/error.rs
 msgid "Only a drive with a letter can be ejected"
 msgstr "只能弹出有驱动器号的驱动器"
+
+#: crates/glint-core/src/shell/error.rs
+msgid ""
+"Glint is running from this drive. Quit Glint, then eject the drive in File "
+"Explorer."
+msgstr "Glint 正从此驱动器运行。请退出 Glint，然后在文件资源管理器中弹出该驱动器。"
 
 #: crates/glint-core/src/shell/error.rs
 msgid "Windows didn't eject it: something on it may still be open"
@@ -1895,7 +1925,7 @@ msgstr "{n} 个项目的标记未随之带过去。第一个是“{name}”：{w
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/pane.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "This PC"
@@ -1920,7 +1950,7 @@ msgstr "回收站"
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/address_bar/roots.rs
 #: crates/glint-views/src/components/preview/pane.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/sidebar/hidden.rs
 #: crates/glint-views/src/components/sidebar/rows.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
@@ -1932,6 +1962,7 @@ msgstr "最近"
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/address_bar/roots.rs
 #: crates/glint-views/src/components/preview/pane.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/sidebar/hidden.rs
 #: crates/glint-views/src/components/sidebar/rows.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
@@ -2021,8 +2052,12 @@ msgstr "Glint 在 Windows 的“启动应用”中被关闭（设置 → 应用 
 msgid "Windows doesn't let Glint start when you sign in"
 msgstr "Windows 不允许 Glint 在登录时启动"
 
+#: crates/glint-explorer/src/platform/tray.rs
+msgid "Glint (portable)"
+msgstr "Glint（便携版）"
+
 #: crates/glint-explorer/src/platform/tray.rs crates/glint-ui/src/about.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/dialogs/marks_export.rs
 msgid "Glint"
@@ -2042,14 +2077,14 @@ msgstr "快速搜索"
 msgid "Quit Glint"
 msgstr "退出 Glint"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
 #: crates/glint-views/src/components/preview/frame.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
-#: crates/glint-views/src/components/tab_strip/draw.rs
+#: crates/glint-views/src/components/sidebar/groups.rs
 #: crates/glint-views/src/dialogs/password.rs
 #: crates/glint-views/src/dialogs/versions.rs crates/glint-views/src/notices.rs
 msgid "Open"
@@ -2061,6 +2096,7 @@ msgstr "打开"
 #: crates/glint-views/src/components/menus/item/submenus.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "Quick Look"
 msgstr "快速预览"
@@ -2210,7 +2246,7 @@ msgstr "隐藏的项目"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/preview/pane.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Preview pane"
 msgstr "预览窗格"
@@ -2253,6 +2289,7 @@ msgid ""
 msgstr "冻结顺序：文件变化时保持此文件夹列表不动（再次：重新排序一次）"
 
 #: crates/glint-kit/src/actions.rs crates/glint-model/src/wallpaper.rs
+#: crates/glint-views/src/components/address_bar/panes.rs
 msgid "Grid"
 msgstr "网格"
 
@@ -2350,6 +2387,23 @@ msgid "Swap the panes"
 msgstr "交换两个窗格"
 
 #: crates/glint-kit/src/actions.rs
+msgid "The pane on that side"
+msgstr "该方向上的窗格"
+
+#: crates/glint-kit/src/actions.rs
+msgid "Move the pane to that side"
+msgstr "将窗格移到该方向"
+
+#: crates/glint-kit/src/actions.rs
+msgid "Give the pane the whole room (again: put it back)"
+msgstr "让窗格占满全部空间（再按一次：还原）"
+
+#: crates/glint-kit/src/actions.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Arrange the panes another way"
+msgstr "换一种方式排列窗格"
+
+#: crates/glint-kit/src/actions.rs
 msgid "Match case, inside files"
 msgstr "区分大小写，文件内容内"
 
@@ -2363,6 +2417,7 @@ msgstr "正则表达式，文件内容内"
 
 #: crates/glint-kit/src/actions.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/frame.rs
 #: crates/glint-views/src/components/settings/mod.rs
 #: crates/glint-views/src/components/settings/transfer.rs
 msgid "Settings"
@@ -2401,6 +2456,10 @@ msgid "Scroll it down"
 msgstr "向下滚动"
 
 #: crates/glint-kit/src/actions.rs
+msgid "Go back or on in a video or a song"
+msgstr "在视频或歌曲中后退或前进"
+
+#: crates/glint-kit/src/actions.rs
 msgid "The menu of what's previewed (or the menu key)"
 msgstr "预览项的菜单（或菜单键）"
 
@@ -2428,6 +2487,16 @@ msgstr "在两个文件中查找文本"
 #: crates/glint-kit/src/kit/edit_menu.rs
 msgid "Redo"
 msgstr "重做"
+
+#: crates/glint-kit/src/kit.rs
+#: crates/glint-views/src/components/pane_bars/mod.rs
+#: crates/glint-views/src/components/preview/frame/menu.rs
+#: crates/glint-views/src/components/preview/frame.rs
+#: crates/glint-views/src/dialogs/marks_export.rs
+#: crates/glint-views/src/dialogs/marks_import/happened.rs
+#: crates/glint-views/src/dialogs/marks_import.rs
+msgid "Close"
+msgstr "关闭"
 
 #: crates/glint-kit/src/kit.rs
 msgid "{free} free of {total}"
@@ -2702,6 +2771,11 @@ msgstr "文件夹"
 msgid "File"
 msgstr "文件"
 
+#: crates/glint-model/src/format.rs crates/glint-model/src/groups.rs
+#: crates/glint-views/src/dialogs/history/words.rs
+msgid "Yesterday"
+msgstr "昨天"
+
 #: crates/glint-model/src/format.rs
 msgid "Today {time}"
 msgstr "今天 {time}"
@@ -2711,41 +2785,41 @@ msgid "Yesterday {time}"
 msgstr "昨天 {time}"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Small"
 msgstr "小"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Medium"
 msgstr "中"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Large"
 msgstr "大"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Extra large"
 msgstr "特大"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Huge"
 msgstr "巨大"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Enormous"
 msgstr "极大"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Gigantic"
 msgstr "最大"
 
@@ -2765,11 +2839,6 @@ msgstr "更晚"
 #: crates/glint-views/src/dialogs/history/words.rs
 msgid "Today"
 msgstr "今天"
-
-#: crates/glint-model/src/groups.rs
-#: crates/glint-views/src/dialogs/history/words.rs
-msgid "Yesterday"
-msgstr "昨天"
 
 #: crates/glint-model/src/groups.rs
 msgid "Earlier this week"
@@ -2866,6 +2935,10 @@ msgid "A drive itself can't be marked"
 msgstr "驱动器本身无法添加标记"
 
 #: crates/glint-model/src/marks/mod.rs
+msgid "A shared folder itself can't be marked"
+msgstr "共享文件夹本身无法添加标记"
+
+#: crates/glint-model/src/marks/mod.rs
 msgid "A label's name can be {max} bytes at most"
 msgstr "颜色标签的名称最多 {max} 个字节"
 
@@ -2898,7 +2971,7 @@ msgid ""
 msgstr "导入已停止，因为无法保留之前的标记以便撤回：{message}"
 
 #: crates/glint-model/src/paths.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Home"
 msgstr "主页"
@@ -3131,12 +3204,17 @@ msgid "Install"
 msgstr "安装"
 
 #: crates/glint-ui/src/about.rs
-msgid "Download the installer from GitHub"
-msgstr "从 GitHub 下载安装程序"
+msgid ""
+"Get Glint-portable.zip, quit Glint, and unpack the zip over Glint's folder"
+msgstr "下载 Glint-portable.zip，退出 Glint，然后将压缩包解压并覆盖到 Glint 所在的文件夹"
 
 #: crates/glint-ui/src/about.rs crates/glint-ui/src/updater/view.rs
 msgid "Download"
 msgstr "下载"
+
+#: crates/glint-ui/src/about.rs
+msgid "Download the installer from GitHub"
+msgstr "从 GitHub 下载安装程序"
 
 #: crates/glint-ui/src/about.rs
 msgid "You have the latest version"
@@ -3237,6 +3315,7 @@ msgstr "全部速查表：任意位置按 F1 或 Ctrl+/"
 
 #: crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/preview/frame.rs
+#: crates/glint-views/src/dialogs/history/chrome.rs
 #: crates/glint-views/src/dialogs/versions.rs crates/glint-views/src/notices.rs
 msgid "Show"
 msgstr "显示"
@@ -3252,6 +3331,32 @@ msgstr "版本、工具和即时搜索状态，用于粘贴到错误报告"
 #: crates/glint-ui/src/about.rs
 msgid "Copy diagnostics"
 msgstr "复制诊断"
+
+#: crates/glint-ui/src/about.rs crates/glint-ui/src/startup.rs
+msgid "Changes won't be saved"
+msgstr "更改不会被保存"
+
+#: crates/glint-ui/src/about.rs
+msgid ""
+"A portable Glint keeps everything here. To back it up or take it along, copy "
+"the folder Glint is in"
+msgstr "便携版 Glint 将所有内容保存在这里。要备份或带走它，请复制 Glint 所在的文件夹"
+
+#: crates/glint-ui/src/about.rs
+msgid ""
+"The .portable file beside Glint doesn't count, as an installer looks after "
+"this copy. The portable one is Glint-portable.zip, on GitHub"
+msgstr ""
+"Glint 旁边的 .portable 文件不起作用，因为此副本由安装程序管理。便携版是 GitHub 上的 Glint-portable.zip"
+
+#: crates/glint-ui/src/about.rs
+msgid "Open the settings folder"
+msgstr "打开设置文件夹"
+
+#: crates/glint-ui/src/about.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Settings folder"
+msgstr "设置文件夹"
 
 #: crates/glint-ui/src/about.rs
 msgid "Reset settings"
@@ -3359,6 +3464,12 @@ msgid "Archives are read-only"
 msgstr "压缩包为只读"
 
 #: crates/glint-ui/src/startup/toasts.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/menus/item.rs
+msgid "Shared by {server}"
+msgstr "由 {server} 共享"
+
+#: crates/glint-ui/src/startup/toasts.rs
 #: crates/glint-views/src/dialogs/versions.rs
 msgid "Couldn't open “{name}”"
 msgstr "无法打开“{name}”"
@@ -3453,9 +3564,8 @@ msgid "Glint couldn't write them out as text."
 msgstr "Glint 无法将它们写成文本。"
 
 #: crates/glint-ui/src/startup.rs
-#: crates/glint-views/src/components/settings/transfer.rs
-msgid "Couldn't write the settings file: {reason}"
-msgstr "无法写入设置文件：{reason}"
+msgid "Couldn't write in {folder}: {reason}"
+msgstr "无法写入 {folder}：{reason}"
 
 #: crates/glint-ui/src/startup.rs
 #: crates/glint-views/src/components/settings/transfer.rs
@@ -3469,18 +3579,30 @@ msgid ""
 msgstr "Glint 无法在设置更改时随即保存。它们会在 Glint 退出时保存。"
 
 #: crates/glint-ui/src/startup.rs
-msgid ""
-"Glint started with its defaults and left the file as it is. What you change "
-"now won't be saved."
-msgstr "Glint 以默认值启动，并将该文件原样保留。你现在所做的更改不会被保存。"
+msgid "Glint started with its defaults and kept the old file as {name}."
+msgstr "Glint 以默认值启动，并将旧文件保留为 {name}。"
 
 #: crates/glint-ui/src/startup.rs
 msgid "Your saved settings couldn't be read"
 msgstr "无法读取你保存的设置"
 
 #: crates/glint-ui/src/startup.rs
-msgid "Glint started with its defaults and kept the old file as {name}."
-msgstr "Glint 以默认值启动，并将旧文件保留为 {name}。"
+msgid ""
+"Glint started with its defaults and left the file as it is. What you change "
+"now won't be saved."
+msgstr "Glint 以默认值启动，并将该文件原样保留。你现在所做的更改不会被保存。"
+
+#: crates/glint-ui/src/startup.rs
+msgid ""
+"This portable Glint is also open elsewhere, on this PC or on another one, "
+"and that one does the saving. To save here, close it there and start Glint "
+"again."
+msgstr ""
+"此便携版 Glint 也在别处打开，可能在这台电脑上，也可能在另一台电脑上，更改只在那里保存。若要在这里保存，请先关闭那一个，再重新启动 Glint。"
+
+#: crates/glint-ui/src/startup.rs
+msgid "Glint can't write in {folder}."
+msgstr "Glint 无法写入 {folder}。"
 
 #: crates/glint-ui/src/startup.rs
 msgid "Close Glint?"
@@ -3762,6 +3884,7 @@ msgstr "新建窗口"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/settings/cleanup.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid "Clean up"
 msgstr "清理"
 
@@ -3970,14 +4093,6 @@ msgstr "{n} 个路径"
 #: crates/glint-views/src/components/preview/pdf/copy.rs
 msgid "Copied"
 msgstr "已复制"
-
-#: crates/glint-views/src/components/address_bar/field.rs
-msgid "The left pane: F6 for the right one"
-msgstr "左窗格：按 F6 转到右窗格"
-
-#: crates/glint-views/src/components/address_bar/field.rs
-msgid "The right pane: F6 for the left one"
-msgstr "右窗格：按 F6 转到左窗格"
 
 #: crates/glint-views/src/components/address_bar/field.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -4189,6 +4304,72 @@ msgstr "后退到 {place}（Alt+←）"
 msgid "Forward to {place} (Alt+Right)"
 msgstr "前进到 {place}（Alt+→）"
 
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/dialogs/compare_files/pictures.rs
+#: crates/glint-views/src/dialogs/compare_files/text/body.rs
+msgid "Side by side"
+msgstr "并排"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "One above the other"
+msgstr "上下排列"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "One large, the others beside it"
+msgstr "一个大窗格，其余在旁边"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "Spiral"
+msgstr "螺旋"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Even out the panes"
+msgstr "均分窗格"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Show all the panes"
+msgstr "显示所有窗格"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Zoom this pane"
+msgstr "放大此窗格"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/sidebar/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Unpin group"
+msgstr "取消固定组"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Pin group"
+msgstr "固定组"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Ungroup"
+msgstr "取消分组"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "Arrange the panes ({0})"
+msgstr "排列窗格（{0}）"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "Arrange the panes"
+msgstr "排列窗格"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/wallpaper.rs
+msgid "Panes"
+msgstr "窗格"
+
 #: crates/glint-views/src/components/address_bar/search.rs
 msgid "of a type (ext:jpg,png for more)"
 msgstr "某类型（ext:jpg,png 表示多个）"
@@ -4257,6 +4438,7 @@ msgstr "在 Windows 对话框中查看更多"
 #: crates/glint-views/src/components/preview/frame/find.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Find"
 msgstr "查找"
 
@@ -4321,17 +4503,7 @@ msgstr "更多"
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/copy_queue/mod.rs
 #: crates/glint-views/src/components/settings/transfer.rs
-#: crates/glint-views/src/components/sidebar/pins.rs
-#: crates/glint-views/src/components/sidebar/tag_dialogs.rs
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-#: crates/glint-views/src/dialogs/comment.rs
-#: crates/glint-views/src/dialogs/marks_export.rs
-#: crates/glint-views/src/dialogs/marks_import.rs
 #: crates/glint-views/src/dialogs/mod.rs
-#: crates/glint-views/src/dialogs/password.rs
-#: crates/glint-views/src/dialogs/remote.rs
-#: crates/glint-views/src/dialogs/tags/dialog.rs
 #: crates/glint-views/src/dialogs/versions.rs
 msgid "Cancel"
 msgstr "取消"
@@ -4453,6 +4625,11 @@ msgid "Basket: {summary}"
 msgstr "收集篮：{summary}"
 
 #: crates/glint-views/src/components/basket_drawer.rs
+#: crates/glint-views/src/components/command_bar/mod.rs
+msgid "Basket"
+msgstr "收集篮"
+
+#: crates/glint-views/src/components/basket_drawer.rs
 msgid "Clear"
 msgstr "清除"
 
@@ -4470,17 +4647,8 @@ msgid "Close the basket (Esc)"
 msgstr "关闭收集篮（Esc）"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-msgid "Compare needs exactly two files in the basket"
-msgstr "比较需要收集篮中恰好两个文件"
-
-#: crates/glint-views/src/components/basket_drawer.rs
 msgid "Open a folder here first: it takes what the basket holds"
 msgstr "请先在此打开一个文件夹：它会接收收集篮中的内容"
-
-#: crates/glint-views/src/components/basket_drawer.rs
-#: crates/glint-views/src/components/command_bar/menus.rs
-msgid "Batch rename"
-msgstr "批量重命名"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -4491,11 +4659,8 @@ msgid "Compare"
 msgstr "比较"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-#: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/preview/pane/several.rs
-#: crates/glint-views/src/components/status_bar/pieces.rs
-msgid "Zip"
-msgstr "压缩"
+msgid "Compare needs exactly two files in the basket"
+msgstr "比较需要收集篮中恰好两个文件"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
@@ -4508,13 +4673,20 @@ msgid "Copy here"
 msgstr "复制到这里"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-msgid "Drag any row to take all of it out of the window"
-msgstr "拖动任意一行可将其全部移出窗口"
+#: crates/glint-views/src/components/command_bar/menus.rs
+msgid "Batch rename"
+msgstr "批量重命名"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-#: crates/glint-views/src/components/command_bar/mod.rs
-msgid "Basket"
-msgstr "收集篮"
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/preview/pane/several.rs
+#: crates/glint-views/src/components/status_bar/pieces.rs
+msgid "Zip"
+msgstr "压缩"
+
+#: crates/glint-views/src/components/basket_drawer.rs
+msgid "Drag any row to take all of it out of the window"
+msgstr "拖动任意一行可将其全部移出窗口"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 msgid "In the basket ({n})"
@@ -4583,8 +4755,8 @@ msgstr "恢复：将选中项放回各自被删除的文件夹"
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid ""
 "Empty the Recycle Bin: everything in it, on every drive, deleted for good "
-"(Windows asks first)"
-msgstr "清空回收站：彻底删除其中所有驱动器上的所有内容（Windows 会先询问）"
+"(Glint asks first)"
+msgstr "清空回收站：彻底删除其中所有驱动器上的所有内容（Glint 会先询问）"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -4860,7 +5032,7 @@ msgstr "磁贴大小"
 #: crates/glint-views/src/components/file_grid/empty.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Show hidden items"
 msgstr "显示隐藏项目"
@@ -4868,7 +5040,6 @@ msgstr "显示隐藏项目"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/preview/frame.rs
-#: crates/glint-views/src/dialogs/compare_files/dialog.rs
 msgid "Compare “{a}” and “{b}”"
 msgstr "比较“{a}”和“{b}”"
 
@@ -4967,7 +5138,7 @@ msgid "New"
 msgstr "新建"
 
 #: crates/glint-views/src/components/command_bar/mod.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Tile size in the grid"
 msgstr "网格中的磁贴大小"
@@ -5094,6 +5265,7 @@ msgid "Couldn't compare deeper: {error}"
 msgstr "无法更深入比较：{error}"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
 msgid "Compare options"
 msgstr "比较选项"
 
@@ -5110,6 +5282,7 @@ msgid "Selected across panes:"
 msgstr "跨窗格选中："
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
+#: crates/glint-views/src/dialogs/compare_files/dialog.rs
 msgid "Compare files"
 msgstr "比较文件"
 
@@ -5137,6 +5310,18 @@ msgid "Open a folder in the other pane to compare"
 msgstr "在另一窗格中打开一个文件夹以进行比较"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
+msgid "Sync {n} →"
+msgstr "同步 {n} →"
+
+#: crates/glint-views/src/components/compare_bar/mod.rs
+msgid "← Sync {n}"
+msgstr "← 同步 {n}"
+
+#: crates/glint-views/src/components/compare_bar/mod.rs
+msgid "Sync {n}"
+msgstr "同步 {n}"
+
+#: crates/glint-views/src/components/compare_bar/mod.rs
 msgid "Stop comparing panes"
 msgstr "停止比较窗格"
 
@@ -5152,14 +5337,6 @@ msgstr "选择差异（{n}）"
 #: crates/glint-views/src/components/compare_bar/mod.rs
 msgid "Select all items that differ in this pane"
 msgstr "选择此窗格中所有不同的项目"
-
-#: crates/glint-views/src/components/compare_bar/mod.rs
-msgid "Sync {n} →"
-msgstr "同步 {n} →"
-
-#: crates/glint-views/src/components/compare_bar/mod.rs
-msgid "← Sync {n}"
-msgstr "← 同步 {n}"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
 msgid "Copy what's missing or newer here, in subfolders too, to the other pane"
@@ -5479,6 +5656,10 @@ msgid ""
 "click."
 msgstr "{who} 用时 {duration} 绘制了此文件夹；点击后 {shown} 显示到屏幕。"
 
+#: crates/glint-views/src/components/disk_usage/mod.rs
+msgid "mapped in {duration}"
+msgstr "用时 {duration} 绘制"
+
 #: crates/glint-views/src/components/disk_usage/model.rs
 msgid "Glint's engine isn't ready yet"
 msgstr "Glint 的引擎尚未就绪"
@@ -5486,6 +5667,10 @@ msgstr "Glint 的引擎尚未就绪"
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "What grew"
 msgstr "增长的内容"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Color map by"
+msgstr "颜色映射依据"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "Color tiles by file type (T)"
@@ -5510,10 +5695,6 @@ msgid ""
 "Color tiles by what grew in the last day, week or month, from the instant "
 "search index's daily marks (T)"
 msgstr "按最近一天、一周或一个月的增长给磁贴着色，来自即时搜索索引的每日记录（T）"
-
-#: crates/glint-views/src/components/disk_usage/view.rs
-msgid "Color map by"
-msgstr "颜色映射依据"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "tiles"
@@ -5598,10 +5779,6 @@ msgstr "压缩包内不会有增长。"
 msgid "Windows asks for administrator approval"
 msgstr "Windows 会请求管理员批准"
 
-#: crates/glint-views/src/components/disk_usage/view.rs
-msgid "What grew in the last"
-msgstr "最近的增长"
-
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "{n} day"
@@ -5611,6 +5788,10 @@ msgstr "{n} 天"
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "{n} days"
 msgstr "{n} 天"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "What grew in the last"
+msgstr "最近的增长"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "Couldn't map “{title}”"
@@ -5669,7 +5850,7 @@ msgstr "0%"
 #: crates/glint-views/src/components/disk_usage/words.rs
 #: crates/glint-views/src/components/preview/player/draw.rs
 #: crates/glint-views/src/components/preview/toolbar.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/level.rs
 #: crates/glint-views/src/components/this_pc/mod.rs
 #: crates/glint-views/src/components/this_pc/tiles.rs
@@ -5781,7 +5962,6 @@ msgstr "搜索结果"
 #: crates/glint-views/src/components/file_grid/body.rs
 #: crates/glint-views/src/components/file_list/mod.rs
 #: crates/glint-views/src/components/settings/custom_menu.rs
-#: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "Files"
@@ -5854,7 +6034,7 @@ msgstr "图库显示“图片”和“视频”中的内容，以及你加入的
 
 #: crates/glint-views/src/components/file_grid/empty.rs
 #: crates/glint-views/src/components/file_list/states.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/wallpaper.rs
 msgid "Add a folder"
 msgstr "添加文件夹"
@@ -5943,6 +6123,7 @@ msgstr "日期"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/settings/custom_menu.rs
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 #: crates/glint-views/src/dialogs/remote.rs
 msgid "Name"
 msgstr "名称"
@@ -6037,7 +6218,7 @@ msgid "Compressed in a way Glint can't read"
 msgstr "以 Glint 无法读取的方式压缩"
 
 #: crates/glint-views/src/components/file_list/asks.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "A folder for the gallery"
 msgstr "用于图库的文件夹"
 
@@ -6110,7 +6291,6 @@ msgid "In comments"
 msgstr "在注释中"
 
 #: crates/glint-views/src/components/file_list/cells.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "Inside files"
 msgstr "在文件内部"
 
@@ -6261,12 +6441,6 @@ msgid "Sign in to {server}"
 msgstr "登录到 {server}"
 
 #: crates/glint-views/src/components/file_list/states.rs
-msgid ""
-"{server} wants a user name and password for “{share}”. Glint keeps them in "
-"Windows Credential Manager and signs in by itself from then on."
-msgstr "{server} 需要“{share}”的用户名和密码。Glint 会将它们保存在 Windows 凭据管理器中，之后自动登录。"
-
-#: crates/glint-views/src/components/file_list/states.rs
 msgid "Sign in…"
 msgstr "登录…"
 
@@ -6375,9 +6549,46 @@ msgstr "{server} 没有响应"
 
 #: crates/glint-views/src/components/file_list/states.rs
 msgid ""
+"It may be asleep, switched off, or on another network. What it shares shows "
+"as soon as it answers."
+msgstr "它可能处于睡眠状态、已关机或位于其他网络。一有响应，它共享的内容就会显示。"
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
 "It may be asleep, switched off, or on another network. “{share}” opens as "
 "soon as {server} answers."
 msgstr "它可能处于睡眠状态、已关机或位于其他网络。{server} 一有响应，“{share}”就会打开。"
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"Glint knows your user name for “{share}”, but no password is kept on this "
+"PC. Type it to sign in."
+msgstr "Glint 知道你在“{share}”上的用户名，但此电脑上没有保存密码。请输入密码以登录。"
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password. A portable Glint keeps the password "
+"until you sign out of Windows, and never in its folder."
+msgstr "{server} 需要用户名和密码。便携版 Glint 会将密码保留到你注销 Windows 为止，且绝不会保存在自己的文件夹中。"
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password for “{share}”. A portable Glint "
+"keeps the password until you sign out of Windows, and never in its folder."
+msgstr ""
+"{server} 需要“{share}”的用户名和密码。便携版 Glint 会将密码保留到你注销 Windows 为止，且绝不会保存在自己的文件夹中。"
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password. Glint keeps them in Windows "
+"Credential Manager and signs in by itself from then on."
+msgstr "{server} 需要用户名和密码。Glint 会将它们保存在 Windows 凭据管理器中，之后自动登录。"
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password for “{share}”. Glint keeps them in "
+"Windows Credential Manager and signs in by itself from then on."
+msgstr "{server} 需要“{share}”的用户名和密码。Glint 会将它们保存在 Windows 凭据管理器中，之后自动登录。"
 
 #: crates/glint-views/src/components/file_list/states.rs
 msgid ""
@@ -6556,6 +6767,22 @@ msgid "Star"
 msgstr "星形"
 
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/mod.rs
+msgid "Nothing changes inside an archive"
+msgstr "压缩包内无任何更改"
+
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/mod.rs
+msgid "Windows keeps this folder closed"
+msgstr "Windows 关闭了此文件夹"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Not while a search's results are shown"
+msgstr "显示搜索结果时不可用"
+
+#: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 msgid "Unpin from sidebar"
 msgstr "从侧边栏取消固定"
@@ -6567,8 +6794,21 @@ msgid "Pin to sidebar"
 msgstr "固定到侧边栏"
 
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/sidebar/groups.rs
 msgid "Rename in sidebar…"
 msgstr "在侧边栏中重命名…"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Move to Quick access"
+msgstr "移到快速访问"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Move to Pinned"
+msgstr "移到“固定”"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Move to Network"
+msgstr "移到“网络”"
 
 #: crates/glint-views/src/components/menus/folder.rs
 msgid "Move up in sidebar"
@@ -6599,6 +6839,14 @@ msgstr "没有可撤销的"
 #: crates/glint-views/src/components/menus/item/rows.rs
 msgid "Paste into folder"
 msgstr "粘贴到文件夹"
+
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/components/mosaic/island.rs
+#: crates/glint-views/src/components/mosaic/zone.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Open side by side"
+msgstr "并排打开"
 
 #: crates/glint-views/src/components/menus/folder.rs
 msgid "Edit the connection…"
@@ -6676,22 +6924,6 @@ msgstr "升序"
 #: crates/glint-views/src/components/menus/folder.rs
 msgid "Descending"
 msgstr "降序"
-
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
-#: crates/glint-views/src/components/menus/mod.rs
-msgid "Nothing changes inside an archive"
-msgstr "压缩包内无任何更改"
-
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
-#: crates/glint-views/src/components/menus/mod.rs
-msgid "Windows keeps this folder closed"
-msgstr "Windows 关闭了此文件夹"
-
-#: crates/glint-views/src/components/menus/folder.rs
-msgid "Not while a search's results are shown"
-msgstr "显示搜索结果时不可用"
 
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/more.rs
@@ -6935,11 +7167,6 @@ msgstr "用其应用打开"
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Open in the other pane"
 msgstr "在另一窗格中打开"
-
-#: crates/glint-views/src/components/menus/item/rows.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Open side by side"
-msgstr "并排打开"
 
 #: crates/glint-views/src/components/menus/item/rows.rs
 msgid "Open with {editor}"
@@ -7223,6 +7450,10 @@ msgstr "快捷操作"
 msgid "Nothing in this menu matches"
 msgstr "此菜单中无匹配项"
 
+#: crates/glint-views/src/components/mosaic/mod.rs
+msgid "Resize the panes"
+msgstr "调整窗格大小"
+
 #: crates/glint-views/src/components/palette/commands/files.rs
 msgid "Compress the selection to a zip file"
 msgstr "将选中项压缩为 zip 文件"
@@ -7459,9 +7690,8 @@ msgid "Open the other pane's folder here"
 msgstr "在此处打开另一窗格的文件夹"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Even out the panes"
-msgstr "均分两个窗格"
+msgid "Zoom this pane, or put it back"
+msgstr "放大此窗格，或将其还原"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Extract the file next to the archive"
@@ -7557,7 +7787,7 @@ msgid "Next wallpaper"
 msgstr "下一张壁纸"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/sidebar/edit.rs
 #: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Edit sidebar"
@@ -7696,18 +7926,6 @@ msgid "Keep this search in the sidebar, to run it again with one click"
 msgstr "将此搜索保留在侧边栏，以便一键重新运行"
 
 #: crates/glint-views/src/components/pane_bars/mod.rs
-#: crates/glint-views/src/components/preview/frame/menu.rs
-#: crates/glint-views/src/components/preview/frame.rs
-#: crates/glint-views/src/dialogs/history.rs
-#: crates/glint-views/src/dialogs/marks_export.rs
-#: crates/glint-views/src/dialogs/marks_import/happened.rs
-#: crates/glint-views/src/dialogs/marks_import.rs
-#: crates/glint-views/src/dialogs/timeline/chrome.rs
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "Close"
-msgstr "关闭"
-
-#: crates/glint-views/src/components/pane_bars/mod.rs
 msgid "Back to the folder (Esc)"
 msgstr "返回文件夹（Esc）"
 
@@ -7795,6 +8013,21 @@ msgstr "已将 {n} 项的标记移入文件"
 #: crates/glint-views/src/components/pane_head/mod.rs
 msgid "About this folder"
 msgstr "关于此文件夹"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Show all the panes ({0})"
+msgstr "显示所有窗格（{0}）"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Zoom this pane ({0})"
+msgstr "放大此窗格（{0}）"
+
+#: crates/glint-views/src/components/pane_head/tiled.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close this pane"
+msgstr "关闭此窗格"
 
 #: crates/glint-views/src/components/pane_path/mod.rs
 msgid "Path of this pane"
@@ -8787,14 +9020,12 @@ msgid "Checks"
 msgstr "棋盘格"
 
 #: crates/glint-views/src/components/preview/picture.rs
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Dark"
 msgstr "深色"
 
 #: crates/glint-views/src/components/preview/picture.rs
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Light"
 msgstr "浅色"
 
@@ -8901,6 +9132,11 @@ msgstr "播放器控件"
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Seek"
 msgstr "进度"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/preview/player/draw.rs
+msgid "In Quick Look, {0} and {1} go back and on"
+msgstr "在快速预览中，{0} 和 {1} 可后退和前进"
 
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Volume"
@@ -9236,6 +9472,7 @@ msgid "Type part of a name. Filters work too: ext:pdf, size:>10mb, dm:7d"
 msgstr "输入名称的一部分。筛选器也可用：ext:pdf、size:>10mb、dm:7d"
 
 #: crates/glint-views/src/components/quick_search/mod.rs
+#: crates/glint-views/src/components/settings/frame.rs
 msgid "Nothing found"
 msgstr "未找到任何内容"
 
@@ -9334,6 +9571,82 @@ msgstr "拍摄于 {date}"
 msgid "It doesn't say when it was taken: modified {date}"
 msgstr "它没有记录拍摄时间：修改于 {date}"
 
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/overview.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Theme"
+msgstr "主题"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Accent color"
+msgstr "强调色"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Glint's pink, or the color chosen in Windows"
+msgstr "Glint 的粉色，或 Windows 中选择的颜色"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Windows"
+msgstr "Windows"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Backdrop"
+msgstr "背景"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Mica needs Windows 11: the window stays solid here"
+msgstr "Mica 需要 Windows 11：此处窗口保持纯色"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"Windows 11's Mica behind the title bar and the sidebar, as in File Explorer"
+msgstr "Windows 11 的 Mica 位于标题栏和侧边栏之后，如文件资源管理器"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Mica"
+msgstr "Mica"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Solid"
+msgstr "纯色"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Interface size"
+msgstr "界面大小"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"Text, icons and the space around them, on top of the scale set in Windows"
+msgstr "文本、图标及其周围的间距，在 Windows 中设置的缩放比例之上再放大"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Appearance"
+msgstr "外观"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Touchpad haptics"
+msgstr "触控板触感"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"Subtle tactile feedback on haptic touchpads for zoom detents, boundary "
+"bumps, and checksum matches"
+msgstr "在支持触感的触控板上，为缩放档位、边界碰撞和校验和匹配提供细微的触觉反馈"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Touchpad"
+msgstr "触控板"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "System"
+msgstr "系统"
+
 #: crates/glint-views/src/components/settings/backend.rs
 msgid "Import settings"
 msgstr "导入设置"
@@ -9353,7 +9666,7 @@ msgid "Remove all"
 msgstr "全部移除"
 
 #: crates/glint-views/src/components/settings/cleanup.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Ask before moving to the Recycle Bin"
 msgstr "移入回收站前询问"
@@ -9539,10 +9852,6 @@ msgid "Run for each"
 msgstr "为每个运行一次"
 
 #: crates/glint-views/src/components/settings/custom_menu.rs
-msgid "Your own commands, in the right-click menus and the command palette"
-msgstr "你自己的命令，显示在右键菜单和命令面板中"
-
-#: crates/glint-views/src/components/settings/custom_menu.rs
 msgid "{count} commands at most"
 msgstr "最多 {count} 个命令"
 
@@ -9551,14 +9860,27 @@ msgid "Add a command"
 msgstr "添加命令"
 
 #: crates/glint-views/src/components/settings/custom_menu.rs
+msgid "Your own commands"
+msgstr "自定义命令"
+
+#: crates/glint-views/src/components/settings/custom_menu.rs
+msgid "In the right-click menus and the command palette"
+msgstr "在右键菜单和命令面板中"
+
+#: crates/glint-views/src/components/settings/custom_menu.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Right-click menu"
 msgstr "右键菜单"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Use Glint in Open and Save dialogs"
-msgstr "在打开和保存对话框中使用 Glint"
+msgid ""
+"Other programs' Open, Save As and folder dialogs show Glint in their place "
+"while Glint is running. To keep that when its window is closed, turn on Keep "
+"running in the tray. Programs that run as administrator keep Windows' "
+"dialogs."
+msgstr ""
+"Glint 运行时，其他程序的“打开”“另存为”和文件夹对话框会改为显示 "
+"Glint。若要在关闭其窗口后仍然如此，请打开“在托盘中保持运行”。以管理员身份运行的程序仍使用 Windows 对话框。"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid ""
@@ -9569,6 +9891,11 @@ msgid ""
 msgstr ""
 "Glint 运行时，其他程序的“打开”“另存为”和文件夹对话框会改为显示 Glint。若要随时可用，请打开“在托盘中保持运行”和“随 Windows "
 "启动”。以管理员身份运行的程序仍使用 Windows 对话框。"
+
+#: crates/glint-views/src/components/settings/file_dialogs.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint in Open and Save dialogs"
+msgstr "在打开和保存对话框中使用 Glint"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid "Programs that keep Windows' dialogs"
@@ -9590,6 +9917,325 @@ msgstr "重新使用 Glint 对话框"
 msgid "Use Glint's dialog in {program} again"
 msgstr "在 {program} 中重新使用 Glint 对话框"
 
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Reopen my tabs"
+msgstr "重新打开我的标签页"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Each pane's tabs, as they were when the app closed"
+msgstr "每个窗格的标签页，如应用关闭时"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Otherwise open"
+msgstr "否则打开"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Open on start"
+msgstr "启动时打开"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Last folder"
+msgstr "上次文件夹"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "When Glint starts"
+msgstr "Glint 启动时"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Files and folders Windows marks as hidden · Ctrl+H"
+msgstr "Windows 标记为隐藏的文件和文件夹 · Ctrl+H"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folders first"
+msgstr "文件夹优先"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Each folder keeps its own view"
+msgstr "每个文件夹保留自己的视图"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Its columns, sort, grouping and list or grid, as you last set them there; "
+"until then, its kind's (a folder of pictures shows dimensions and when each "
+"was taken). Right-click the list's header for the columns"
+msgstr "其列、排序、分组和列表或网格，如你上次在那里设置；在此之前，按其类型（图片文件夹显示尺寸和拍摄时间）。右键列表头可设置列"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Thumbnails in the list"
+msgstr "列表中的缩略图"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Pictures and videos show a small one in place of their type's icon. Programs "
+"and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows "
+"thumbnails for every file Windows has one of."
+msgstr ""
+"图片和视频在其类型图标的位置显示小图。程序和快捷方式显示自己的图标。网格视图（Ctrl+Shift+2）为 Windows 有缩略图的每个文件显示缩略图。"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Stripes in the list"
+msgstr "列表隔行底纹"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "A light shade on every other row"
+msgstr "每隔一行显示浅色底纹"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "A folder's README above the list"
+msgstr "文件夹的 README 显示在列表上方"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Its README.md, folded to its title until you open it"
+msgstr "其 README.md，折叠为标题，直到你打开"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "The list"
+msgstr "列表"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
+"tab."
+msgstr "适用于所有标签页。在网格中使用 Ctrl+滚轮、Ctrl+= 和 Ctrl+- 只更改一个标签页。"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Names in the grid"
+msgstr "在网格中显示名称"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Off, a picture stands alone and says its name while the pointer is on it. "
+"Folders and other files keep theirs, over the foot of the tile."
+msgstr "关闭后，图片单独显示，指针移到上面时才显示名称。文件夹和其他文件仍在图块底部显示名称。"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Pictures on folders"
+msgstr "文件夹上的图片"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In the grid, the first pictures in a folder stand in its pocket, or its "
+"album's cover does. The folders of a network drive stay plain."
+msgstr "在网格中，文件夹会露出其中的前几张图片，或其专辑的封面。网络驱动器上的文件夹仍显示普通图标。"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "The grid"
+msgstr "网格"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folders in the sidebar"
+msgstr "侧边栏中的文件夹"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Drives, Quick access and pinned folders open with their arrow to show the "
+"folders in them"
+msgstr "驱动器、快速访问和固定文件夹通过其箭头展开以显示其中的文件夹"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open the sidebar to the folder shown"
+msgstr "将侧边栏打开到显示的文件夹"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Its drive opens down to it as you go, as File Explorer's Expand to open "
+"folder"
+msgstr "其驱动器随你的操作展开到它，如文件资源管理器的“展开到打开的文件夹”"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Quick access as tiles"
+msgstr "快速访问以磁贴显示"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Two places to a line in the sidebar. Off, one to a line, each opening its "
+"folders with its arrow"
+msgstr "侧边栏中每行两个位置。关闭则每行一个，各自用箭头展开其文件夹"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Sidebar"
+msgstr "侧边栏"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "What the sidebar shows"
+msgstr "侧边栏显示的内容"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Hide sections and places, or put them in another order"
+msgstr "隐藏分区和位置，或调整它们的顺序"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "A path over each pane"
+msgstr "每个窗格上方显示路径"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"With folders side by side, each has its own line of folders to press, "
+"whichever one the keyboard is in"
+msgstr "文件夹并排时，每个窗格都有自己的一行文件夹可供点击，无论键盘焦点在哪个窗格"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Gallery folders"
+msgstr "图库文件夹"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Besides Pictures and Videos: their photos and videos show in the Gallery, "
+"with everything below them"
+msgstr "除“图片”和“视频”外：其中的照片和视频显示在图库中，含其下所有内容"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Take it out of the gallery"
+msgstr "从图库中移除"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Take {folder} out of the gallery"
+msgstr "将 {folder} 从图库中移除"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Alt+P"
+msgstr "Alt+P"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Where the preview pane is"
+msgstr "预览窗格的位置"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In the sidebar it keeps its place under the folders, and the files have the "
+"whole width"
+msgstr "在侧边栏中，它固定在文件夹下方，文件则占满整个宽度"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files"
+msgstr "在文件旁边"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "In the sidebar"
+msgstr "在侧边栏中"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Windows' previewers"
+msgstr "使用 Windows 的预览器"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"For the files Glint doesn't show itself, such as older Office documents and "
+"fonts, as File Explorer's preview pane does"
+msgstr "用于 Glint 自身不显示的文件，例如旧版 Office 文档和字体，如同文件资源管理器的预览窗格"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Preview"
+msgstr "预览"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Play music and videos with Space"
+msgstr "按空格键时播放音乐和视频"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Quick Look starts them as it opens. The preview pane waits for Play."
+msgstr "快速预览打开时立即开始播放。预览窗格则等待您点击“播放”。"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Copy and move faster"
+msgstr "更快地复制和移动"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Glint copies small files and folders between this PC's SSDs itself, several "
+"at a time, and moves files to another place on their drive at once. Big "
+"copies, folders to move, and what needs a question are left to Windows. Off, "
+"Windows does all of it"
+msgstr ""
+"Glint 会自行在此电脑的 SSD "
+"之间复制小文件和文件夹，一次多个，并立即将文件移动到同一驱动器上的其他位置。大型复制、文件夹的移动以及需要询问的操作交由 Windows "
+"处理。关闭后，全部由 Windows 完成"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Copy and move with Glint's queue"
+msgstr "用 Glint 的队列复制和移动"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Paste, drops and the other pane's copies wait their turn in the copy queue, "
+"with Pause and Resume, instead of Windows' copy dialog. It copies small "
+"files several at a time, so folders of thousands of them go much faster. "
+"Paste with the copy queue is in the folder's menu either way"
+msgstr ""
+"粘贴、拖放和另一窗格的复制在复制队列中排队，支持暂停和继续，而非 Windows "
+"的复制对话框。它一次复制多个小文件，因此包含数千文件的文件夹会快得多。无论哪种方式，文件夹菜单中都有“用复制队列粘贴”"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Check each copy the queue makes"
+msgstr "检查队列所做的每个副本"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Each copy is read back from the disk and compared with its original "
+"(BLAKE3): it takes longer, and catches a disk or a cable that changes what "
+"it's given"
+msgstr "每个副本都会从磁盘读回并与其原始文件比较（BLAKE3）：耗时更长，但能发现会改动数据的磁盘或线缆"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Copying and moving"
+msgstr "复制和移动"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Deleting permanently (Shift+Del) always asks"
+msgstr "彻底删除（Shift+Del）始终询问"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Deleting"
+msgstr "删除"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "File Explorer"
+msgstr "文件资源管理器"
+
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "Settings sections"
+msgstr "设置分区"
+
+#: crates/glint-views/src/components/settings/frame.rs
+#: crates/glint-views/src/components/settings/mod.rs
+msgid "Search settings"
+msgstr "搜索设置"
+
+#. a count of one: {n} is 1
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "{n} setting found"
+msgstr "找到 {n} 项设置"
+
+#. a count other than one: {n} is the number
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "{n} settings found"
+msgstr "找到 {n} 项设置"
+
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "No setting matches “{words}”"
+msgstr "没有匹配“{words}”的设置"
+
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Binaries"
 msgstr "二进制文件"
@@ -9610,80 +10256,6 @@ msgstr "已清除记住的文件夹"
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Instant search"
 msgstr "即时搜索"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Theme"
-msgstr "主题"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
-msgid "System"
-msgstr "系统"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Backdrop"
-msgstr "背景"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Mica needs Windows 11: the window stays solid here"
-msgstr "Mica 需要 Windows 11：此处窗口保持纯色"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Windows 11's Mica behind the title bar and the sidebar, as in File Explorer"
-msgstr "Windows 11 的 Mica 位于标题栏和侧边栏之后，如文件资源管理器"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Mica"
-msgstr "Mica"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Solid"
-msgstr "纯色"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Accent color"
-msgstr "强调色"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Glint's pink, or the color chosen in Windows' Settings → Personalization → "
-"Colors"
-msgstr "Glint 的粉色，或 Windows 设置 → 个性化 → 颜色中所选的颜色"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Windows"
-msgstr "Windows"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Interface size"
-msgstr "界面大小"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Text, icons and the space around them, on top of the scale set in Windows"
-msgstr "文本、图标及其周围的间距，在 Windows 中设置的缩放比例之上再放大"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Touchpad haptics"
-msgstr "触控板触感"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Subtle tactile feedback on haptic touchpads for zoom detents, boundary "
-"bumps, and checksum matches"
-msgstr "在支持触感的触控板上，为缩放档位、边界碰撞和校验和匹配提供细微的触觉反馈"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Appearance"
-msgstr "外观"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -9726,269 +10298,6 @@ msgstr "快速重命名和文件夹"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Reopen my tabs"
-msgstr "重新打开我的标签页"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Each pane's tabs, as they were when the app closed"
-msgstr "每个窗格的标签页，如应用关闭时"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Otherwise open"
-msgstr "否则打开"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Open on start"
-msgstr "启动时打开"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Last folder"
-msgstr "上次文件夹"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Files and folders Windows marks as hidden · Ctrl+H"
-msgstr "Windows 标记为隐藏的文件和文件夹 · Ctrl+H"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Folders first"
-msgstr "文件夹优先"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Each folder keeps its own view"
-msgstr "每个文件夹保留自己的视图"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Its columns, sort, grouping and list or grid, as you last set them there; "
-"until then, its kind's (a folder of pictures shows dimensions and when each "
-"was taken). Right-click the list's header for the columns"
-msgstr "其列、排序、分组和列表或网格，如你上次在那里设置；在此之前，按其类型（图片文件夹显示尺寸和拍摄时间）。右键列表头可设置列"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "A path over each pane"
-msgstr "每个窗格上方显示路径"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"With two panes side by side, each has its own line of folders to press, "
-"whichever pane the keyboard is in"
-msgstr "双窗格并排时，每个窗格都有自己的一行文件夹可供点击，无论键盘焦点在哪个窗格"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Alt+P"
-msgstr "Alt+P"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Where the preview pane is"
-msgstr "预览窗格的位置"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"In the sidebar it keeps its place under the folders, and the files have the "
-"whole width"
-msgstr "在侧边栏中，它固定在文件夹下方，文件则占满整个宽度"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Beside the files"
-msgstr "在文件旁边"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "In the sidebar"
-msgstr "在侧边栏中"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Play music and videos with Space"
-msgstr "按空格键时播放音乐和视频"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Quick Look starts them as it opens. The preview pane waits for Play."
-msgstr "快速预览打开时立即开始播放。预览窗格则等待您点击“播放”。"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Use Windows' previewers"
-msgstr "使用 Windows 的预览器"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"For the files Glint doesn't show itself, such as older Office documents and "
-"fonts, as File Explorer's preview pane does"
-msgstr "用于 Glint 自身不显示的文件，例如旧版 Office 文档和字体，如同文件资源管理器的预览窗格"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "What the sidebar shows"
-msgstr "侧边栏显示的内容"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Hide sections and places, or put them in another order"
-msgstr "隐藏分区和位置，或调整它们的顺序"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Folders in the sidebar"
-msgstr "侧边栏中的文件夹"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Drives, Quick access and pinned folders open with their arrow to show the "
-"folders in them"
-msgstr "驱动器、快速访问和固定文件夹通过其箭头展开以显示其中的文件夹"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Open the sidebar to the folder shown"
-msgstr "将侧边栏打开到显示的文件夹"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Its drive opens down to it as you go, as File Explorer's Expand to open "
-"folder"
-msgstr "其驱动器随你的操作展开到它，如文件资源管理器的“展开到打开的文件夹”"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Quick access as tiles"
-msgstr "快速访问以磁贴显示"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Two places to a line in the sidebar. Off, one to a line, each opening its "
-"folders with its arrow"
-msgstr "侧边栏中每行两个位置。关闭则每行一个，各自用箭头展开其文件夹"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Copy and move with Glint's queue"
-msgstr "用 Glint 的队列复制和移动"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Paste, drops and the other pane's copies wait their turn in the copy queue, "
-"with Pause and Resume, instead of Windows' copy dialog. It copies small "
-"files several at a time, so folders of thousands of them go much faster. "
-"Paste with the copy queue is in the folder's menu either way"
-msgstr ""
-"粘贴、拖放和另一窗格的复制在复制队列中排队，支持暂停和继续，而非 Windows "
-"的复制对话框。它一次复制多个小文件，因此包含数千文件的文件夹会快得多。无论哪种方式，文件夹菜单中都有“用复制队列粘贴”"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Copy and move faster"
-msgstr "更快地复制和移动"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Glint copies small files and folders between this PC's SSDs itself, several "
-"at a time, and moves files to another place on their drive at once. Big "
-"copies, folders to move, and what needs a question are left to Windows. Off, "
-"Windows does all of it"
-msgstr ""
-"Glint 会自行在此电脑的 SSD "
-"之间复制小文件和文件夹，一次多个，并立即将文件移动到同一驱动器上的其他位置。大型复制、文件夹的移动以及需要询问的操作交由 Windows "
-"处理。关闭后，全部由 Windows 完成"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Check each copy the queue makes"
-msgstr "检查队列所做的每个副本"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Each copy is read back from the disk and compared with its original "
-"(BLAKE3): it takes longer, and catches a disk or a cable that changes what "
-"it's given"
-msgstr "每个副本都会从磁盘读回并与其原始文件比较（BLAKE3）：耗时更长，但能发现会改动数据的磁盘或线缆"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Thumbnails in the list"
-msgstr "列表中的缩略图"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Pictures and videos show a small one in place of their type's icon. Programs "
-"and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows "
-"thumbnails for every file Windows has one of."
-msgstr ""
-"图片和视频在其类型图标的位置显示小图。程序和快捷方式显示自己的图标。网格视图（Ctrl+Shift+2）为 Windows 有缩略图的每个文件显示缩略图。"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Stripes in the list"
-msgstr "列表隔行底纹"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "A light shade on every other row"
-msgstr "每隔一行显示浅色底纹"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Names in the grid"
-msgstr "在网格中显示名称"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Off, a picture stands alone and says its name while the pointer is on it. "
-"Folders and other files keep theirs, over the foot of the tile."
-msgstr "关闭后，图片单独显示，指针移到上面时才显示名称。文件夹和其他文件仍在图块底部显示名称。"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Pictures on folders"
-msgstr "文件夹上的图片"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"In the grid, the first pictures in a folder stand in its pocket, or its "
-"album's cover does. The folders of a network drive stay plain."
-msgstr "在网格中，文件夹会露出其中的前几张图片，或其专辑的封面。网络驱动器上的文件夹仍显示普通图标。"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "A folder's README above the list"
-msgstr "文件夹的 README 显示在列表上方"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Its README.md, folded to its title until you open it"
-msgstr "其 README.md，折叠为标题，直到你打开"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
-"tab."
-msgstr "适用于所有标签页。在网格中使用 Ctrl+滚轮、Ctrl+= 和 Ctrl+- 只更改一个标签页。"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Deleting permanently (Shift+Del) always asks"
-msgstr "彻底删除（Shift+Del）始终询问"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Gallery folders"
-msgstr "图库文件夹"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Besides Pictures and Videos: their photos and videos show in the Gallery, "
-"with everything below them"
-msgstr "除“图片”和“视频”外：其中的照片和视频显示在图库中，含其下所有内容"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Take it out of the gallery"
-msgstr "从图库中移除"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Take {folder} out of the gallery"
-msgstr "将 {folder} 从图库中移除"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "Result limit"
 msgstr "结果上限"
 
@@ -10022,6 +10331,7 @@ msgid "Find files by name"
 msgstr "按名称查找文件"
 
 #: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/overview.rs
 msgid "Off"
 msgstr "关闭"
 
@@ -10037,6 +10347,14 @@ msgstr "另一个快速搜索快捷键"
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Set"
 msgstr "设置"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "A shortcut of your own"
+msgstr "自定义快捷键"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "In the tray, when you sign in"
+msgstr "登录时在托盘中"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -10065,8 +10383,25 @@ msgid "Start with Windows"
 msgstr "随 Windows 启动"
 
 #: crates/glint-views/src/components/settings/general.rs
-msgid "In the tray, when you sign in"
-msgstr "登录时在托盘中"
+msgid "In the background"
+msgstr "在后台"
+
+#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Line limit"
+msgstr "行数上限"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Stops searching after this many matching lines"
+msgstr "达到这么多匹配行后停止搜索"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Search inside files"
+msgstr "在文件内搜索"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "System default"
+msgstr "系统默认"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "An editor found on this PC"
@@ -10078,18 +10413,10 @@ msgid "Open files with"
 msgstr "打开文件的方式"
 
 #: crates/glint-views/src/components/settings/general.rs
-msgid "Stops searching after this many matching lines"
-msgstr "达到这么多匹配行后停止搜索"
-
-#: crates/glint-views/src/components/settings/general.rs
 msgid ""
 "A program name or path, e.g. code or notepad++ (results open at their line), "
 "or an editor found on this PC"
 msgstr "程序名称或路径，例如 code 或 notepad++（结果在其行处打开），或此电脑上找到的编辑器"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Search inside files"
-msgstr "在文件内搜索"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "{name}, {active} of {total}"
@@ -10219,8 +10546,20 @@ msgstr "正在启动…"
 
 #: crates/glint-views/src/components/settings/instant.rs
 msgid ""
+"Installed, but the service isn't running. An installed Glint can start it "
+"again."
+msgstr "已安装，但服务未运行。已安装的 Glint 可以重新启动它。"
+
+#: crates/glint-views/src/components/settings/instant.rs
+msgid ""
 "Installed, but the service isn't running. Turning it on starts it again."
 msgstr "已安装，但服务未运行。开启它会重新启动。"
+
+#: crates/glint-views/src/components/settings/instant.rs
+msgid ""
+"Another account on this PC turned it on. An installed Glint can allow yours "
+"too."
+msgstr "此电脑上的另一个账户开启了它。已安装的 Glint 也可以允许你的账户使用。"
 
 #: crates/glint-views/src/components/settings/instant.rs
 msgid "Another account on this PC turned it on. Allow yours too to use it."
@@ -10304,6 +10643,21 @@ msgstr ""
 #: crates/glint-views/src/components/settings/integration.rs
 msgid "Needs Glint installed with its setup program or Scoop"
 msgstr "需要 Glint 通过其安装程序或 Scoop 安装"
+
+#: crates/glint-views/src/components/settings/integration.rs
+msgid ""
+"Folders and Win+E open here, other programs' Open and Save dialogs show "
+"Glint, and Glint waits in the tray from when you sign in"
+msgstr "文件夹和 Win+E 在此打开，其他程序的打开和保存对话框显示 Glint，并且 Glint 从你登录起就在托盘中待命"
+
+#: crates/glint-views/src/components/settings/integration.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint as the main file explorer"
+msgstr "将 Glint 用作主要文件资源管理器"
+
+#: crates/glint-views/src/components/settings/integration.rs
+msgid "In place of File Explorer"
+msgstr "取代文件资源管理器"
 
 #: crates/glint-views/src/components/settings/integration.rs
 msgid ""
@@ -10496,29 +10850,12 @@ msgid "Add a pattern: folder, *.log, or file name"
 msgstr "添加模式：文件夹、*.log 或文件名"
 
 #: crates/glint-views/src/components/settings/mod.rs
-msgid "System default"
-msgstr "系统默认"
+msgid "A program's name or path"
+msgstr "程序名称或路径"
 
 #: crates/glint-views/src/components/settings/mod.rs
 msgid "Another shortcut, e.g. Ctrl+Alt+K"
 msgstr "另一个快捷键，例如 Ctrl+Alt+K"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Search settings"
-msgstr "搜索设置"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Settings sections"
-msgstr "设置分区"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "No setting matches “{words}”"
-msgstr "没有匹配“{words}”的设置"
-
-#: crates/glint-views/src/components/settings/mod.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
-msgid "Found"
-msgstr "找到"
 
 #: crates/glint-views/src/components/settings/mod.rs
 msgid "Settings page"
@@ -10580,20 +10917,24 @@ msgid "Update all"
 msgstr "全部更新"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Follows Windows"
-msgstr "跟随 Windows"
+msgid "On {keys}, from any app"
+msgstr "{keys}，可在任何应用中使用"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Light, whatever Windows does"
-msgstr "浅色，无论 Windows 如何"
+msgid "Glint is the main file explorer"
+msgstr "Glint 是主要文件资源管理器"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Dark, whatever Windows does"
-msgstr "深色，无论 Windows 如何"
+msgid "Folders open in Glint"
+msgstr "文件夹在 Glint 中打开"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Open {page}"
-msgstr "打开 {page}"
+msgid "Glint is on File Explorer's menu"
+msgstr "Glint 位于文件资源管理器的菜单中"
+
+#: crates/glint-views/src/components/settings/overview.rs
+msgid "Folders open in File Explorer"
+msgstr "文件夹在文件资源管理器中打开"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Look"
@@ -10614,6 +10955,10 @@ msgid "Wallpapers"
 msgstr "壁纸"
 
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Copying and deleting"
+msgstr "复制和删除"
+
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Find files"
 msgstr "查找文件"
 
@@ -10631,8 +10976,24 @@ msgid ""
 msgstr "Glint 窗口背后的图片、更换时间以及叠加的效果"
 
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "What folders show, how they open, and copying"
-msgstr "文件夹显示什么、如何打开，以及复制"
+msgid "What folders show, how they open, and the sidebar beside them"
+msgstr "文件夹显示什么、如何打开，以及旁边的侧边栏"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "The preview pane, and Quick Look on Space"
+msgstr "预览窗格，以及按空格键的快速预览"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Who copies and moves, how it is checked, and what is asked first"
+msgstr "由谁复制和移动、如何校验，以及先询问什么"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Colors, tags and comments on your files, and where they are kept"
+msgstr "文件上的颜色、标签和备注，以及它们保存在哪里"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Commands of your own, and names given in one press"
+msgstr "你自己的命令，以及一键使用的名称"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Where you've been, and what Glint remembers of it"
@@ -10647,20 +11008,22 @@ msgid "Every drive's files found as you type, kept up to date as they change"
 msgstr "边输入边找到每个驱动器的文件，随变化保持更新"
 
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Finding files by name where instant search doesn't reach"
-msgstr "在即时搜索未覆盖之处按名称查找文件"
+msgid "Searching a folder by name and by what files say, and what to leave out"
+msgstr "按名称和文件内容搜索文件夹，以及要排除的内容"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "A search box from anywhere, on a shortcut of yours"
 msgstr "来自任意位置的搜索框，用你的快捷键"
 
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Searching what files say, and what to leave out"
-msgstr "搜索文件内容，以及排除什么"
-
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "The programs Glint drives, installed and kept up to date here"
 msgstr "Glint 驱动的程序，在此安装并保持更新"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid ""
+"Glint in the place of File Explorer, and of other programs' Open and Save "
+"dialogs"
+msgstr "用 Glint 代替文件资源管理器，以及其他程序的打开和保存对话框"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Version, updates, your settings file and help"
@@ -10936,6 +11299,16 @@ msgstr "再次查找每个工具"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid ""
 "ripgrep and fd come with Glint, and pdu's engine is built in. Other tools "
+"install when a feature needs them, in this Glint's own folder, from the "
+"tool's own release, which Glint checks against the checksum it knows for it "
+"before unpacking anything."
+msgstr ""
+"ripgrep 和 fd 随 Glint 提供，pdu 的引擎为内置。其他工具在功能需要时安装到此 Glint "
+"自己的文件夹中，来自工具自身的发布，Glint 在解压任何内容前会用它所知的校验和核对。"
+
+#: crates/glint-views/src/components/settings/tools.rs
+msgid ""
+"ripgrep and fd come with Glint, and pdu's engine is built in. Other tools "
 "install when a feature needs them, for your account only, from the tool's "
 "own release, which Glint checks against the checksum it knows for it before "
 "unpacking anything. winget is only tried when that download can't be had."
@@ -11089,6 +11462,10 @@ msgstr "{n} 个记住的文件夹"
 #: crates/glint-views/src/components/settings/transfer.rs
 msgid "{n} remembered folders"
 msgstr "{n} 个记住的文件夹"
+
+#: crates/glint-views/src/components/settings/transfer.rs
+msgid "Couldn't write the settings file: {reason}"
+msgstr "无法写入设置文件：{reason}"
 
 #: crates/glint-views/src/components/settings/transfer.rs
 msgid "Couldn't read the settings file: {reason}"
@@ -11309,10 +11686,6 @@ msgstr "文件列表和预览下方的图片会被模糊，如同隔着磨砂玻
 msgid "How much of the picture the file list and the preview cover"
 msgstr "文件列表和预览遮住图片的程度"
 
-#: crates/glint-views/src/components/settings/wallpaper.rs
-msgid "Panes"
-msgstr "窗格"
-
 #: crates/glint-views/src/components/sidebar/draw.rs
 msgid "Show Quick access as a list"
 msgstr "将快速访问显示为列表"
@@ -11396,6 +11769,10 @@ msgstr "添加连接"
 #: crates/glint-views/src/components/sidebar/draw.rs
 msgid "Add a remote connection: a folder that a NAS or another PC shares"
 msgstr "添加远程连接：NAS 或其他电脑共享的文件夹"
+
+#: crates/glint-views/src/components/sidebar/drop.rs
+msgid "Pin to Quick access"
+msgstr "固定到快速访问"
 
 #: crates/glint-views/src/components/sidebar/edit.rs
 msgid "Alt+Shift+Up and Alt+Shift+Down move it"
@@ -11983,13 +12360,22 @@ msgid "Click to filter to fonts"
 msgstr "点击筛选出字体"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Close {name}"
-msgstr "关闭 {name}"
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close group"
+msgstr "关闭组"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Close tab ({0})"
 msgstr "关闭标签页（{0}）"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Close {name}"
+msgstr "关闭 {name}"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Add to the group"
+msgstr "添加到组"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Tabs"
@@ -12002,6 +12388,14 @@ msgstr "左窗格标签页"
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Right pane tabs"
 msgstr "右窗格标签页"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Top pane tabs"
+msgstr "上窗格标签页"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Bottom pane tabs"
+msgstr "下窗格标签页"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/tab_strip/draw.rs
@@ -12017,12 +12411,24 @@ msgid "This pane: swap, show a folder in the other pane, even out, close"
 msgstr "此窗格：交换、在另一窗格显示文件夹、均分、关闭"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Open tabs"
+msgstr "打开的标签页"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Left pane"
 msgstr "左窗格"
 
-#: crates/glint-views/src/components/tab_strip/draw.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Right pane"
 msgstr "右窗格"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Top pane"
+msgstr "上窗格"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Bottom pane"
+msgstr "下窗格"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Gallery: your photos and videos"
@@ -12033,10 +12439,6 @@ msgid "Search results for “{query}” in {place}"
 msgstr "{place} 中“{query}”的搜索结果"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Move the tab here"
-msgstr "将标签页移到这里"
-
-#: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Tab"
 msgstr "标签页"
 
@@ -12045,12 +12447,12 @@ msgid "Pane"
 msgstr "窗格"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close other tabs"
-msgstr "关闭其他标签页"
+msgid "Duplicate group"
+msgstr "复制组"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close this pane"
-msgstr "关闭此窗格"
+msgid "Close other tabs"
+msgstr "关闭其他标签页"
 
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Not ready"
@@ -12313,10 +12715,6 @@ msgid "This picture is Glint's wallpaper now"
 msgstr "这张图片现在是 Glint 的壁纸"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-msgid "1. Find and replace"
-msgstr "1. 查找和替换"
-
-#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Regex"
 msgstr "正则表达式"
 
@@ -12337,8 +12735,12 @@ msgid "Replace with"
 msgstr "替换为"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-msgid "2. Pattern and case"
-msgstr "2. 模式和大小写"
+msgid "Find and replace"
+msgstr "查找和替换"
+
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
+msgid "Pattern"
+msgstr "模式"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Start #"
@@ -12349,17 +12751,21 @@ msgid "Step"
 msgstr "步长"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-msgid "Pattern"
-msgstr "模式"
+#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
+msgid "Reading the files' details…"
+msgstr "正在读取文件的详情…"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Letter case"
 msgstr "字母大小写"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-msgid "Reading the files' details…"
-msgstr "正在读取文件的详情…"
+msgid "Pattern and case"
+msgstr "模式和大小写"
+
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
+msgid "Case"
+msgstr "大小写"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Rename by example (FlashFill)"
@@ -12404,10 +12810,6 @@ msgstr "规则"
 #: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
 msgid "By example"
 msgstr "按示例"
-
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-msgid "Every item is renamed, or none is, and Undo puts the names back"
-msgstr "每个项目都重命名，或都不重命名，撤销可恢复名称"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
 msgid "Undo last batch"
@@ -12504,6 +12906,10 @@ msgstr "无法重命名项目"
 #: crates/glint-views/src/dialogs/batch_rename/dialog.rs
 msgid "Rename items"
 msgstr "重命名项目"
+
+#: crates/glint-views/src/dialogs/batch_rename/dialog.rs
+msgid "Every item is renamed, or none is, and Undo puts the names back"
+msgstr "每个项目都重命名，或都不重命名，撤销可恢复名称"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog.rs
 msgid "New names"
@@ -12822,6 +13228,10 @@ msgstr "忽略此文件夹"
 #: crates/glint-views/src/dialogs/cleanup/dialog.rs
 msgid "Ignore this file"
 msgstr "忽略此文件"
+
+#: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
+msgid "Found"
+msgstr "找到"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 msgid "{n} chosen"
@@ -13255,16 +13665,8 @@ msgid "Go to byte offset"
 msgstr "转到字节偏移"
 
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Prev"
-msgstr "上一个"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Previous difference (Alt+Up)"
 msgstr "上一处差异（Alt+↑）"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Next"
-msgstr "下一个"
 
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Next difference (Alt+Down)"
@@ -13291,10 +13693,6 @@ msgid "Compare as"
 msgstr "比较为"
 
 #: crates/glint-views/src/dialogs/compare_files/dialog.rs
-msgid "Swap"
-msgstr "交换"
-
-#: crates/glint-views/src/dialogs/compare_files/dialog.rs
 msgid "Swap the sides"
 msgstr "交换两侧"
 
@@ -13315,9 +13713,8 @@ msgid "This image can't be shown here"
 msgstr "此图片无法在此显示"
 
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
-#: crates/glint-views/src/dialogs/compare_files/text/body.rs
-msgid "Side by side"
-msgstr "并排"
+msgid "Show them"
+msgstr "显示它们"
 
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 msgid "Swipe"
@@ -13330,10 +13727,6 @@ msgstr "叠加"
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 msgid "Pixel diff"
 msgstr "像素差异"
-
-#: crates/glint-views/src/dialogs/compare_files/pictures.rs
-msgid "Show them"
-msgstr "显示它们"
 
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 msgid "Where the swipe is"
@@ -13398,6 +13791,22 @@ msgstr "在任一文件中查找文本…"
 msgid "Diff minimap — click to jump to change"
 msgstr "差异缩略图——点击跳到更改处"
 
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "By the code's structure"
+msgstr "按代码结构"
+
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "Ignore spaces at the ends of lines"
+msgstr "忽略行尾空格"
+
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "Ignore all spaces"
+msgstr "忽略所有空格"
+
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "Ignore case differences"
+msgstr "忽略大小写差异"
+
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "lines"
 msgstr "行"
@@ -13429,55 +13838,38 @@ msgid "Compared line by line with intra-line word & character highlighting"
 msgstr "逐行比较，带行内单词和字符高亮"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "· {engine} in {time}"
-msgstr "· 用时 {time} {engine}"
+msgid "{engine} in {time}"
+msgstr "用时 {time} {engine}"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid ""
 "Difftastic compares code by its structure: what changed in it, not its "
-"layout. It installs with winget."
-msgstr "Difftastic 按结构比较代码：比较其内容变化，而非布局。它通过 winget 安装。"
+"layout."
+msgstr "Difftastic 按结构比较代码：比较其内容变化，而非布局。"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Rows to show"
 msgstr "要显示的行"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
+msgid "Every line"
+msgstr "所有行"
+
+#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Context"
 msgstr "上下文"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Diffs"
-msgstr "差异"
+msgid "The changes and the lines around them"
+msgstr "更改及其周围的行"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "WS: Exact"
-msgstr "空白：精确"
+msgid "Changes"
+msgstr "更改"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Whitespace: comparing all whitespace (click to ignore trailing)"
-msgstr "空白：比较所有空白（点击忽略行尾）"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "WS: Trim"
-msgstr "空白：裁剪"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid ""
-"Whitespace: ignoring trailing whitespace (click to ignore all whitespace)"
-msgstr "空白：忽略行尾空白（点击忽略所有空白）"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "WS: Ignore"
-msgstr "空白：忽略"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Whitespace: ignoring all whitespace (click to compare all)"
-msgstr "空白：忽略所有空白（点击比较全部）"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Ignore case differences"
-msgstr "忽略大小写差异"
+msgid "Only the lines that changed"
+msgstr "仅更改的行"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Find in files (Ctrl+F)"
@@ -13490,14 +13882,6 @@ msgstr "上一处更改（Alt+↑）"
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Next change (Alt+Down)"
 msgstr "下一处更改（Alt+↓）"
-
-#: crates/glint-views/src/dialogs/compare_files/text.rs
-msgid "Using Difftastic structural diff (click for line-by-line diff)"
-msgstr "使用 Difftastic 结构差异（点击使用逐行差异）"
-
-#: crates/glint-views/src/dialogs/compare_files/text.rs
-msgid "Using line-by-line diff (click for Difftastic structural diff)"
-msgstr "使用逐行差异（点击使用 Difftastic 结构差异）"
 
 #: crates/glint-views/src/dialogs/compare_files/text.rs
 msgid "Comparing the files…"
@@ -13521,6 +13905,10 @@ msgstr "{n} 行未更改"
 #: crates/glint-views/src/dialogs/history.rs
 msgid "Part of a name or a path…"
 msgstr "名称或路径的一部分…"
+
+#: crates/glint-views/src/dialogs/history/chrome.rs
+msgid "How far back"
+msgstr "回溯多久"
 
 #: crates/glint-views/src/dialogs/history/chrome.rs
 msgid "This comes from instant search, which isn't on"
@@ -14045,6 +14433,14 @@ msgid "Connected: {items} at its top"
 msgstr "已连接：顶层有 {items}"
 
 #: crates/glint-views/src/dialogs/remote.rs
+msgid "Connected: it shares no folders"
+msgstr "已连接：它没有共享任何文件夹"
+
+#: crates/glint-views/src/dialogs/remote.rs
+msgid "Connected: it shares {folders}"
+msgstr "已连接：它共享了 {folders}"
+
+#: crates/glint-views/src/dialogs/remote.rs
 msgid ""
 "Remove the connection “{name}”? Its secret goes from Credential Manager; "
 "nothing on it changes."
@@ -14071,8 +14467,10 @@ msgid "Kept in Credential Manager: type to change it"
 msgstr "保留在凭据管理器中：输入以更改"
 
 #: crates/glint-views/src/dialogs/remote.rs
-msgid "The share, or a folder in it, as File Explorer's address bar takes it."
-msgstr "共享，或其中的文件夹，写法与文件资源管理器地址栏相同。"
+msgid ""
+"The server, to see everything it shares, or one share or folder on it, as "
+"File Explorer's address bar takes it."
+msgstr "填写服务器可查看它共享的全部内容，也可填写其中的一个共享或文件夹，写法与文件资源管理器地址栏相同。"
 
 #: crates/glint-views/src/dialogs/remote.rs
 msgid "User name"
@@ -14083,6 +14481,15 @@ msgid ""
 "Empty to sign in as you, or as Windows already does for that server. A NAS's "
 "own account can be NAS\\name."
 msgstr "留空则以你的身份登录，或使用 Windows 已为该服务器保存的登录信息。NAS 自己的账户可写作 NAS\\name。"
+
+#: crates/glint-views/src/dialogs/remote.rs
+msgid ""
+"Windows' own SMB client opens it, without a drive letter or a place in File "
+"Explorer. Windows Credential Manager keeps the password until you sign out "
+"of Windows. It's never in Glint's folder."
+msgstr ""
+"由 Windows 自带的 SMB 客户端打开，不占盘符，也不出现在文件资源管理器中。Windows 凭据管理器会将密码保留到你注销 Windows "
+"为止。密码绝不会在 Glint 的文件夹中。"
 
 #: crates/glint-views/src/dialogs/remote.rs
 msgid ""
@@ -14154,6 +14561,14 @@ msgstr "清除搜索，然后最小化窗口"
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "Quick search, from any app"
 msgstr "快速搜索，来自任意应用"
+
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Find a shortcut"
+msgstr "查找快捷键"
+
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "No shortcut has “{words}” in it"
+msgstr "没有包含“{words}”的快捷键"
 
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "F1 or Ctrl+/ shows this sheet from anywhere in Glint"
@@ -14544,16 +14959,16 @@ msgid "Copied {name}"
 msgstr "已复制 {name}"
 
 #: crates/glint-views/src/dialogs/xray.rs
-msgid "Of the first 256 MB ·"
-msgstr "前 256 MB 的 ·"
+msgid "Of the whole file, in {time}"
+msgstr "整个文件，用时 {time}"
+
+#: crates/glint-views/src/dialogs/xray.rs
+msgid "Of the first 256 MB, in {time}"
+msgstr "前 256 MB，用时 {time}"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "Hash the whole file"
 msgstr "对整个文件哈希"
-
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "{ms} ms"
-msgstr "{ms} 毫秒"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "Hashing the whole file…"
@@ -14572,20 +14987,12 @@ msgid "Couldn't X-Ray this item"
 msgstr "无法 X-Ray 此项目"
 
 #: crates/glint-views/src/dialogs/xray.rs
-msgid "SHA-256, BLAKE3 and CRC32 of the whole file"
-msgstr "整个文件的 SHA-256、BLAKE3 和 CRC32"
-
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "SHA-256, BLAKE3 and CRC32 of the first 256 MB"
-msgstr "前 256 MB 的 SHA-256、BLAKE3 和 CRC32"
+msgid "A SHA-256, BLAKE3 or CRC32 checksum, as a download page publishes it"
+msgstr "SHA-256、BLAKE3 或 CRC32 校验和，如下载页所发布"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "Checksums"
 msgstr "校验和"
-
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "A SHA-256, BLAKE3 or CRC32 checksum, as a download page publishes it"
-msgstr "SHA-256、BLAKE3 或 CRC32 校验和，如下载页所发布"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "File X-Ray: {name}"
@@ -15760,6 +16167,127 @@ msgstr "已将“{name}”从“最近”移除"
 #: crates/glint-views/src/notices.rs
 msgid "Took {what} out of Recent"
 msgstr "已将 {what} 从“最近”移除"
+
+#~ msgid ""
+#~ "Difftastic compares code by its structure: what changed in it, not its "
+#~ "layout. It installs with winget."
+#~ msgstr "Difftastic 按结构比较代码：比较其内容变化，而非布局。它通过 winget 安装。"
+
+#~ msgid ""
+#~ "Folders and Win+E open here, other programs' Open and Save dialogs show "
+#~ "Glint, and Glint waits in the tray from when you sign in. Each can be "
+#~ "changed on its own below."
+#~ msgstr ""
+#~ "文件夹和 Win+E 在此打开，其他程序的打开和保存对话框显示 Glint，并且 Glint 从你登录起就在托盘中待命。以下每一项都可以单独更改。"
+
+#~ msgid "Of the first 256 MB ·"
+#~ msgstr "前 256 MB 的 ·"
+
+#~ msgid "{ms} ms"
+#~ msgstr "{ms} 毫秒"
+
+#~ msgid "SHA-256, BLAKE3 and CRC32 of the whole file"
+#~ msgstr "整个文件的 SHA-256、BLAKE3 和 CRC32"
+
+#~ msgid "SHA-256, BLAKE3 and CRC32 of the first 256 MB"
+#~ msgstr "前 256 MB 的 SHA-256、BLAKE3 和 CRC32"
+
+#~ msgid "Prev"
+#~ msgstr "上一个"
+
+#~ msgid "Next"
+#~ msgstr "下一个"
+
+#~ msgid "Swap"
+#~ msgstr "交换"
+
+#~ msgid "· {engine} in {time}"
+#~ msgstr "· 用时 {time} {engine}"
+
+#~ msgid "Diffs"
+#~ msgstr "差异"
+
+#~ msgid "WS: Exact"
+#~ msgstr "空白：精确"
+
+#~ msgid "Whitespace: comparing all whitespace (click to ignore trailing)"
+#~ msgstr "空白：比较所有空白（点击忽略行尾）"
+
+#~ msgid "WS: Trim"
+#~ msgstr "空白：裁剪"
+
+#~ msgid ""
+#~ "Whitespace: ignoring trailing whitespace (click to ignore all whitespace)"
+#~ msgstr "空白：忽略行尾空白（点击忽略所有空白）"
+
+#~ msgid "WS: Ignore"
+#~ msgstr "空白：忽略"
+
+#~ msgid "Whitespace: ignoring all whitespace (click to compare all)"
+#~ msgstr "空白：忽略所有空白（点击比较全部）"
+
+#~ msgid "Using Difftastic structural diff (click for line-by-line diff)"
+#~ msgstr "使用 Difftastic 结构差异（点击使用逐行差异）"
+
+#~ msgid "Using line-by-line diff (click for Difftastic structural diff)"
+#~ msgstr "使用逐行差异（点击使用 Difftastic 结构差异）"
+
+#~ msgid "1. Find and replace"
+#~ msgstr "1. 查找和替换"
+
+#~ msgid "2. Pattern and case"
+#~ msgstr "2. 模式和大小写"
+
+#~ msgid ""
+#~ "Glint's pink, or the color chosen in Windows' Settings → Personalization "
+#~ "→ Colors"
+#~ msgstr "Glint 的粉色，或 Windows 设置 → 个性化 → 颜色中所选的颜色"
+
+#~ msgid "Your own commands, in the right-click menus and the command palette"
+#~ msgstr "你自己的命令，显示在右键菜单和命令面板中"
+
+#~ msgid ""
+#~ "With two panes side by side, each has its own line of folders to press, "
+#~ "whichever pane the keyboard is in"
+#~ msgstr "双窗格并排时，每个窗格都有自己的一行文件夹可供点击，无论键盘焦点在哪个窗格"
+
+#~ msgid "Follows Windows"
+#~ msgstr "跟随 Windows"
+
+#~ msgid "Light, whatever Windows does"
+#~ msgstr "浅色，无论 Windows 如何"
+
+#~ msgid "Dark, whatever Windows does"
+#~ msgstr "深色，无论 Windows 如何"
+
+#~ msgid "Open {page}"
+#~ msgstr "打开 {page}"
+
+#~ msgid "What folders show, how they open, and copying"
+#~ msgstr "文件夹显示什么、如何打开，以及复制"
+
+#~ msgid "Finding files by name where instant search doesn't reach"
+#~ msgstr "在即时搜索未覆盖之处按名称查找文件"
+
+#~ msgid "Searching what files say, and what to leave out"
+#~ msgstr "搜索文件内容，以及排除什么"
+
+#~ msgid "The left pane: F6 for the right one"
+#~ msgstr "左窗格：按 F6 转到右窗格"
+
+#~ msgid "The right pane: F6 for the left one"
+#~ msgstr "右窗格：按 F6 转到左窗格"
+
+#~ msgid "Move the tab here"
+#~ msgstr "将标签页移到这里"
+
+#~ msgid ""
+#~ "Which share? Its address goes in the connection, as \\\\server\\share"
+#~ msgstr "哪个共享？请在连接中填写其地址，格式为 \\\\server\\share"
+
+#~ msgid ""
+#~ "The share, or a folder in it, as File Explorer's address bar takes it."
+#~ msgstr "共享，或其中的文件夹，写法与文件资源管理器地址栏相同。"
 
 #~ msgid "Move what's dropped (a plain drop copies)"
 #~ msgstr "移动拖放的内容（普通拖放为复制）"

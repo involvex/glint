@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const STEP: f32 = 1.06;
 /// How much a view gives when it goes somewhere unrelated, and when there is nowhere to go.
 const NUDGE: f32 = 1.035;
+/// How far the views step aside when folders that stand side by side move on one, in pixels: enough to say
+/// which way they went.
+const SIDESTEP: f32 = 16.;
 
 /// Where the camera goes as one view gives way to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +68,31 @@ impl Flight {
             here_by: 0.5,
             dim: 0.,
             bump: false,
+        }
+    }
+
+    /// One view clearing over another that is wholly there from its first frame, neither of them moving: the
+    /// old one is gone by `gone_by` of the flight.
+    fn over(about: Point<Pixels>, duration: Duration, gone_by: f32) -> Self {
+        Self {
+            scale: 1.,
+            from: about,
+            to: about,
+            duration,
+            gone_by,
+            here_by: 0.01,
+            dim: 1.,
+            bump: false,
+        }
+    }
+
+    /// Both views stepping a little to one side, the old one clearing as it goes and the new one coming as
+    /// fast: the way things went that stand side by side.
+    fn aside(about: Point<Pixels>, to_the_left: bool) -> Self {
+        let by = px(if to_the_left { -SIDESTEP } else { SIDESTEP });
+        Self {
+            to: point(about.x + by, about.y),
+            ..Self::across(1., about, theme::motion::BASE)
         }
     }
 
@@ -122,6 +150,16 @@ pub enum Plan {
     Rise(Option<Spot>),
     /// Somewhere unrelated, or the same place seen another way: the old view gives way where it is.
     Swap,
+    /// The same place shown the same way by another tab: neither view moves, and the old one clears over the
+    /// new one. What the two draw alike stays as it is; only what differs (how far down the tab is, what is
+    /// selected in it) is seen to change.
+    Twin,
+    /// The folders stand side by side (the columns) and have moved on one: both views step a little the way
+    /// they went, the old one clearing as it goes.
+    Sidestep {
+        /// Whether they went to the left: into a folder, in English.
+        to_the_left: bool,
+    },
     /// The same items laid out another way (the list for the grid): the old view clears where it is while the
     /// new one's items fly to their places from where the old one drew them (the view flies them: [`Morph`]).
     Morph,
@@ -150,6 +188,8 @@ impl Plan {
             Plan::Dive(None) => "dive from the middle",
             Plan::Rise(_) => "rise",
             Plan::Swap => "swap",
+            Plan::Twin => "twin",
+            Plan::Sidestep { .. } => "sidestep",
             Plan::Morph => "morph",
             Plan::Resize { .. } => "resize",
             Plan::Bump { .. } => "bump",
@@ -180,20 +220,13 @@ impl Plan {
                 let about = spot.map_or(middle, |spot| spot.center());
                 Flight::across(1. / STEP, about, theme::motion::DIVE)
             }
-            // Neither view moves: the old one clears over the new one, whose items are on their way.
-            Plan::Morph => Flight {
-                scale: 1.,
-                from: middle,
-                to: middle,
-                duration: theme::motion::MORPH,
-                // The old view is out of the way while the items have most of their way to go: they are what
-                // is watched.
-                gone_by: 0.25,
-                here_by: 0.01,
-                dim: 1.,
-                bump: false,
-            },
+            // The old view clears over the new one, whose items are on their way. It is out of the way while
+            // they have most of their way to go: they are what is watched.
+            Plan::Morph => Flight::over(middle, theme::motion::MORPH, 0.25),
             Plan::Swap => Flight::across(NUDGE, middle, theme::motion::BASE),
+            // A view that grew as it left would draw every name the two share twice, a little apart.
+            Plan::Twin => Flight::over(middle, theme::motion::BASE, 0.5),
+            Plan::Sidestep { to_the_left } => Flight::aside(middle, *to_the_left),
             Plan::Resize { ratio, pivot } => {
                 let about = pivot.and_then(inside).unwrap_or(middle);
                 Flight {
@@ -569,15 +602,19 @@ impl Element for Flown {
     }
 }
 
-/// Each pane's spotter, once its views are made.
+/// Each pane's spotter, by the pane's number, once its views are made.
 #[derive(Default)]
-struct Spotters([Option<Spotter>; 2]);
+struct Spotters(Vec<Option<Spotter>>);
 
 impl Global for Spotters {}
 
 /// Pane `pane`'s views are made: `spotter` says where they draw things.
 pub fn set_spotter(cx: &mut App, pane: usize, spotter: Spotter) {
-    if let Some(slot) = cx.default_global::<Spotters>().0.get_mut(pane) {
+    let spotters = &mut cx.default_global::<Spotters>().0;
+    if spotters.len() <= pane {
+        spotters.resize_with(pane + 1, || None);
+    }
+    if let Some(slot) = spotters.get_mut(pane) {
         *slot = Some(spotter);
     }
 }
@@ -797,15 +834,7 @@ mod tests {
 
     #[test]
     fn a_morph_clears_the_old_view_where_it_is_over_the_new_one() {
-        let flight = Flight {
-            scale: 1.,
-            from: point(px(400.), px(300.)),
-            to: point(px(400.), px(300.)),
-            gone_by: 0.5,
-            here_by: 0.01,
-            dim: 1.,
-            ..a_flight(1.)
-        };
+        let flight = Flight::over(point(px(400.), px(300.)), theme::motion::MORPH, 0.5);
         for step in 0..=10 {
             let moment = flight.at(nearest_f32(step) / 10.);
             // The new view is in its place and wholly there throughout: its items do the moving.
@@ -822,6 +851,31 @@ mod tests {
         let along = morph.progress(began + theme::motion::MORPH / 2).expect("half way");
         assert!(along > 0.5 && along < 1., "{along}");
         assert_eq!(morph.progress(began + theme::motion::MORPH), None);
+    }
+
+    #[test]
+    fn a_sidestep_takes_both_views_the_same_way() {
+        let about = point(px(400.), px(300.));
+        for to_the_left in [true, false] {
+            let flight = Flight::aside(about, to_the_left);
+            let way = if to_the_left { -1. } else { 1. };
+            // The old view starts where it was, and the new one a step behind it.
+            let start = flight.at(0.);
+            let (leaving, there) = start.leaving.expect("the old view");
+            assert!(leaving.is_identity() && (there - 1.).abs() < 1e-3);
+            let behind = f32::from(start.arriving.0.translate.x);
+            assert!((behind + way * SIDESTEP).abs() < 1e-3, "{behind}");
+            // On the way both have gone the same way, neither of them larger or smaller.
+            let moment = flight.at(0.3);
+            let (leaving, _) = moment.leaving.expect("still clearing");
+            assert!(f32::from(leaving.translate.x) * way > 0.);
+            assert!(f32::from(moment.arriving.0.translate.x) * way < 0.);
+            assert!((leaving.scale - 1.).abs() < 1e-3 && (moment.arriving.0.scale - 1.).abs() < 1e-3);
+            assert!(leaving.translate.y == px(0.) && moment.arriving.0.translate.y == px(0.));
+            // The new view ends in its place, alone.
+            let end = flight.at(1.);
+            assert!(end.leaving.is_none() && end.arriving.0.is_identity());
+        }
     }
 
     #[test]

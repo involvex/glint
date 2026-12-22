@@ -920,6 +920,10 @@ msgid ""
 msgstr ""
 "تُفتح الأرشيفات في Glint للقراءة فقط. انسخ العناصر إلى خارج الأرشيف لتغييرها."
 
+#: crates/glint-core/src/fsx.rs crates/glint-views/src/notices.rs
+msgid "Shared folders are added, renamed and removed on {server} itself"
+msgstr "تُضاف المجلدات المشتركة وتُعاد تسميتها وتُزال على {server} نفسه"
+
 #: crates/glint-core/src/fsx.rs
 #: crates/glint-explorer/src/platform/preview_host.rs
 msgid "This file doesn't exist (anymore)."
@@ -958,6 +962,14 @@ msgstr "فشلت العملية على نحو غير متوقع"
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 msgid "Stopped before it finished"
 msgstr "توقف قبل أن ينتهي"
+
+#: crates/glint-core/src/index.rs
+msgid ""
+"A portable Glint uses instant search when an installed Glint has turned it "
+"on. It can't turn it on, update it or turn it off itself."
+msgstr ""
+"تستخدم نسخة Glint المحمولة البحث الفوري إذا شغّلته نسخة مثبّتة من Glint. ولا "
+"يمكنها تشغيله أو تحديثه أو إيقافه بنفسها."
 
 #. a count of one: {n} is 1
 #: crates/glint-core/src/jq.rs
@@ -1151,12 +1163,14 @@ msgstr ""
 #. a count of one: {n} is 1
 #: crates/glint-core/src/marks/export.rs
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/mosaic/island.rs
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
+#: crates/glint-views/src/dialogs/remote.rs
 msgid "{n} folder"
 msgstr "مجلد واحد"
 
@@ -1164,12 +1178,14 @@ msgstr "مجلد واحد"
 #. and in this language 100 to 102, 200 to 202…, and any of the next 4 forms left empty
 #: crates/glint-core/src/marks/export.rs
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/mosaic/island.rs
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
+#: crates/glint-views/src/dialogs/remote.rs
 msgid "{n} folders"
 msgstr "{n} مجلد"
 
@@ -1470,8 +1486,12 @@ msgid "Moved, but its marks didn't come along: {why}"
 msgstr "تم النقل، لكن علاماته لم تُنقل معه: {why}"
 
 #: crates/glint-core/src/remote/smb.rs
-msgid "Which share? Its address goes in the connection, as \\\\server\\share"
-msgstr "أي مجلد مشترك؟ يُكتب عنوانه في الاتصال، بالشكل \\\\server\\share"
+msgid ""
+"Which server or share? Its address goes in the connection, as \\\\server or "
+"\\\\server\\share"
+msgstr ""
+"أي خادم أو مجلد مشترك؟ يُكتب عنوانه في الاتصال، بالشكل \\\\server أو "
+"\\\\server\\share"
 
 #: crates/glint-core/src/remote/smb.rs
 msgid ""
@@ -1490,8 +1510,16 @@ msgstr ""
 "الاعتماد: {error}"
 
 #: crates/glint-core/src/remote/smb.rs
+msgid "Glint has no password for {share} on this PC"
+msgstr "ليس لدى Glint كلمة مرور لـ {share} على هذا الكمبيوتر"
+
+#: crates/glint-core/src/remote/smb.rs
 msgid "{server} didn't take that user name and password"
 msgstr "لم يقبل {server} اسم المستخدم وكلمة المرور هذين"
+
+#: crates/glint-core/src/remote/smb.rs
+msgid "{server} doesn't show that account what it shares"
+msgstr "لا يعرض {server} لهذا الحساب ما يشاركه"
 
 #: crates/glint-core/src/remote/smb.rs
 msgid "{server} doesn't let that account into “{name}”"
@@ -1674,6 +1702,14 @@ msgstr "لا يستطيع Windows العثور على البرنامج {name}"
 #: crates/glint-core/src/shell/error.rs
 msgid "Only a drive with a letter can be ejected"
 msgstr "لا يمكن إخراج إلا محرك أقراص له حرف"
+
+#: crates/glint-core/src/shell/error.rs
+msgid ""
+"Glint is running from this drive. Quit Glint, then eject the drive in File "
+"Explorer."
+msgstr ""
+"يعمل Glint من محرك الأقراص هذا. اخرج من Glint، ثم أخرج محرك الأقراص من "
+"مستكشف الملفات."
 
 #: crates/glint-core/src/shell/error.rs
 msgid "Windows didn't eject it: something on it may still be open"
@@ -2161,7 +2197,7 @@ msgstr "لم تُنقل علامات {n} عنصرًا. أولها «{name}»: {w
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/pane.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "This PC"
@@ -2186,7 +2222,7 @@ msgstr "سلة المحذوفات"
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/address_bar/roots.rs
 #: crates/glint-views/src/components/preview/pane.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/sidebar/hidden.rs
 #: crates/glint-views/src/components/sidebar/rows.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
@@ -2198,6 +2234,7 @@ msgstr "الأخيرة"
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/address_bar/roots.rs
 #: crates/glint-views/src/components/preview/pane.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/sidebar/hidden.rs
 #: crates/glint-views/src/components/sidebar/rows.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
@@ -2293,8 +2330,12 @@ msgstr ""
 msgid "Windows doesn't let Glint start when you sign in"
 msgstr "لا يسمح Windows بأن يبدأ Glint عند تسجيل الدخول"
 
+#: crates/glint-explorer/src/platform/tray.rs
+msgid "Glint (portable)"
+msgstr "Glint (نسخة محمولة)"
+
 #: crates/glint-explorer/src/platform/tray.rs crates/glint-ui/src/about.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/dialogs/marks_export.rs
 msgid "Glint"
@@ -2314,14 +2355,14 @@ msgstr "البحث السريع"
 msgid "Quit Glint"
 msgstr "الخروج من Glint"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
 #: crates/glint-views/src/components/preview/frame.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
-#: crates/glint-views/src/components/tab_strip/draw.rs
+#: crates/glint-views/src/components/sidebar/groups.rs
 #: crates/glint-views/src/dialogs/password.rs
 #: crates/glint-views/src/dialogs/versions.rs crates/glint-views/src/notices.rs
 msgid "Open"
@@ -2333,6 +2374,7 @@ msgstr "فتح"
 #: crates/glint-views/src/components/menus/item/submenus.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "Quick Look"
 msgstr "نظرة سريعة"
@@ -2482,7 +2524,7 @@ msgstr "العناصر المخفية"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/preview/pane.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Preview pane"
 msgstr "جزء المعاينة"
@@ -2531,6 +2573,7 @@ msgstr ""
 "فرز مرة واحدة)"
 
 #: crates/glint-kit/src/actions.rs crates/glint-model/src/wallpaper.rs
+#: crates/glint-views/src/components/address_bar/panes.rs
 msgid "Grid"
 msgstr "شبكة"
 
@@ -2628,6 +2671,23 @@ msgid "Swap the panes"
 msgstr "تبديل الجزأين"
 
 #: crates/glint-kit/src/actions.rs
+msgid "The pane on that side"
+msgstr "الجزء الذي في ذلك الاتجاه"
+
+#: crates/glint-kit/src/actions.rs
+msgid "Move the pane to that side"
+msgstr "نقل الجزء إلى ذلك الاتجاه"
+
+#: crates/glint-kit/src/actions.rs
+msgid "Give the pane the whole room (again: put it back)"
+msgstr "منح الجزء المساحة كلها (مرة أخرى: إعادته إلى مكانه)"
+
+#: crates/glint-kit/src/actions.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Arrange the panes another way"
+msgstr "ترتيب الأجزاء بطريقة أخرى"
+
+#: crates/glint-kit/src/actions.rs
 msgid "Match case, inside files"
 msgstr "مطابقة حالة الأحرف، داخل الملفات"
 
@@ -2641,6 +2701,7 @@ msgstr "تعبير نمطي، داخل الملفات"
 
 #: crates/glint-kit/src/actions.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/frame.rs
 #: crates/glint-views/src/components/settings/mod.rs
 #: crates/glint-views/src/components/settings/transfer.rs
 msgid "Settings"
@@ -2679,6 +2740,10 @@ msgid "Scroll it down"
 msgstr "التمرير لأسفل"
 
 #: crates/glint-kit/src/actions.rs
+msgid "Go back or on in a video or a song"
+msgstr "التراجع أو التقدم في مقطع فيديو أو أغنية"
+
+#: crates/glint-kit/src/actions.rs
 msgid "The menu of what's previewed (or the menu key)"
 msgstr "القائمة المختصرة لما يُعايَن (أو مفتاح القائمة)"
 
@@ -2706,6 +2771,16 @@ msgstr "البحث عن نص في كليهما"
 #: crates/glint-kit/src/kit/edit_menu.rs
 msgid "Redo"
 msgstr "إعادة"
+
+#: crates/glint-kit/src/kit.rs
+#: crates/glint-views/src/components/pane_bars/mod.rs
+#: crates/glint-views/src/components/preview/frame/menu.rs
+#: crates/glint-views/src/components/preview/frame.rs
+#: crates/glint-views/src/dialogs/marks_export.rs
+#: crates/glint-views/src/dialogs/marks_import/happened.rs
+#: crates/glint-views/src/dialogs/marks_import.rs
+msgid "Close"
+msgstr "إغلاق"
 
 #: crates/glint-kit/src/kit.rs
 msgid "{free} free of {total}"
@@ -2980,6 +3055,11 @@ msgstr "مجلد ملفات"
 msgid "File"
 msgstr "ملف"
 
+#: crates/glint-model/src/format.rs crates/glint-model/src/groups.rs
+#: crates/glint-views/src/dialogs/history/words.rs
+msgid "Yesterday"
+msgstr "أمس"
+
 #: crates/glint-model/src/format.rs
 msgid "Today {time}"
 msgstr "اليوم {time}"
@@ -2989,41 +3069,41 @@ msgid "Yesterday {time}"
 msgstr "أمس {time}"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Small"
 msgstr "صغير"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Medium"
 msgstr "متوسط"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Large"
 msgstr "كبير"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/text.rs
 msgid "Extra large"
 msgstr "كبير جدًا"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Huge"
 msgstr "ضخم"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Enormous"
 msgstr "هائل"
 
 #: crates/glint-model/src/grid.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Gigantic"
 msgstr "عملاق"
 
@@ -3043,11 +3123,6 @@ msgstr "لاحقًا"
 #: crates/glint-views/src/dialogs/history/words.rs
 msgid "Today"
 msgstr "اليوم"
-
-#: crates/glint-model/src/groups.rs
-#: crates/glint-views/src/dialogs/history/words.rs
-msgid "Yesterday"
-msgstr "أمس"
 
 #: crates/glint-model/src/groups.rs
 msgid "Earlier this week"
@@ -3144,6 +3219,10 @@ msgid "A drive itself can't be marked"
 msgstr "لا يمكن وضع علامات على محرك الأقراص نفسه"
 
 #: crates/glint-model/src/marks/mod.rs
+msgid "A shared folder itself can't be marked"
+msgstr "لا يمكن وضع علامات على المجلد المشترك نفسه"
+
+#: crates/glint-model/src/marks/mod.rs
 msgid "A label's name can be {max} bytes at most"
 msgstr "يمكن أن يبلغ اسم التصنيف {max} بايت على الأكثر"
 
@@ -3176,7 +3255,7 @@ msgid ""
 msgstr "توقف الاستيراد، إذ تعذر حفظ العلامات السابقة للتراجع إليها: {message}"
 
 #: crates/glint-model/src/paths.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Home"
 msgstr "الرئيسية"
@@ -3412,12 +3491,18 @@ msgid "Install"
 msgstr "تثبيت"
 
 #: crates/glint-ui/src/about.rs
-msgid "Download the installer from GitHub"
-msgstr "تنزيل برنامج التثبيت من GitHub"
+msgid ""
+"Get Glint-portable.zip, quit Glint, and unpack the zip over Glint's folder"
+msgstr ""
+"نزّل Glint-portable.zip، ثم اخرج من Glint، وفك ضغط الملف فوق مجلد Glint"
 
 #: crates/glint-ui/src/about.rs crates/glint-ui/src/updater/view.rs
 msgid "Download"
 msgstr "تنزيل"
+
+#: crates/glint-ui/src/about.rs
+msgid "Download the installer from GitHub"
+msgstr "تنزيل برنامج التثبيت من GitHub"
 
 #: crates/glint-ui/src/about.rs
 msgid "You have the latest version"
@@ -3520,6 +3605,7 @@ msgstr "كلها في ورقة واحدة: F1 أو Ctrl+/ من أي مكان"
 
 #: crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/preview/frame.rs
+#: crates/glint-views/src/dialogs/history/chrome.rs
 #: crates/glint-views/src/dialogs/versions.rs crates/glint-views/src/notices.rs
 msgid "Show"
 msgstr "إظهار"
@@ -3535,6 +3621,35 @@ msgstr "الإصدارات والأدوات وحالة البحث الفوري،
 #: crates/glint-ui/src/about.rs
 msgid "Copy diagnostics"
 msgstr "نسخ معلومات التشخيص"
+
+#: crates/glint-ui/src/about.rs crates/glint-ui/src/startup.rs
+msgid "Changes won't be saved"
+msgstr "لن تُحفظ التغييرات"
+
+#: crates/glint-ui/src/about.rs
+msgid ""
+"A portable Glint keeps everything here. To back it up or take it along, copy "
+"the folder Glint is in"
+msgstr ""
+"تحفظ نسخة Glint المحمولة كل شيء هنا. لنسخها احتياطيًا أو أخذها معك، انسخ "
+"المجلد الذي فيه Glint"
+
+#: crates/glint-ui/src/about.rs
+msgid ""
+"The .portable file beside Glint doesn't count, as an installer looks after "
+"this copy. The portable one is Glint-portable.zip, on GitHub"
+msgstr ""
+"لا يؤثر ملف .portable الموجود بجانب Glint، لأن برنامج تثبيت يتولى هذه "
+"النسخة. النسخة المحمولة هي Glint-portable.zip على GitHub"
+
+#: crates/glint-ui/src/about.rs
+msgid "Open the settings folder"
+msgstr "فتح مجلد الإعدادات"
+
+#: crates/glint-ui/src/about.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Settings folder"
+msgstr "مجلد الإعدادات"
 
 #: crates/glint-ui/src/about.rs
 msgid "Reset settings"
@@ -3668,6 +3783,12 @@ msgid "Archives are read-only"
 msgstr "الأرشيفات للقراءة فقط"
 
 #: crates/glint-ui/src/startup/toasts.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/menus/item.rs
+msgid "Shared by {server}"
+msgstr "مشاركة من {server}"
+
+#: crates/glint-ui/src/startup/toasts.rs
 #: crates/glint-views/src/dialogs/versions.rs
 msgid "Couldn't open “{name}”"
 msgstr "تعذر فتح «{name}»"
@@ -3764,9 +3885,8 @@ msgid "Glint couldn't write them out as text."
 msgstr "تعذر على Glint كتابتها كنص."
 
 #: crates/glint-ui/src/startup.rs
-#: crates/glint-views/src/components/settings/transfer.rs
-msgid "Couldn't write the settings file: {reason}"
-msgstr "تعذرت كتابة ملف الإعدادات: {reason}"
+msgid "Couldn't write in {folder}: {reason}"
+msgstr "تعذرت الكتابة في {folder}: {reason}"
 
 #: crates/glint-ui/src/startup.rs
 #: crates/glint-views/src/components/settings/transfer.rs
@@ -3780,6 +3900,14 @@ msgid ""
 msgstr "تعذر على Glint البدء في حفظها عند تغيّرها. ستُحفظ عند الخروج من Glint."
 
 #: crates/glint-ui/src/startup.rs
+msgid "Glint started with its defaults and kept the old file as {name}."
+msgstr "بدأ Glint بإعداداته الافتراضية واحتفظ بالملف القديم باسم {name}."
+
+#: crates/glint-ui/src/startup.rs
+msgid "Your saved settings couldn't be read"
+msgstr "تعذرت قراءة إعداداتك المحفوظة"
+
+#: crates/glint-ui/src/startup.rs
 msgid ""
 "Glint started with its defaults and left the file as it is. What you change "
 "now won't be saved."
@@ -3787,12 +3915,18 @@ msgstr ""
 "بدأ Glint بإعداداته الافتراضية وترك الملف كما هو. ما تغيّره الآن لن يُحفظ."
 
 #: crates/glint-ui/src/startup.rs
-msgid "Your saved settings couldn't be read"
-msgstr "تعذرت قراءة إعداداتك المحفوظة"
+msgid ""
+"This portable Glint is also open elsewhere, on this PC or on another one, "
+"and that one does the saving. To save here, close it there and start Glint "
+"again."
+msgstr ""
+"نسخة Glint المحمولة هذه مفتوحة أيضًا في مكان آخر، على هذا الكمبيوتر أو على "
+"غيره، ولا تُحفظ التغييرات إلا هناك. لتُحفظ هنا، أغلقها هناك وابدأ Glint من "
+"جديد."
 
 #: crates/glint-ui/src/startup.rs
-msgid "Glint started with its defaults and kept the old file as {name}."
-msgstr "بدأ Glint بإعداداته الافتراضية واحتفظ بالملف القديم باسم {name}."
+msgid "Glint can't write in {folder}."
+msgstr "لا يستطيع Glint الكتابة في {folder}."
 
 #: crates/glint-ui/src/startup.rs
 msgid "Close Glint?"
@@ -4079,6 +4213,7 @@ msgstr "نافذة جديدة"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/settings/cleanup.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid "Clean up"
 msgstr "تنظيف"
 
@@ -4331,14 +4466,6 @@ msgid "Copied"
 msgstr "تم النسخ"
 
 #: crates/glint-views/src/components/address_bar/field.rs
-msgid "The left pane: F6 for the right one"
-msgstr "الجزء الأول: F6 للجزء الثاني"
-
-#: crates/glint-views/src/components/address_bar/field.rs
-msgid "The right pane: F6 for the left one"
-msgstr "الجزء الثاني: F6 للجزء الأول"
-
-#: crates/glint-views/src/components/address_bar/field.rs
 #: crates/glint-views/src/dialogs/remote.rs
 msgid "Address"
 msgstr "العنوان"
@@ -4550,6 +4677,72 @@ msgstr "رجوع إلى {place} (Alt+Left)"
 msgid "Forward to {place} (Alt+Right)"
 msgstr "تقدّم إلى {place} (Alt+Right)"
 
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/dialogs/compare_files/pictures.rs
+#: crates/glint-views/src/dialogs/compare_files/text/body.rs
+msgid "Side by side"
+msgstr "جنبًا إلى جنب"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "One above the other"
+msgstr "واحد فوق الآخر"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "One large, the others beside it"
+msgstr "واحد كبير والبقية بجانبه"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "Spiral"
+msgstr "لولبي"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Even out the panes"
+msgstr "مساواة أحجام الأجزاء"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Show all the panes"
+msgstr "عرض كل الأجزاء"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Zoom this pane"
+msgstr "تكبير هذا الجزء"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/sidebar/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Unpin group"
+msgstr "إلغاء تثبيت المجموعة"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Pin group"
+msgstr "تثبيت المجموعة"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Ungroup"
+msgstr "فك المجموعة"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "Arrange the panes ({0})"
+msgstr "ترتيب الأجزاء ({0})"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+msgid "Arrange the panes"
+msgstr "ترتيب الأجزاء"
+
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/wallpaper.rs
+msgid "Panes"
+msgstr "الأجزاء"
+
 #: crates/glint-views/src/components/address_bar/search.rs
 msgid "of a type (ext:jpg,png for more)"
 msgstr "من نوع (ext:jpg,png لأكثر من نوع)"
@@ -4618,6 +4811,7 @@ msgstr "المزيد في مربع حوار Windows"
 #: crates/glint-views/src/components/preview/frame/find.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Find"
 msgstr "بحث"
 
@@ -4682,17 +4876,7 @@ msgstr "المزيد"
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/copy_queue/mod.rs
 #: crates/glint-views/src/components/settings/transfer.rs
-#: crates/glint-views/src/components/sidebar/pins.rs
-#: crates/glint-views/src/components/sidebar/tag_dialogs.rs
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-#: crates/glint-views/src/dialogs/comment.rs
-#: crates/glint-views/src/dialogs/marks_export.rs
-#: crates/glint-views/src/dialogs/marks_import.rs
 #: crates/glint-views/src/dialogs/mod.rs
-#: crates/glint-views/src/dialogs/password.rs
-#: crates/glint-views/src/dialogs/remote.rs
-#: crates/glint-views/src/dialogs/tags/dialog.rs
 #: crates/glint-views/src/dialogs/versions.rs
 msgid "Cancel"
 msgstr "إلغاء"
@@ -4814,6 +4998,11 @@ msgid "Basket: {summary}"
 msgstr "السلة: {summary}"
 
 #: crates/glint-views/src/components/basket_drawer.rs
+#: crates/glint-views/src/components/command_bar/mod.rs
+msgid "Basket"
+msgstr "السلة"
+
+#: crates/glint-views/src/components/basket_drawer.rs
 msgid "Clear"
 msgstr "مسح"
 
@@ -4831,17 +5020,8 @@ msgid "Close the basket (Esc)"
 msgstr "إغلاق السلة (Esc)"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-msgid "Compare needs exactly two files in the basket"
-msgstr "تتطلب المقارنة ملفين بالضبط في السلة"
-
-#: crates/glint-views/src/components/basket_drawer.rs
 msgid "Open a folder here first: it takes what the basket holds"
 msgstr "افتح مجلدًا هنا أولًا ليستقبل ما في السلة"
-
-#: crates/glint-views/src/components/basket_drawer.rs
-#: crates/glint-views/src/components/command_bar/menus.rs
-msgid "Batch rename"
-msgstr "إعادة تسمية جماعية"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -4852,11 +5032,8 @@ msgid "Compare"
 msgstr "مقارنة"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-#: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/preview/pane/several.rs
-#: crates/glint-views/src/components/status_bar/pieces.rs
-msgid "Zip"
-msgstr "ضغط"
+msgid "Compare needs exactly two files in the basket"
+msgstr "تتطلب المقارنة ملفين بالضبط في السلة"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
@@ -4869,13 +5046,20 @@ msgid "Copy here"
 msgstr "نسخ إلى هنا"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-msgid "Drag any row to take all of it out of the window"
-msgstr "اسحب أي صف لسحب كل ما في السلة إلى خارج النافذة"
+#: crates/glint-views/src/components/command_bar/menus.rs
+msgid "Batch rename"
+msgstr "إعادة تسمية جماعية"
 
 #: crates/glint-views/src/components/basket_drawer.rs
-#: crates/glint-views/src/components/command_bar/mod.rs
-msgid "Basket"
-msgstr "السلة"
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/preview/pane/several.rs
+#: crates/glint-views/src/components/status_bar/pieces.rs
+msgid "Zip"
+msgstr "ضغط"
+
+#: crates/glint-views/src/components/basket_drawer.rs
+msgid "Drag any row to take all of it out of the window"
+msgstr "اسحب أي صف لسحب كل ما في السلة إلى خارج النافذة"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 msgid "In the basket ({n})"
@@ -4944,10 +5128,10 @@ msgstr "استعادة: إعادة كل عنصر محدد إلى المجلد ا
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid ""
 "Empty the Recycle Bin: everything in it, on every drive, deleted for good "
-"(Windows asks first)"
+"(Glint asks first)"
 msgstr ""
 "إفراغ سلة المحذوفات: حذف كل ما فيها نهائيًا، على كل محركات الأقراص (يسأل "
-"Windows أولًا)"
+"Glint أولًا)"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -5236,7 +5420,7 @@ msgstr "حجم المربعات"
 #: crates/glint-views/src/components/file_grid/empty.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Show hidden items"
 msgstr "إظهار العناصر المخفية"
@@ -5244,7 +5428,6 @@ msgstr "إظهار العناصر المخفية"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/preview/frame.rs
-#: crates/glint-views/src/dialogs/compare_files/dialog.rs
 msgid "Compare “{a}” and “{b}”"
 msgstr "مقارنة «{a}» و«{b}»"
 
@@ -5343,7 +5526,7 @@ msgid "New"
 msgstr "جديد"
 
 #: crates/glint-views/src/components/command_bar/mod.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Tile size in the grid"
 msgstr "حجم المربعات في الشبكة"
@@ -5512,6 +5695,7 @@ msgid "Couldn't compare deeper: {error}"
 msgstr "تعذّرت المقارنة بعمق: {error}"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
 msgid "Compare options"
 msgstr "خيارات المقارنة"
 
@@ -5528,6 +5712,7 @@ msgid "Selected across panes:"
 msgstr "المحدد في الجزأين:"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
+#: crates/glint-views/src/dialogs/compare_files/dialog.rs
 msgid "Compare files"
 msgstr "مقارنة الملفات"
 
@@ -5557,6 +5742,18 @@ msgid "Open a folder in the other pane to compare"
 msgstr "افتح مجلدًا في الجزء الآخر للمقارنة"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
+msgid "Sync {n} →"
+msgstr "مزامنة {n} →"
+
+#: crates/glint-views/src/components/compare_bar/mod.rs
+msgid "← Sync {n}"
+msgstr "← مزامنة {n}"
+
+#: crates/glint-views/src/components/compare_bar/mod.rs
+msgid "Sync {n}"
+msgstr "مزامنة {n}"
+
+#: crates/glint-views/src/components/compare_bar/mod.rs
 msgid "Stop comparing panes"
 msgstr "إيقاف مقارنة الجزأين"
 
@@ -5572,14 +5769,6 @@ msgstr "تحديد الاختلافات ({n})"
 #: crates/glint-views/src/components/compare_bar/mod.rs
 msgid "Select all items that differ in this pane"
 msgstr "تحديد كل العناصر المختلفة في هذا الجزء"
-
-#: crates/glint-views/src/components/compare_bar/mod.rs
-msgid "Sync {n} →"
-msgstr "مزامنة {n} →"
-
-#: crates/glint-views/src/components/compare_bar/mod.rs
-msgid "← Sync {n}"
-msgstr "← مزامنة {n}"
 
 #: crates/glint-views/src/components/compare_bar/mod.rs
 msgid "Copy what's missing or newer here, in subfolders too, to the other pane"
@@ -5902,6 +6091,10 @@ msgstr ""
 "رسم {who} خريطة هذا المجلد خلال {duration}؛ وظهرت على الشاشة بعد {shown} من "
 "النقر."
 
+#: crates/glint-views/src/components/disk_usage/mod.rs
+msgid "mapped in {duration}"
+msgstr "رُسمت الخريطة خلال {duration}"
+
 #: crates/glint-views/src/components/disk_usage/model.rs
 msgid "Glint's engine isn't ready yet"
 msgstr "محرك Glint ليس جاهزًا بعد"
@@ -5909,6 +6102,10 @@ msgstr "محرك Glint ليس جاهزًا بعد"
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "What grew"
 msgstr "ما نما"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Color map by"
+msgstr "تلوين الخريطة حسب"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "Color tiles by file type (T)"
@@ -5936,10 +6133,6 @@ msgid ""
 msgstr ""
 "تلوين المربعات حسب ما نما في آخر يوم أو أسبوع أو شهر، من السجلات اليومية "
 "لفهرس البحث الفوري (T)"
-
-#: crates/glint-views/src/components/disk_usage/view.rs
-msgid "Color map by"
-msgstr "تلوين الخريطة حسب"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "tiles"
@@ -6030,10 +6223,6 @@ msgstr "لا شيء ينمو داخل أرشيف."
 msgid "Windows asks for administrator approval"
 msgstr "يطلب Windows موافقة المسؤول"
 
-#: crates/glint-views/src/components/disk_usage/view.rs
-msgid "What grew in the last"
-msgstr "ما نما خلال آخر"
-
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "{n} day"
@@ -6064,6 +6253,10 @@ msgstr "{n} أيام"
 msgctxt "many"
 msgid "{n} days"
 msgstr "{n} يومًا"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "What grew in the last"
+msgstr "ما نما خلال آخر"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid "Couldn't map “{title}”"
@@ -6126,7 +6319,7 @@ msgstr "0%"
 #: crates/glint-views/src/components/disk_usage/words.rs
 #: crates/glint-views/src/components/preview/player/draw.rs
 #: crates/glint-views/src/components/preview/toolbar.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/level.rs
 #: crates/glint-views/src/components/this_pc/mod.rs
 #: crates/glint-views/src/components/this_pc/tiles.rs
@@ -6259,7 +6452,6 @@ msgstr "نتائج البحث"
 #: crates/glint-views/src/components/file_grid/body.rs
 #: crates/glint-views/src/components/file_list/mod.rs
 #: crates/glint-views/src/components/settings/custom_menu.rs
-#: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "Files"
@@ -6334,7 +6526,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/file_grid/empty.rs
 #: crates/glint-views/src/components/file_list/states.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/wallpaper.rs
 msgid "Add a folder"
 msgstr "إضافة مجلد"
@@ -6425,6 +6617,7 @@ msgstr "التاريخ"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/settings/custom_menu.rs
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 #: crates/glint-views/src/dialogs/remote.rs
 msgid "Name"
 msgstr "الاسم"
@@ -6519,7 +6712,7 @@ msgid "Compressed in a way Glint can't read"
 msgstr "مضغوط بطريقة لا يستطيع Glint قراءتها"
 
 #: crates/glint-views/src/components/file_list/asks.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "A folder for the gallery"
 msgstr "مجلد للمعرض"
 
@@ -6634,7 +6827,6 @@ msgid "In comments"
 msgstr "في التعليقات"
 
 #: crates/glint-views/src/components/file_list/cells.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "Inside files"
 msgstr "داخل الملفات"
 
@@ -6795,14 +6987,6 @@ msgid "Sign in to {server}"
 msgstr "تسجيل الدخول إلى {server}"
 
 #: crates/glint-views/src/components/file_list/states.rs
-msgid ""
-"{server} wants a user name and password for “{share}”. Glint keeps them in "
-"Windows Credential Manager and signs in by itself from then on."
-msgstr ""
-"يطلب {server} اسم مستخدم وكلمة مرور لـ «{share}». يحفظهما Glint في إدارة "
-"بيانات الاعتماد في Windows ويسجّل الدخول تلقائيًا بعد ذلك."
-
-#: crates/glint-views/src/components/file_list/states.rs
 msgid "Sign in…"
 msgstr "تسجيل الدخول…"
 
@@ -6922,11 +7106,59 @@ msgstr "لا يستجيب {server}"
 
 #: crates/glint-views/src/components/file_list/states.rs
 msgid ""
+"It may be asleep, switched off, or on another network. What it shares shows "
+"as soon as it answers."
+msgstr ""
+"ربما يكون في وضع السكون أو مطفأً أو على شبكة أخرى. يظهر ما يشاركه بمجرد أن "
+"يستجيب."
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
 "It may be asleep, switched off, or on another network. “{share}” opens as "
 "soon as {server} answers."
 msgstr ""
 "ربما يكون في وضع السكون أو مطفأً أو على شبكة أخرى. يُفتح «{share}» بمجرد أن "
 "يستجيب {server}."
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"Glint knows your user name for “{share}”, but no password is kept on this "
+"PC. Type it to sign in."
+msgstr ""
+"يعرف Glint اسم المستخدم الخاص بك لـ «{share}»، لكن لا توجد كلمة مرور محفوظة "
+"على هذا الكمبيوتر. اكتبها لتسجيل الدخول."
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password. A portable Glint keeps the password "
+"until you sign out of Windows, and never in its folder."
+msgstr ""
+"يطلب {server} اسم مستخدم وكلمة مرور. تحتفظ نسخة Glint المحمولة بكلمة المرور "
+"حتى تسجّل الخروج من Windows، ولا تحفظها أبدًا في مجلدها."
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password for “{share}”. A portable Glint "
+"keeps the password until you sign out of Windows, and never in its folder."
+msgstr ""
+"يطلب {server} اسم مستخدم وكلمة مرور لـ «{share}». تحتفظ نسخة Glint المحمولة "
+"بكلمة المرور حتى تسجّل الخروج من Windows، ولا تحفظها أبدًا في مجلدها."
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password. Glint keeps them in Windows "
+"Credential Manager and signs in by itself from then on."
+msgstr ""
+"يطلب {server} اسم مستخدم وكلمة مرور. يحفظهما Glint في إدارة بيانات الاعتماد "
+"في Windows ويسجّل الدخول تلقائيًا بعد ذلك."
+
+#: crates/glint-views/src/components/file_list/states.rs
+msgid ""
+"{server} wants a user name and password for “{share}”. Glint keeps them in "
+"Windows Credential Manager and signs in by itself from then on."
+msgstr ""
+"يطلب {server} اسم مستخدم وكلمة مرور لـ «{share}». يحفظهما Glint في إدارة "
+"بيانات الاعتماد في Windows ويسجّل الدخول تلقائيًا بعد ذلك."
 
 #: crates/glint-views/src/components/file_list/states.rs
 msgid ""
@@ -7109,6 +7341,22 @@ msgid "Star"
 msgstr "نجمة"
 
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/mod.rs
+msgid "Nothing changes inside an archive"
+msgstr "لا يمكن تغيير شيء داخل أرشيف"
+
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/mod.rs
+msgid "Windows keeps this folder closed"
+msgstr "يُبقي Windows هذا المجلد مغلقًا"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Not while a search's results are shown"
+msgstr "غير متاح أثناء عرض نتائج بحث"
+
+#: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 msgid "Unpin from sidebar"
 msgstr "إلغاء التثبيت من الشريط الجانبي"
@@ -7120,8 +7368,21 @@ msgid "Pin to sidebar"
 msgstr "تثبيت في الشريط الجانبي"
 
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/sidebar/groups.rs
 msgid "Rename in sidebar…"
 msgstr "إعادة تسمية في الشريط الجانبي…"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Move to Quick access"
+msgstr "نقل إلى الوصول السريع"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Move to Pinned"
+msgstr "نقل إلى «المثبّتة»"
+
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "Move to Network"
+msgstr "نقل إلى «الشبكة»"
 
 #: crates/glint-views/src/components/menus/folder.rs
 msgid "Move up in sidebar"
@@ -7152,6 +7413,14 @@ msgstr "لا شيء للتراجع عنه"
 #: crates/glint-views/src/components/menus/item/rows.rs
 msgid "Paste into folder"
 msgstr "لصق في المجلد"
+
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/components/mosaic/island.rs
+#: crates/glint-views/src/components/mosaic/zone.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Open side by side"
+msgstr "فتح جنبًا إلى جنب"
 
 #: crates/glint-views/src/components/menus/folder.rs
 msgid "Edit the connection…"
@@ -7229,22 +7498,6 @@ msgstr "تصاعدي"
 #: crates/glint-views/src/components/menus/folder.rs
 msgid "Descending"
 msgstr "تنازلي"
-
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
-#: crates/glint-views/src/components/menus/mod.rs
-msgid "Nothing changes inside an archive"
-msgstr "لا يمكن تغيير شيء داخل أرشيف"
-
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
-#: crates/glint-views/src/components/menus/mod.rs
-msgid "Windows keeps this folder closed"
-msgstr "يُبقي Windows هذا المجلد مغلقًا"
-
-#: crates/glint-views/src/components/menus/folder.rs
-msgid "Not while a search's results are shown"
-msgstr "غير متاح أثناء عرض نتائج بحث"
 
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/more.rs
@@ -7576,11 +7829,6 @@ msgid "Open in the other pane"
 msgstr "فتح في الجزء الآخر"
 
 #: crates/glint-views/src/components/menus/item/rows.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Open side by side"
-msgstr "فتح جنبًا إلى جنب"
-
-#: crates/glint-views/src/components/menus/item/rows.rs
 msgid "Open with {editor}"
 msgstr "فتح باستخدام {editor}"
 
@@ -7904,6 +8152,10 @@ msgstr "إجراءات سريعة"
 msgid "Nothing in this menu matches"
 msgstr "لا شيء في هذه القائمة يطابق"
 
+#: crates/glint-views/src/components/mosaic/mod.rs
+msgid "Resize the panes"
+msgstr "تغيير حجم الأجزاء"
+
 #: crates/glint-views/src/components/palette/commands/files.rs
 msgid "Compress the selection to a zip file"
 msgstr "ضغط المحدد إلى ملف zip"
@@ -8144,9 +8396,8 @@ msgid "Open the other pane's folder here"
 msgstr "فتح مجلد الجزء الآخر هنا"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Even out the panes"
-msgstr "مساواة عرض الجزأين"
+msgid "Zoom this pane, or put it back"
+msgstr "تكبير هذا الجزء أو إعادته إلى مكانه"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Extract the file next to the archive"
@@ -8243,7 +8494,7 @@ msgid "Next wallpaper"
 msgstr "الخلفية التالية"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/sidebar/edit.rs
 #: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Edit sidebar"
@@ -8384,18 +8635,6 @@ msgid "Keep this search in the sidebar, to run it again with one click"
 msgstr "الاحتفاظ بهذا البحث في الشريط الجانبي، لتشغيله مجددًا بنقرة واحدة"
 
 #: crates/glint-views/src/components/pane_bars/mod.rs
-#: crates/glint-views/src/components/preview/frame/menu.rs
-#: crates/glint-views/src/components/preview/frame.rs
-#: crates/glint-views/src/dialogs/history.rs
-#: crates/glint-views/src/dialogs/marks_export.rs
-#: crates/glint-views/src/dialogs/marks_import/happened.rs
-#: crates/glint-views/src/dialogs/marks_import.rs
-#: crates/glint-views/src/dialogs/timeline/chrome.rs
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "Close"
-msgstr "إغلاق"
-
-#: crates/glint-views/src/components/pane_bars/mod.rs
 msgid "Back to the folder (Esc)"
 msgstr "رجوع إلى المجلد (Esc)"
 
@@ -8528,6 +8767,21 @@ msgstr "تم نقل علامات العناصر ({n}) إلى داخل الملف
 #: crates/glint-views/src/components/pane_head/mod.rs
 msgid "About this folder"
 msgstr "عن هذا المجلد"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Show all the panes ({0})"
+msgstr "عرض كل الأجزاء ({0})"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/pane_head/tiled.rs
+msgid "Zoom this pane ({0})"
+msgstr "تكبير هذا الجزء ({0})"
+
+#: crates/glint-views/src/components/pane_head/tiled.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close this pane"
+msgstr "إغلاق هذا الجزء"
 
 #: crates/glint-views/src/components/pane_path/mod.rs
 msgid "Path of this pane"
@@ -9598,14 +9852,12 @@ msgid "Checks"
 msgstr "شطرنجي"
 
 #: crates/glint-views/src/components/preview/picture.rs
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Dark"
 msgstr "داكن"
 
 #: crates/glint-views/src/components/preview/picture.rs
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Light"
 msgstr "فاتح"
 
@@ -9715,6 +9967,11 @@ msgstr "عناصر التحكم في المشغل"
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Seek"
 msgstr "موضع التشغيل"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/preview/player/draw.rs
+msgid "In Quick Look, {0} and {1} go back and on"
+msgstr "في النظرة السريعة، يتراجع {0} ويتقدم {1}"
 
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Volume"
@@ -10200,6 +10457,7 @@ msgstr ""
 "اكتب جزءًا من اسم. تعمل عوامل التصفية أيضًا: ext:pdf، size:>10mb، dm:7d"
 
 #: crates/glint-views/src/components/quick_search/mod.rs
+#: crates/glint-views/src/components/settings/frame.rs
 msgid "Nothing found"
 msgstr "لم يُعثر على شيء"
 
@@ -10298,6 +10556,87 @@ msgstr "تاريخ الالتقاط: {date}"
 msgid "It doesn't say when it was taken: modified {date}"
 msgstr "لا يذكر تاريخ التقاطه: عُدّل في {date}"
 
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/overview.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Theme"
+msgstr "السمة"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Accent color"
+msgstr "لون التمييز"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Glint's pink, or the color chosen in Windows"
+msgstr "وردي Glint، أو اللون المختار في Windows"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Windows"
+msgstr "Windows"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Backdrop"
+msgstr "الخلفية"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Mica needs Windows 11: the window stays solid here"
+msgstr "يتطلب Mica نظام Windows 11: تبقى النافذة مصمتة هنا"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"Windows 11's Mica behind the title bar and the sidebar, as in File Explorer"
+msgstr ""
+"تأثير Mica من Windows 11 خلف شريط العنوان والشريط الجانبي، كما في مستكشف "
+"الملفات"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Mica"
+msgstr "Mica"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Solid"
+msgstr "مصمتة"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Interface size"
+msgstr "حجم الواجهة"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"Text, icons and the space around them, on top of the scale set in Windows"
+msgstr ""
+"النص والأيقونات والمسافات حولها، بالإضافة إلى مقياس العرض المحدد في Windows"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Appearance"
+msgstr "المظهر"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Touchpad haptics"
+msgstr "الإشارات اللمسية للوحة اللمس"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"Subtle tactile feedback on haptic touchpads for zoom detents, boundary "
+"bumps, and checksum matches"
+msgstr ""
+"استجابة لمسية خفيفة على لوحات اللمس التي تدعمها، عند درجات التكبير وبلوغ "
+"الحدود وتطابق المجاميع الاختبارية"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Touchpad"
+msgstr "لوحة اللمس"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "System"
+msgstr "النظام"
+
 #: crates/glint-views/src/components/settings/backend.rs
 msgid "Import settings"
 msgstr "استيراد الإعدادات"
@@ -10317,7 +10656,7 @@ msgid "Remove all"
 msgstr "إزالة الكل"
 
 #: crates/glint-views/src/components/settings/cleanup.rs
-#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Ask before moving to the Recycle Bin"
 msgstr "السؤال قبل النقل إلى سلة المحذوفات"
@@ -10505,10 +10844,6 @@ msgid "Run for each"
 msgstr "تشغيل لكل عنصر"
 
 #: crates/glint-views/src/components/settings/custom_menu.rs
-msgid "Your own commands, in the right-click menus and the command palette"
-msgstr "أوامرك الخاصة، في القوائم المختصرة ولوحة الأوامر"
-
-#: crates/glint-views/src/components/settings/custom_menu.rs
 msgid "{count} commands at most"
 msgstr "الحد الأقصى {count} أمرًا"
 
@@ -10517,14 +10852,29 @@ msgid "Add a command"
 msgstr "إضافة أمر"
 
 #: crates/glint-views/src/components/settings/custom_menu.rs
+msgid "Your own commands"
+msgstr "أوامرك الخاصة"
+
+#: crates/glint-views/src/components/settings/custom_menu.rs
+msgid "In the right-click menus and the command palette"
+msgstr "في القوائم المختصرة ولوحة الأوامر"
+
+#: crates/glint-views/src/components/settings/custom_menu.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Right-click menu"
 msgstr "القائمة المختصرة"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Use Glint in Open and Save dialogs"
-msgstr "استخدام Glint في مربعات حوار الفتح والحفظ"
+msgid ""
+"Other programs' Open, Save As and folder dialogs show Glint in their place "
+"while Glint is running. To keep that when its window is closed, turn on Keep "
+"running in the tray. Programs that run as administrator keep Windows' "
+"dialogs."
+msgstr ""
+"أثناء تشغيل Glint، تعرض مربعات حوار الفتح والحفظ باسم واختيار المجلد في "
+"البرامج الأخرى Glint مكانها. لتبقى كذلك بعد إغلاق نافذته، شغّل «مواصلة "
+"التشغيل في منطقة الإعلامات». وتبقى البرامج التي تعمل كمسؤول على مربعات حوار "
+"Windows."
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid ""
@@ -10537,6 +10887,11 @@ msgstr ""
 "البرامج الأخرى Glint مكانها. ليعمل في أي وقت، شغّل «مواصلة التشغيل في منطقة "
 "الإعلامات» و«البدء مع Windows». وتبقى البرامج التي تعمل كمسؤول على مربعات "
 "حوار Windows."
+
+#: crates/glint-views/src/components/settings/file_dialogs.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint in Open and Save dialogs"
+msgstr "استخدام Glint في مربعات حوار الفتح والحفظ"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid "Programs that keep Windows' dialogs"
@@ -10560,6 +10915,376 @@ msgstr "استخدام مربع حوار Glint مجددًا"
 msgid "Use Glint's dialog in {program} again"
 msgstr "استخدام مربع حوار Glint في {program} مجددًا"
 
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Reopen my tabs"
+msgstr "إعادة فتح علامات التبويب"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Each pane's tabs, as they were when the app closed"
+msgstr "علامات تبويب كل جزء، كما كانت عند إغلاق التطبيق"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Otherwise open"
+msgstr "وإلا فافتح"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Open on start"
+msgstr "الفتح عند البدء"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Last folder"
+msgstr "آخر مجلد"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "When Glint starts"
+msgstr "عند بدء تشغيل Glint"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Files and folders Windows marks as hidden · Ctrl+H"
+msgstr "الملفات والمجلدات التي يعدّها Windows مخفية · Ctrl+H"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folders first"
+msgstr "المجلدات أولًا"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Each folder keeps its own view"
+msgstr "لكل مجلد طريقة عرضه"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Its columns, sort, grouping and list or grid, as you last set them there; "
+"until then, its kind's (a folder of pictures shows dimensions and when each "
+"was taken). Right-click the list's header for the columns"
+msgstr ""
+"أعمدته وفرزه وتجميعه وعرضه كقائمة أو شبكة، كما ضبطتها فيه آخر مرة؛ وحتى ذلك "
+"الحين، ما يناسب نوعه (يعرض مجلد الصور الأبعاد وتاريخ التقاط كل صورة). انقر "
+"بزر الماوس الأيمن فوق رأس القائمة لاختيار الأعمدة"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Thumbnails in the list"
+msgstr "الصور المصغرة في القائمة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Pictures and videos show a small one in place of their type's icon. Programs "
+"and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows "
+"thumbnails for every file Windows has one of."
+msgstr ""
+"تعرض الصور ومقاطع الفيديو صورة مصغرة بدل أيقونة نوعها. وتعرض البرامج "
+"والاختصارات أيقوناتها الخاصة. ويعرض عرض الشبكة (Ctrl+Shift+2) الصور المصغرة "
+"لكل ملف لدى Windows صورة مصغرة له."
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Stripes in the list"
+msgstr "خطوط متناوبة في القائمة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "A light shade on every other row"
+msgstr "تظليل خفيف لصف من كل صفين"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "A folder's README above the list"
+msgstr "ملف README للمجلد فوق القائمة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Its README.md, folded to its title until you open it"
+msgstr "ملف README.md الخاص به، مطويًا إلى عنوانه حتى تفتحه"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "The list"
+msgstr "القائمة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
+"tab."
+msgstr ""
+"في كل علامات التبويب. أما Ctrl+عجلة الماوس وCtrl+= وCtrl+- في الشبكة فتغيّره "
+"في علامة تبويب واحدة."
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Names in the grid"
+msgstr "الأسماء في الشبكة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Off, a picture stands alone and says its name while the pointer is on it. "
+"Folders and other files keep theirs, over the foot of the tile."
+msgstr ""
+"عند الإيقاف، تظهر الصورة وحدها ويظهر اسمها ما دام المؤشر عليها. وتحتفظ "
+"المجلدات والملفات الأخرى بأسمائها أسفل المربع."
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Pictures on folders"
+msgstr "الصور على المجلدات"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In the grid, the first pictures in a folder stand in its pocket, or its "
+"album's cover does. The folders of a network drive stay plain."
+msgstr ""
+"في الشبكة، تظهر أولى الصور الموجودة في المجلد داخل جيبه، أو غلاف ألبومه. أما "
+"مجلدات محرك الأقراص على الشبكة فتبقى بلا صور."
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "The grid"
+msgstr "الشبكة"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folders in the sidebar"
+msgstr "المجلدات في الشريط الجانبي"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Drives, Quick access and pinned folders open with their arrow to show the "
+"folders in them"
+msgstr ""
+"تتوسع محركات الأقراص والوصول السريع والمجلدات المثبّتة بسهمها لإظهار "
+"المجلدات التي بداخلها"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open the sidebar to the folder shown"
+msgstr "توسيع الشريط الجانبي حتى المجلد المعروض"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Its drive opens down to it as you go, as File Explorer's Expand to open "
+"folder"
+msgstr ""
+"يتوسع محرك الأقراص وصولًا إليه أثناء التنقل، مثل خيار «توسيع لفتح المجلد» في "
+"مستكشف الملفات"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Quick access as tiles"
+msgstr "الوصول السريع كمربعات"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Two places to a line in the sidebar. Off, one to a line, each opening its "
+"folders with its arrow"
+msgstr ""
+"مكانان في كل سطر في الشريط الجانبي. عند إيقافه، مكان واحد في كل سطر، ويتوسع "
+"كل منها بسهمه لإظهار مجلداته"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Sidebar"
+msgstr "الشريط الجانبي"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "What the sidebar shows"
+msgstr "ما يعرضه الشريط الجانبي"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Hide sections and places, or put them in another order"
+msgstr "أخفِ الأقسام والأماكن، أو رتّبها بترتيب آخر"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "A path over each pane"
+msgstr "مسار فوق كل جزء"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"With folders side by side, each has its own line of folders to press, "
+"whichever one the keyboard is in"
+msgstr ""
+"مع مجلدات جنبًا إلى جنب، لكل منها سطر مجلدات خاص به للضغط عليه، أيًا كان "
+"الجزء الذي فيه لوحة المفاتيح"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Gallery folders"
+msgstr "مجلدات المعرض"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Besides Pictures and Videos: their photos and videos show in the Gallery, "
+"with everything below them"
+msgstr ""
+"إلى جانب «الصور» و«مقاطع الفيديو»: تظهر صور هذه المجلدات ومقاطع الفيديو فيها "
+"في المعرض، مع كل ما تحتها"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Take it out of the gallery"
+msgstr "إزالته من المعرض"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Take {folder} out of the gallery"
+msgstr "إزالة {folder} من المعرض"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Alt+P"
+msgstr "Alt+P"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Where the preview pane is"
+msgstr "مكان جزء المعاينة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In the sidebar it keeps its place under the folders, and the files have the "
+"whole width"
+msgstr "في الشريط الجانبي يبقى في مكانه أسفل المجلدات، وتأخذ الملفات العرض كله"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files"
+msgstr "بجانب الملفات"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "In the sidebar"
+msgstr "في الشريط الجانبي"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Windows' previewers"
+msgstr "استخدام برامج المعاينة في Windows"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"For the files Glint doesn't show itself, such as older Office documents and "
+"fonts, as File Explorer's preview pane does"
+msgstr ""
+"للملفات التي لا يعرضها Glint بنفسه، مثل مستندات Office الأقدم والخطوط، كما "
+"يفعل جزء المعاينة في مستكشف الملفات"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Preview"
+msgstr "المعاينة"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Play music and videos with Space"
+msgstr "تشغيل الموسيقى والفيديو بمفتاح المسافة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Quick Look starts them as it opens. The preview pane waits for Play."
+msgstr ""
+"تبدؤها النظرة السريعة عند فتحها. أما جزء المعاينة فينتظر الضغط على «تشغيل»."
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Copy and move faster"
+msgstr "نسخ ونقل أسرع"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Glint copies small files and folders between this PC's SSDs itself, several "
+"at a time, and moves files to another place on their drive at once. Big "
+"copies, folders to move, and what needs a question are left to Windows. Off, "
+"Windows does all of it"
+msgstr ""
+"ينسخ Glint بنفسه الملفات والمجلدات الصغيرة بين أقراص SSD في هذا الكمبيوتر، "
+"عدة منها في آنٍ واحد، وينقل الملفات إلى مكان آخر على محرك الأقراص نفسه "
+"فورًا. أما عمليات النسخ الكبيرة ونقل المجلدات وما يحتاج إلى سؤال فتُترك "
+"لنظام Windows. عند إيقافه، يتولى Windows كل ذلك"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Copy and move with Glint's queue"
+msgstr "النسخ والنقل عبر قائمة انتظار Glint"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Paste, drops and the other pane's copies wait their turn in the copy queue, "
+"with Pause and Resume, instead of Windows' copy dialog. It copies small "
+"files several at a time, so folders of thousands of them go much faster. "
+"Paste with the copy queue is in the folder's menu either way"
+msgstr ""
+"تنتظر عمليات اللصق والإفلات والنسخ إلى الجزء الآخر دورها في قائمة انتظار "
+"النسخ، مع الإيقاف المؤقت والاستئناف، بدلًا من مربع حوار النسخ في Windows. "
+"وتنسخ الملفات الصغيرة عدة ملفات في وقت واحد، فتُنسخ المجلدات التي تضم الآلاف "
+"منها أسرع بكثير. ويبقى «لصق عبر قائمة انتظار النسخ» في قائمة المجلد في كلتا "
+"الحالتين"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Check each copy the queue makes"
+msgstr "التحقق من كل نسخة تنشئها قائمة الانتظار"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Each copy is read back from the disk and compared with its original "
+"(BLAKE3): it takes longer, and catches a disk or a cable that changes what "
+"it's given"
+msgstr ""
+"تُقرأ كل نسخة من القرص مجددًا وتُقارن بأصلها (BLAKE3): يستغرق ذلك وقتًا "
+"أطول، لكنه يكشف القرص أو الكابل الذي يغيّر البيانات التي يتلقاها"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Copying and moving"
+msgstr "النسخ والنقل"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Deleting permanently (Shift+Del) always asks"
+msgstr "الحذف النهائي (Shift+Del) يسأل دائمًا"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Deleting"
+msgstr "الحذف"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "File Explorer"
+msgstr "مستكشف الملفات"
+
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "Settings sections"
+msgstr "أقسام الإعدادات"
+
+#: crates/glint-views/src/components/settings/frame.rs
+#: crates/glint-views/src/components/settings/mod.rs
+msgid "Search settings"
+msgstr "البحث في الإعدادات"
+
+#. a count of one: {n} is 1
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "{n} setting found"
+msgstr "عُثر على إعداد واحد"
+
+#. a count other than one: {n} is the number
+#. and in this language 100 to 102, 200 to 202…, and any of the next 4 forms left empty
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "{n} settings found"
+msgstr "عُثر على {n} إعداد"
+
+#. the count is 0: {n} may be left out
+msgctxt "zero"
+msgid "{n} settings found"
+msgstr "لم يُعثر على أي إعداد"
+
+#. the count is 2: {n} may be left out
+msgctxt "two"
+msgid "{n} settings found"
+msgstr "عُثر على إعدادين"
+
+#. the count is 3 to 10, or 103 to 110…
+msgctxt "few"
+msgid "{n} settings found"
+msgstr "عُثر على {n} إعدادات"
+
+#. the count is 11 to 99, or 111 to 199…
+msgctxt "many"
+msgid "{n} settings found"
+msgstr "عُثر على {n} إعدادًا"
+
+#: crates/glint-views/src/components/settings/frame.rs
+msgid "No setting matches “{words}”"
+msgstr "لا يوجد إعداد يطابق «{words}»"
+
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Binaries"
 msgstr "الملفات الثنائية"
@@ -10580,86 +11305,6 @@ msgstr "تم مسح المجلدات المحفوظة"
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Instant search"
 msgstr "البحث الفوري"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Theme"
-msgstr "السمة"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/overview.rs
-msgid "System"
-msgstr "النظام"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Backdrop"
-msgstr "الخلفية"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Mica needs Windows 11: the window stays solid here"
-msgstr "يتطلب Mica نظام Windows 11: تبقى النافذة مصمتة هنا"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Windows 11's Mica behind the title bar and the sidebar, as in File Explorer"
-msgstr ""
-"تأثير Mica من Windows 11 خلف شريط العنوان والشريط الجانبي، كما في مستكشف "
-"الملفات"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Mica"
-msgstr "Mica"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Solid"
-msgstr "مصمتة"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Accent color"
-msgstr "لون التمييز"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Glint's pink, or the color chosen in Windows' Settings → Personalization → "
-"Colors"
-msgstr ""
-"وردي Glint، أو اللون المختار في Windows من الإعدادات → التخصيص → الألوان"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Windows"
-msgstr "Windows"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Interface size"
-msgstr "حجم الواجهة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Text, icons and the space around them, on top of the scale set in Windows"
-msgstr ""
-"النص والأيقونات والمسافات حولها، بالإضافة إلى مقياس العرض المحدد في Windows"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Touchpad haptics"
-msgstr "الإشارات اللمسية للوحة اللمس"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Subtle tactile feedback on haptic touchpads for zoom detents, boundary "
-"bumps, and checksum matches"
-msgstr ""
-"استجابة لمسية خفيفة على لوحات اللمس التي تدعمها، عند درجات التكبير وبلوغ "
-"الحدود وتطابق المجاميع الاختبارية"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Appearance"
-msgstr "المظهر"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -10707,299 +11352,6 @@ msgstr "إعادة التسمية والمجلدات السريعة"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Reopen my tabs"
-msgstr "إعادة فتح علامات التبويب"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Each pane's tabs, as they were when the app closed"
-msgstr "علامات تبويب كل جزء، كما كانت عند إغلاق التطبيق"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Otherwise open"
-msgstr "وإلا فافتح"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Open on start"
-msgstr "الفتح عند البدء"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Last folder"
-msgstr "آخر مجلد"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Files and folders Windows marks as hidden · Ctrl+H"
-msgstr "الملفات والمجلدات التي يعدّها Windows مخفية · Ctrl+H"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Folders first"
-msgstr "المجلدات أولًا"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Each folder keeps its own view"
-msgstr "لكل مجلد طريقة عرضه"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Its columns, sort, grouping and list or grid, as you last set them there; "
-"until then, its kind's (a folder of pictures shows dimensions and when each "
-"was taken). Right-click the list's header for the columns"
-msgstr ""
-"أعمدته وفرزه وتجميعه وعرضه كقائمة أو شبكة، كما ضبطتها فيه آخر مرة؛ وحتى ذلك "
-"الحين، ما يناسب نوعه (يعرض مجلد الصور الأبعاد وتاريخ التقاط كل صورة). انقر "
-"بزر الماوس الأيمن فوق رأس القائمة لاختيار الأعمدة"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "A path over each pane"
-msgstr "مسار فوق كل جزء"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"With two panes side by side, each has its own line of folders to press, "
-"whichever pane the keyboard is in"
-msgstr ""
-"مع جزأين جنبًا إلى جنب، لكل منهما سطر مجلدات خاص به للضغط عليه، أيًا كان "
-"الجزء الذي فيه لوحة المفاتيح"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Alt+P"
-msgstr "Alt+P"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Where the preview pane is"
-msgstr "مكان جزء المعاينة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"In the sidebar it keeps its place under the folders, and the files have the "
-"whole width"
-msgstr "في الشريط الجانبي يبقى في مكانه أسفل المجلدات، وتأخذ الملفات العرض كله"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Beside the files"
-msgstr "بجانب الملفات"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "In the sidebar"
-msgstr "في الشريط الجانبي"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Play music and videos with Space"
-msgstr "تشغيل الموسيقى والفيديو بمفتاح المسافة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Quick Look starts them as it opens. The preview pane waits for Play."
-msgstr ""
-"تبدؤها النظرة السريعة عند فتحها. أما جزء المعاينة فينتظر الضغط على «تشغيل»."
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Use Windows' previewers"
-msgstr "استخدام برامج المعاينة في Windows"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"For the files Glint doesn't show itself, such as older Office documents and "
-"fonts, as File Explorer's preview pane does"
-msgstr ""
-"للملفات التي لا يعرضها Glint بنفسه، مثل مستندات Office الأقدم والخطوط، كما "
-"يفعل جزء المعاينة في مستكشف الملفات"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "What the sidebar shows"
-msgstr "ما يعرضه الشريط الجانبي"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Hide sections and places, or put them in another order"
-msgstr "أخفِ الأقسام والأماكن، أو رتّبها بترتيب آخر"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Folders in the sidebar"
-msgstr "المجلدات في الشريط الجانبي"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Drives, Quick access and pinned folders open with their arrow to show the "
-"folders in them"
-msgstr ""
-"تتوسع محركات الأقراص والوصول السريع والمجلدات المثبّتة بسهمها لإظهار "
-"المجلدات التي بداخلها"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Open the sidebar to the folder shown"
-msgstr "توسيع الشريط الجانبي حتى المجلد المعروض"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Its drive opens down to it as you go, as File Explorer's Expand to open "
-"folder"
-msgstr ""
-"يتوسع محرك الأقراص وصولًا إليه أثناء التنقل، مثل خيار «توسيع لفتح المجلد» في "
-"مستكشف الملفات"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Quick access as tiles"
-msgstr "الوصول السريع كمربعات"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Two places to a line in the sidebar. Off, one to a line, each opening its "
-"folders with its arrow"
-msgstr ""
-"مكانان في كل سطر في الشريط الجانبي. عند إيقافه، مكان واحد في كل سطر، ويتوسع "
-"كل منها بسهمه لإظهار مجلداته"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Copy and move with Glint's queue"
-msgstr "النسخ والنقل عبر قائمة انتظار Glint"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Paste, drops and the other pane's copies wait their turn in the copy queue, "
-"with Pause and Resume, instead of Windows' copy dialog. It copies small "
-"files several at a time, so folders of thousands of them go much faster. "
-"Paste with the copy queue is in the folder's menu either way"
-msgstr ""
-"تنتظر عمليات اللصق والإفلات والنسخ إلى الجزء الآخر دورها في قائمة انتظار "
-"النسخ، مع الإيقاف المؤقت والاستئناف، بدلًا من مربع حوار النسخ في Windows. "
-"وتنسخ الملفات الصغيرة عدة ملفات في وقت واحد، فتُنسخ المجلدات التي تضم الآلاف "
-"منها أسرع بكثير. ويبقى «لصق عبر قائمة انتظار النسخ» في قائمة المجلد في كلتا "
-"الحالتين"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Copy and move faster"
-msgstr "نسخ ونقل أسرع"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Glint copies small files and folders between this PC's SSDs itself, several "
-"at a time, and moves files to another place on their drive at once. Big "
-"copies, folders to move, and what needs a question are left to Windows. Off, "
-"Windows does all of it"
-msgstr ""
-"ينسخ Glint بنفسه الملفات والمجلدات الصغيرة بين أقراص SSD في هذا الكمبيوتر، "
-"عدة منها في آنٍ واحد، وينقل الملفات إلى مكان آخر على محرك الأقراص نفسه "
-"فورًا. أما عمليات النسخ الكبيرة ونقل المجلدات وما يحتاج إلى سؤال فتُترك "
-"لنظام Windows. عند إيقافه، يتولى Windows كل ذلك"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Check each copy the queue makes"
-msgstr "التحقق من كل نسخة تنشئها قائمة الانتظار"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Each copy is read back from the disk and compared with its original "
-"(BLAKE3): it takes longer, and catches a disk or a cable that changes what "
-"it's given"
-msgstr ""
-"تُقرأ كل نسخة من القرص مجددًا وتُقارن بأصلها (BLAKE3): يستغرق ذلك وقتًا "
-"أطول، لكنه يكشف القرص أو الكابل الذي يغيّر البيانات التي يتلقاها"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Thumbnails in the list"
-msgstr "الصور المصغرة في القائمة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Pictures and videos show a small one in place of their type's icon. Programs "
-"and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows "
-"thumbnails for every file Windows has one of."
-msgstr ""
-"تعرض الصور ومقاطع الفيديو صورة مصغرة بدل أيقونة نوعها. وتعرض البرامج "
-"والاختصارات أيقوناتها الخاصة. ويعرض عرض الشبكة (Ctrl+Shift+2) الصور المصغرة "
-"لكل ملف لدى Windows صورة مصغرة له."
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Stripes in the list"
-msgstr "خطوط متناوبة في القائمة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "A light shade on every other row"
-msgstr "تظليل خفيف لصف من كل صفين"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Names in the grid"
-msgstr "الأسماء في الشبكة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Off, a picture stands alone and says its name while the pointer is on it. "
-"Folders and other files keep theirs, over the foot of the tile."
-msgstr ""
-"عند الإيقاف، تظهر الصورة وحدها ويظهر اسمها ما دام المؤشر عليها. وتحتفظ "
-"المجلدات والملفات الأخرى بأسمائها أسفل المربع."
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Pictures on folders"
-msgstr "الصور على المجلدات"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"In the grid, the first pictures in a folder stand in its pocket, or its "
-"album's cover does. The folders of a network drive stay plain."
-msgstr ""
-"في الشبكة، تظهر أولى الصور الموجودة في المجلد داخل جيبه، أو غلاف ألبومه. أما "
-"مجلدات محرك الأقراص على الشبكة فتبقى بلا صور."
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "A folder's README above the list"
-msgstr "ملف README للمجلد فوق القائمة"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Its README.md, folded to its title until you open it"
-msgstr "ملف README.md الخاص به، مطويًا إلى عنوانه حتى تفتحه"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
-"tab."
-msgstr ""
-"في كل علامات التبويب. أما Ctrl+عجلة الماوس وCtrl+= وCtrl+- في الشبكة فتغيّره "
-"في علامة تبويب واحدة."
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Deleting permanently (Shift+Del) always asks"
-msgstr "الحذف النهائي (Shift+Del) يسأل دائمًا"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Gallery folders"
-msgstr "مجلدات المعرض"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid ""
-"Besides Pictures and Videos: their photos and videos show in the Gallery, "
-"with everything below them"
-msgstr ""
-"إلى جانب «الصور» و«مقاطع الفيديو»: تظهر صور هذه المجلدات ومقاطع الفيديو فيها "
-"في المعرض، مع كل ما تحتها"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Take it out of the gallery"
-msgstr "إزالته من المعرض"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Take {folder} out of the gallery"
-msgstr "إزالة {folder} من المعرض"
-
-#: crates/glint-views/src/components/settings/general.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "Result limit"
 msgstr "حد النتائج"
 
@@ -11037,6 +11389,7 @@ msgid "Find files by name"
 msgstr "البحث عن الملفات بالاسم"
 
 #: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/overview.rs
 msgid "Off"
 msgstr "إيقاف"
 
@@ -11052,6 +11405,14 @@ msgstr "اختصار آخر للبحث السريع"
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Set"
 msgstr "تعيين"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "A shortcut of your own"
+msgstr "اختصار خاص بك"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "In the tray, when you sign in"
+msgstr "في منطقة الإعلامات، عند تسجيل الدخول"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -11082,8 +11443,25 @@ msgid "Start with Windows"
 msgstr "البدء مع Windows"
 
 #: crates/glint-views/src/components/settings/general.rs
-msgid "In the tray, when you sign in"
-msgstr "في منطقة الإعلامات، عند تسجيل الدخول"
+msgid "In the background"
+msgstr "في الخلفية"
+
+#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Line limit"
+msgstr "حد الأسطر"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Stops searching after this many matching lines"
+msgstr "يتوقف البحث بعد هذا العدد من الأسطر المطابقة"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Search inside files"
+msgstr "البحث داخل الملفات"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "System default"
+msgstr "افتراضي النظام"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "An editor found on this PC"
@@ -11095,20 +11473,12 @@ msgid "Open files with"
 msgstr "فتح الملفات باستخدام"
 
 #: crates/glint-views/src/components/settings/general.rs
-msgid "Stops searching after this many matching lines"
-msgstr "يتوقف البحث بعد هذا العدد من الأسطر المطابقة"
-
-#: crates/glint-views/src/components/settings/general.rs
 msgid ""
 "A program name or path, e.g. code or notepad++ (results open at their line), "
 "or an editor found on this PC"
 msgstr ""
 "اسم برنامج أو مساره، مثل code أو notepad++ (تُفتح النتائج عند سطرها)، أو "
 "محرر موجود على هذا الكمبيوتر"
-
-#: crates/glint-views/src/components/settings/general.rs
-msgid "Search inside files"
-msgstr "البحث داخل الملفات"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "{name}, {active} of {total}"
@@ -11261,8 +11631,22 @@ msgstr "جارٍ البدء…"
 
 #: crates/glint-views/src/components/settings/instant.rs
 msgid ""
+"Installed, but the service isn't running. An installed Glint can start it "
+"again."
+msgstr "مثبّت، لكن الخدمة لا تعمل. يمكن لنسخة مثبّتة من Glint بدؤها من جديد."
+
+#: crates/glint-views/src/components/settings/instant.rs
+msgid ""
 "Installed, but the service isn't running. Turning it on starts it again."
 msgstr "مثبّت، لكن الخدمة لا تعمل. يؤدي تشغيله إلى بدئها من جديد."
+
+#: crates/glint-views/src/components/settings/instant.rs
+msgid ""
+"Another account on this PC turned it on. An installed Glint can allow yours "
+"too."
+msgstr ""
+"شغّله حساب آخر على هذا الكمبيوتر. ويمكن لنسخة مثبّتة من Glint السماح لحسابك "
+"أيضًا."
 
 #: crates/glint-views/src/components/settings/instant.rs
 msgid "Another account on this PC turned it on. Allow yours too to use it."
@@ -11353,6 +11737,23 @@ msgstr ""
 #: crates/glint-views/src/components/settings/integration.rs
 msgid "Needs Glint installed with its setup program or Scoop"
 msgstr "يتطلب تثبيت Glint باستخدام برنامج الإعداد أو Scoop"
+
+#: crates/glint-views/src/components/settings/integration.rs
+msgid ""
+"Folders and Win+E open here, other programs' Open and Save dialogs show "
+"Glint, and Glint waits in the tray from when you sign in"
+msgstr ""
+"تُفتح المجلدات وWin+E هنا، ويظهر Glint مكان مربعات حوار الفتح والحفظ في "
+"البرامج الأخرى، وينتظر Glint في منطقة الإعلام منذ تسجيل دخولك"
+
+#: crates/glint-views/src/components/settings/integration.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint as the main file explorer"
+msgstr "استخدام Glint كمستكشف الملفات الرئيسي"
+
+#: crates/glint-views/src/components/settings/integration.rs
+msgid "In place of File Explorer"
+msgstr "مكان مستكشف الملفات"
 
 #: crates/glint-views/src/components/settings/integration.rs
 msgid ""
@@ -11558,29 +11959,12 @@ msgid "Add a pattern: folder, *.log, or file name"
 msgstr "أضف نمطًا: مجلد، أو *.log، أو اسم ملف"
 
 #: crates/glint-views/src/components/settings/mod.rs
-msgid "System default"
-msgstr "افتراضي النظام"
+msgid "A program's name or path"
+msgstr "اسم برنامج أو مساره"
 
 #: crates/glint-views/src/components/settings/mod.rs
 msgid "Another shortcut, e.g. Ctrl+Alt+K"
 msgstr "اختصار آخر، مثل Ctrl+Alt+K"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Search settings"
-msgstr "البحث في الإعدادات"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Settings sections"
-msgstr "أقسام الإعدادات"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "No setting matches “{words}”"
-msgstr "لا يوجد إعداد يطابق «{words}»"
-
-#: crates/glint-views/src/components/settings/mod.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
-msgid "Found"
-msgstr "النتائج"
 
 #: crates/glint-views/src/components/settings/mod.rs
 msgid "Settings page"
@@ -11663,20 +12047,24 @@ msgid "Update all"
 msgstr "تحديث الكل"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Follows Windows"
-msgstr "يتبع Windows"
+msgid "On {keys}, from any app"
+msgstr "على {keys}، من أي تطبيق"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Light, whatever Windows does"
-msgstr "فاتح، أيًا كان إعداد Windows"
+msgid "Glint is the main file explorer"
+msgstr "Glint هو مستكشف الملفات الرئيسي"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Dark, whatever Windows does"
-msgstr "داكن، أيًا كان إعداد Windows"
+msgid "Folders open in Glint"
+msgstr "تُفتح المجلدات في Glint"
 
 #: crates/glint-views/src/components/settings/overview.rs
-msgid "Open {page}"
-msgstr "فتح {page}"
+msgid "Glint is on File Explorer's menu"
+msgstr "Glint في قائمة مستكشف الملفات"
+
+#: crates/glint-views/src/components/settings/overview.rs
+msgid "Folders open in File Explorer"
+msgstr "تُفتح المجلدات في مستكشف الملفات"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Look"
@@ -11697,6 +12085,10 @@ msgid "Wallpapers"
 msgstr "الخلفيات"
 
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Copying and deleting"
+msgstr "النسخ والحذف"
+
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Find files"
 msgstr "البحث عن الملفات"
 
@@ -11714,8 +12106,24 @@ msgid ""
 msgstr "صور خلف نافذة Glint، ومتى تتبدل، والتأثيرات فوقها"
 
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "What folders show, how they open, and copying"
-msgstr "ما تعرضه المجلدات، وكيف تُفتح، والنسخ"
+msgid "What folders show, how they open, and the sidebar beside them"
+msgstr "ما تعرضه المجلدات وكيف تُفتح، والشريط الجانبي بجوارها"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "The preview pane, and Quick Look on Space"
+msgstr "جزء المعاينة، والنظرة السريعة بمفتاح المسافة"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Who copies and moves, how it is checked, and what is asked first"
+msgstr "من ينسخ وينقل، وكيف يُتحقق من ذلك، وما يُسأل عنه أولًا"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Colors, tags and comments on your files, and where they are kept"
+msgstr "الألوان والوسوم والتعليقات على ملفاتك، ومكان حفظها"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Commands of your own, and names given in one press"
+msgstr "أوامرك الخاصة، وأسماء تُعطى بضغطة واحدة"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Where you've been, and what Glint remembers of it"
@@ -11730,20 +12138,23 @@ msgid "Every drive's files found as you type, kept up to date as they change"
 msgstr "ملفات كل محركات الأقراص تظهر أثناء الكتابة، وتبقى محدّثة مع تغيّرها"
 
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Finding files by name where instant search doesn't reach"
-msgstr "البحث عن الملفات بالاسم حيث لا يصل البحث الفوري"
+msgid "Searching a folder by name and by what files say, and what to leave out"
+msgstr "البحث في مجلد بالاسم وبما تحتويه الملفات، وما يُستثنى"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "A search box from anywhere, on a shortcut of yours"
 msgstr "مربع بحث من أي مكان، باختصار تختاره"
 
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Searching what files say, and what to leave out"
-msgstr "البحث في محتوى الملفات، وما يُستبعد منه"
-
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "The programs Glint drives, installed and kept up to date here"
 msgstr "البرامج التي يشغّلها Glint، تُثبَّت وتُحدَّث من هنا"
+
+#: crates/glint-views/src/components/settings/pages.rs
+msgid ""
+"Glint in the place of File Explorer, and of other programs' Open and Save "
+"dialogs"
+msgstr ""
+"Glint بدلًا من مستكشف الملفات، ومن مربعات حوار الفتح والحفظ في البرامج الأخرى"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Version, updates, your settings file and help"
@@ -12019,6 +12430,17 @@ msgstr "تحديث الكل ({count})"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Look for each tool again"
 msgstr "البحث عن كل أداة مجددًا"
+
+#: crates/glint-views/src/components/settings/tools.rs
+msgid ""
+"ripgrep and fd come with Glint, and pdu's engine is built in. Other tools "
+"install when a feature needs them, in this Glint's own folder, from the "
+"tool's own release, which Glint checks against the checksum it knows for it "
+"before unpacking anything."
+msgstr ""
+"يأتي ripgrep وfd مع Glint، ومحرك pdu مدمج فيه. وتُثبَّت الأدوات الأخرى عندما "
+"تحتاجها ميزة ما، في مجلد نسخة Glint هذه، من الإصدار الرسمي للأداة، والذي "
+"يتحقق Glint منه بمقارنته بالمجموع الاختباري الذي يعرفه له قبل فك ضغط أي شيء."
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid ""
@@ -12327,6 +12749,10 @@ msgid "{n} remembered folders"
 msgstr "{n} مجلدًا محفوظًا"
 
 #: crates/glint-views/src/components/settings/transfer.rs
+msgid "Couldn't write the settings file: {reason}"
+msgstr "تعذرت كتابة ملف الإعدادات: {reason}"
+
+#: crates/glint-views/src/components/settings/transfer.rs
 msgid "Couldn't read the settings file: {reason}"
 msgstr "تعذرت قراءة ملف الإعدادات: {reason}"
 
@@ -12548,10 +12974,6 @@ msgstr "تُموَّه الصورة تحت قائمة الملفات والمع�
 msgid "How much of the picture the file list and the preview cover"
 msgstr "مقدار ما تغطيه قائمة الملفات والمعاينة من الصورة"
 
-#: crates/glint-views/src/components/settings/wallpaper.rs
-msgid "Panes"
-msgstr "الأجزاء"
-
 #: crates/glint-views/src/components/sidebar/draw.rs
 msgid "Show Quick access as a list"
 msgstr "إظهار الوصول السريع كقائمة"
@@ -12635,6 +13057,10 @@ msgstr "إضافة اتصال"
 #: crates/glint-views/src/components/sidebar/draw.rs
 msgid "Add a remote connection: a folder that a NAS or another PC shares"
 msgstr "إضافة اتصال بعيد: مجلد يشاركه جهاز تخزين شبكي (NAS) أو كمبيوتر آخر"
+
+#: crates/glint-views/src/components/sidebar/drop.rs
+msgid "Pin to Quick access"
+msgstr "تثبيت في الوصول السريع"
 
 #: crates/glint-views/src/components/sidebar/edit.rs
 msgid "Alt+Shift+Up and Alt+Shift+Down move it"
@@ -13322,8 +13748,9 @@ msgid "Click to filter to fonts"
 msgstr "انقر لعرض الخطوط فقط"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Close {name}"
-msgstr "إغلاق {name}"
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close group"
+msgstr "إغلاق المجموعة"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/tab_strip/draw.rs
@@ -13331,16 +13758,32 @@ msgid "Close tab ({0})"
 msgstr "إغلاق علامة التبويب ({0})"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Close {name}"
+msgstr "إغلاق {name}"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Add to the group"
+msgstr "إضافة إلى المجموعة"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Tabs"
 msgstr "علامات التبويب"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Left pane tabs"
-msgstr "علامات تبويب الجزء الأول"
+msgstr "علامات تبويب الجزء الأيسر"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Right pane tabs"
-msgstr "علامات تبويب الجزء الثاني"
+msgstr "علامات تبويب الجزء الأيمن"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Top pane tabs"
+msgstr "علامات تبويب الجزء العلوي"
+
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Bottom pane tabs"
+msgstr "علامات تبويب الجزء السفلي"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/tab_strip/draw.rs
@@ -13356,12 +13799,24 @@ msgid "This pane: swap, show a folder in the other pane, even out, close"
 msgstr "هذا الجزء: تبديل، وعرض مجلد في الجزء الآخر، ومساواة العرض، وإغلاق"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Left pane"
-msgstr "الجزء الأول"
+msgid "Open tabs"
+msgstr "علامات التبويب المفتوحة"
 
-#: crates/glint-views/src/components/tab_strip/draw.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Left pane"
+msgstr "الجزء الأيسر"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Right pane"
-msgstr "الجزء الثاني"
+msgstr "الجزء الأيمن"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Top pane"
+msgstr "الجزء العلوي"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Bottom pane"
+msgstr "الجزء السفلي"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Gallery: your photos and videos"
@@ -13372,10 +13827,6 @@ msgid "Search results for “{query}” in {place}"
 msgstr "نتائج البحث عن «{query}» في {place}"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Move the tab here"
-msgstr "نقل علامة التبويب إلى هنا"
-
-#: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Tab"
 msgstr "علامة التبويب"
 
@@ -13384,12 +13835,12 @@ msgid "Pane"
 msgstr "الجزء"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close other tabs"
-msgstr "إغلاق علامات التبويب الأخرى"
+msgid "Duplicate group"
+msgstr "تكرار المجموعة"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close this pane"
-msgstr "إغلاق هذا الجزء"
+msgid "Close other tabs"
+msgstr "إغلاق علامات التبويب الأخرى"
 
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Not ready"
@@ -13760,10 +14211,6 @@ msgid "This picture is Glint's wallpaper now"
 msgstr "هذه الصورة هي الآن خلفية Glint"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-msgid "1. Find and replace"
-msgstr "1. البحث والاستبدال"
-
-#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Regex"
 msgstr "تعبير عادي"
 
@@ -13784,8 +14231,12 @@ msgid "Replace with"
 msgstr "النص البديل"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-msgid "2. Pattern and case"
-msgstr "2. النمط وحالة الأحرف"
+msgid "Find and replace"
+msgstr "البحث والاستبدال"
+
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
+msgid "Pattern"
+msgstr "النمط"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Start #"
@@ -13796,17 +14247,21 @@ msgid "Step"
 msgstr "الخطوة"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-msgid "Pattern"
-msgstr "النمط"
+#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
+msgid "Reading the files' details…"
+msgstr "جارٍ قراءة تفاصيل الملفات…"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Letter case"
 msgstr "حالة الأحرف"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-msgid "Reading the files' details…"
-msgstr "جارٍ قراءة تفاصيل الملفات…"
+msgid "Pattern and case"
+msgstr "النمط وحالة الأحرف"
+
+#: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
+msgid "Case"
+msgstr "حالة الأحرف"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/cards.rs
 msgid "Rename by example (FlashFill)"
@@ -13851,10 +14306,6 @@ msgstr "القواعد"
 #: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
 msgid "By example"
 msgstr "بالمثال"
-
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-msgid "Every item is renamed, or none is, and Undo puts the names back"
-msgstr "تُعاد تسمية كل العناصر أو لا شيء منها، ويعيد التراجع الأسماء كما كانت"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
 msgid "Undo last batch"
@@ -14009,6 +14460,10 @@ msgstr "تعذّرت إعادة تسمية العناصر"
 #: crates/glint-views/src/dialogs/batch_rename/dialog.rs
 msgid "Rename items"
 msgstr "إعادة تسمية العناصر"
+
+#: crates/glint-views/src/dialogs/batch_rename/dialog.rs
+msgid "Every item is renamed, or none is, and Undo puts the names back"
+msgstr "تُعاد تسمية كل العناصر أو لا شيء منها، ويعيد التراجع الأسماء كما كانت"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog.rs
 msgid "New names"
@@ -14414,6 +14869,10 @@ msgstr "تجاهل هذا المجلد"
 #: crates/glint-views/src/dialogs/cleanup/dialog.rs
 msgid "Ignore this file"
 msgstr "تجاهل هذا الملف"
+
+#: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
+msgid "Found"
+msgstr "النتائج"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 msgid "{n} chosen"
@@ -14919,16 +15378,8 @@ msgid "Go to byte offset"
 msgstr "الانتقال إلى موضع بايت"
 
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Prev"
-msgstr "السابق"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Previous difference (Alt+Up)"
 msgstr "الاختلاف السابق (Alt+Up)"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Next"
-msgstr "التالي"
 
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Next difference (Alt+Down)"
@@ -14955,10 +15406,6 @@ msgid "Compare as"
 msgstr "طريقة المقارنة"
 
 #: crates/glint-views/src/dialogs/compare_files/dialog.rs
-msgid "Swap"
-msgstr "تبديل"
-
-#: crates/glint-views/src/dialogs/compare_files/dialog.rs
 msgid "Swap the sides"
 msgstr "تبديل الجانبين"
 
@@ -14979,9 +15426,8 @@ msgid "This image can't be shown here"
 msgstr "لا يمكن عرض هذه الصورة هنا"
 
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
-#: crates/glint-views/src/dialogs/compare_files/text/body.rs
-msgid "Side by side"
-msgstr "جنبًا إلى جنب"
+msgid "Show them"
+msgstr "إظهارهما"
 
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 msgid "Swipe"
@@ -14994,10 +15440,6 @@ msgstr "تراكب شفاف"
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 msgid "Pixel diff"
 msgstr "اختلاف البكسلات"
-
-#: crates/glint-views/src/dialogs/compare_files/pictures.rs
-msgid "Show them"
-msgstr "إظهارهما"
 
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 msgid "Where the swipe is"
@@ -15083,6 +15525,22 @@ msgstr "البحث عن نص في أي من الملفين…"
 msgid "Diff minimap — click to jump to change"
 msgstr "خريطة مصغرة للاختلافات — انقر للانتقال إلى تغيير"
 
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "By the code's structure"
+msgstr "حسب بنية الشيفرة"
+
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "Ignore spaces at the ends of lines"
+msgstr "تجاهل المسافات في نهايات الأسطر"
+
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "Ignore all spaces"
+msgstr "تجاهل كل المسافات"
+
+#: crates/glint-views/src/dialogs/compare_files/text/options.rs
+msgid "Ignore case differences"
+msgstr "تجاهل اختلافات حالة الأحرف"
+
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "lines"
 msgstr "أسطر"
@@ -15115,61 +15573,38 @@ msgid "Compared line by line with intra-line word & character highlighting"
 msgstr "قورنا سطرًا بسطر مع تمييز الكلمات والأحرف داخل السطر"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "· {engine} in {time}"
-msgstr "· {engine} خلال {time}"
+msgid "{engine} in {time}"
+msgstr "{engine} خلال {time}"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid ""
 "Difftastic compares code by its structure: what changed in it, not its "
-"layout. It installs with winget."
-msgstr ""
-"يقارن Difftastic الشيفرة حسب بنيتها: ما تغيّر فيها، لا تنسيقها. ويُثبَّت "
-"باستخدام winget."
+"layout."
+msgstr "يقارن Difftastic الشيفرة حسب بنيتها: ما تغيّر فيها، لا تنسيقها."
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Rows to show"
 msgstr "الصفوف المعروضة"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
+msgid "Every line"
+msgstr "كل الأسطر"
+
+#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Context"
 msgstr "السياق"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Diffs"
-msgstr "الاختلافات"
+msgid "The changes and the lines around them"
+msgstr "التغييرات والأسطر المحيطة بها"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "WS: Exact"
-msgstr "المسافات: مطابقة تامة"
+msgid "Changes"
+msgstr "التغييرات"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Whitespace: comparing all whitespace (click to ignore trailing)"
-msgstr ""
-"المسافات البيضاء: مقارنة كل المسافات البيضاء (انقر لتجاهل المسافات في نهاية "
-"الأسطر)"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "WS: Trim"
-msgstr "المسافات: تجاهل النهايات"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid ""
-"Whitespace: ignoring trailing whitespace (click to ignore all whitespace)"
-msgstr ""
-"المسافات البيضاء: تجاهل المسافات في نهاية الأسطر (انقر لتجاهل كل المسافات "
-"البيضاء)"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "WS: Ignore"
-msgstr "المسافات: تجاهل"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Whitespace: ignoring all whitespace (click to compare all)"
-msgstr "المسافات البيضاء: تجاهل كل المسافات البيضاء (انقر لمقارنة الكل)"
-
-#: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Ignore case differences"
-msgstr "تجاهل اختلافات حالة الأحرف"
+msgid "Only the lines that changed"
+msgstr "الأسطر التي تغيّرت فقط"
 
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Find in files (Ctrl+F)"
@@ -15182,14 +15617,6 @@ msgstr "التغيير السابق (Alt+Up)"
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
 msgid "Next change (Alt+Down)"
 msgstr "التغيير التالي (Alt+Down)"
-
-#: crates/glint-views/src/dialogs/compare_files/text.rs
-msgid "Using Difftastic structural diff (click for line-by-line diff)"
-msgstr "مقارنة بنيوية في Difftastic (انقر للمقارنة سطرًا بسطر)"
-
-#: crates/glint-views/src/dialogs/compare_files/text.rs
-msgid "Using line-by-line diff (click for Difftastic structural diff)"
-msgstr "مقارنة سطرًا بسطر (انقر للمقارنة البنيوية في Difftastic)"
 
 #: crates/glint-views/src/dialogs/compare_files/text.rs
 msgid "Comparing the files…"
@@ -15234,6 +15661,10 @@ msgstr "{n} سطرًا دون تغيير"
 #: crates/glint-views/src/dialogs/history.rs
 msgid "Part of a name or a path…"
 msgstr "جزء من اسم أو مسار…"
+
+#: crates/glint-views/src/dialogs/history/chrome.rs
+msgid "How far back"
+msgstr "إلى أي مدى في الماضي"
 
 #: crates/glint-views/src/dialogs/history/chrome.rs
 msgid "This comes from instant search, which isn't on"
@@ -15856,6 +16287,14 @@ msgid "Connected: {items} at its top"
 msgstr "تم الاتصال: {items} في المستوى الأعلى"
 
 #: crates/glint-views/src/dialogs/remote.rs
+msgid "Connected: it shares no folders"
+msgstr "تم الاتصال: لا يشارك أي مجلدات"
+
+#: crates/glint-views/src/dialogs/remote.rs
+msgid "Connected: it shares {folders}"
+msgstr "تم الاتصال: لديه {folders} قيد المشاركة"
+
+#: crates/glint-views/src/dialogs/remote.rs
 msgid ""
 "Remove the connection “{name}”? Its secret goes from Credential Manager; "
 "nothing on it changes."
@@ -15884,9 +16323,12 @@ msgid "Kept in Credential Manager: type to change it"
 msgstr "محفوظة في إدارة بيانات الاعتماد: اكتب لتغييرها"
 
 #: crates/glint-views/src/dialogs/remote.rs
-msgid "The share, or a folder in it, as File Explorer's address bar takes it."
+msgid ""
+"The server, to see everything it shares, or one share or folder on it, as "
+"File Explorer's address bar takes it."
 msgstr ""
-"المجلد المشترك أو مجلد داخله، كما يقبله شريط العنوان في مستكشف الملفات."
+"الخادم لعرض كل ما يشاركه، أو مجلد مشترك واحد أو مجلد عليه، كما يقبله شريط "
+"العنوان في مستكشف الملفات."
 
 #: crates/glint-views/src/dialogs/remote.rs
 msgid "User name"
@@ -15899,6 +16341,16 @@ msgid ""
 msgstr ""
 "اتركه فارغًا لتسجيل الدخول بحسابك، أو كما يفعل Windows مع هذا الخادم. يُكتب "
 "حساب جهاز NAS الخاص به بالشكل NAS\\name."
+
+#: crates/glint-views/src/dialogs/remote.rs
+msgid ""
+"Windows' own SMB client opens it, without a drive letter or a place in File "
+"Explorer. Windows Credential Manager keeps the password until you sign out "
+"of Windows. It's never in Glint's folder."
+msgstr ""
+"يفتحه عميل SMB الخاص بـ Windows، دون حرف محرك أقراص أو مكان في مستكشف "
+"الملفات. تحتفظ إدارة بيانات الاعتماد في Windows بكلمة المرور حتى تسجّل "
+"الخروج من Windows. ولا تكون أبدًا في مجلد Glint."
 
 #: crates/glint-views/src/dialogs/remote.rs
 msgid ""
@@ -15971,6 +16423,14 @@ msgstr "مسح البحث، ثم تصغير النافذة"
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "Quick search, from any app"
 msgstr "البحث السريع، من أي تطبيق"
+
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Find a shortcut"
+msgstr "البحث عن اختصار"
+
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "No shortcut has “{words}” in it"
+msgstr "لا يوجد اختصار يتضمن «{words}»"
 
 #: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "F1 or Ctrl+/ shows this sheet from anywhere in Glint"
@@ -16479,16 +16939,16 @@ msgid "Copied {name}"
 msgstr "تم نسخ {name}"
 
 #: crates/glint-views/src/dialogs/xray.rs
-msgid "Of the first 256 MB ·"
-msgstr "لأول 256 MB ·"
+msgid "Of the whole file, in {time}"
+msgstr "للملف كله، خلال {time}"
+
+#: crates/glint-views/src/dialogs/xray.rs
+msgid "Of the first 256 MB, in {time}"
+msgstr "لأول 256 MB، خلال {time}"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "Hash the whole file"
 msgstr "حساب تجزئة الملف كاملًا"
-
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "{ms} ms"
-msgstr "{ms} ms"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "Hashing the whole file…"
@@ -16507,20 +16967,12 @@ msgid "Couldn't X-Ray this item"
 msgstr "تعذر فحص هذا العنصر باستخدام X-Ray"
 
 #: crates/glint-views/src/dialogs/xray.rs
-msgid "SHA-256, BLAKE3 and CRC32 of the whole file"
-msgstr "SHA-256 وBLAKE3 وCRC32 للملف كاملًا"
-
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "SHA-256, BLAKE3 and CRC32 of the first 256 MB"
-msgstr "SHA-256 وBLAKE3 وCRC32 لأول 256 MB"
+msgid "A SHA-256, BLAKE3 or CRC32 checksum, as a download page publishes it"
+msgstr "مجموع اختباري SHA-256 أو BLAKE3 أو CRC32، كما تنشره صفحة التنزيل"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "Checksums"
 msgstr "المجاميع الاختبارية"
-
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "A SHA-256, BLAKE3 or CRC32 checksum, as a download page publishes it"
-msgstr "مجموع اختباري SHA-256 أو BLAKE3 أو CRC32، كما تنشره صفحة التنزيل"
 
 #: crates/glint-views/src/dialogs/xray.rs
 msgid "File X-Ray: {name}"
@@ -18815,6 +19267,139 @@ msgstr "تمت إزالة «{name}» من الأخيرة"
 #: crates/glint-views/src/notices.rs
 msgid "Took {what} out of Recent"
 msgstr "تمت إزالة {what} من الأخيرة"
+
+#~ msgid ""
+#~ "Difftastic compares code by its structure: what changed in it, not its "
+#~ "layout. It installs with winget."
+#~ msgstr ""
+#~ "يقارن Difftastic الشيفرة حسب بنيتها: ما تغيّر فيها، لا تنسيقها. ويُثبَّت "
+#~ "باستخدام winget."
+
+#~ msgid ""
+#~ "Folders and Win+E open here, other programs' Open and Save dialogs show "
+#~ "Glint, and Glint waits in the tray from when you sign in. Each can be "
+#~ "changed on its own below."
+#~ msgstr ""
+#~ "تُفتح المجلدات وWin+E هنا، ويظهر Glint مكان مربعات حوار الفتح والحفظ في "
+#~ "البرامج الأخرى، وينتظر Glint في منطقة الإعلام منذ تسجيل دخولك. ويمكن "
+#~ "تغيير كل منها على حدة أدناه."
+
+#~ msgid "Of the first 256 MB ·"
+#~ msgstr "لأول 256 MB ·"
+
+#~ msgid "{ms} ms"
+#~ msgstr "{ms} ms"
+
+#~ msgid "SHA-256, BLAKE3 and CRC32 of the whole file"
+#~ msgstr "SHA-256 وBLAKE3 وCRC32 للملف كاملًا"
+
+#~ msgid "SHA-256, BLAKE3 and CRC32 of the first 256 MB"
+#~ msgstr "SHA-256 وBLAKE3 وCRC32 لأول 256 MB"
+
+#~ msgid "Prev"
+#~ msgstr "السابق"
+
+#~ msgid "Next"
+#~ msgstr "التالي"
+
+#~ msgid "Swap"
+#~ msgstr "تبديل"
+
+#~ msgid "· {engine} in {time}"
+#~ msgstr "· {engine} خلال {time}"
+
+#~ msgid "Diffs"
+#~ msgstr "الاختلافات"
+
+#~ msgid "WS: Exact"
+#~ msgstr "المسافات: مطابقة تامة"
+
+#~ msgid "Whitespace: comparing all whitespace (click to ignore trailing)"
+#~ msgstr ""
+#~ "المسافات البيضاء: مقارنة كل المسافات البيضاء (انقر لتجاهل المسافات في "
+#~ "نهاية الأسطر)"
+
+#~ msgid "WS: Trim"
+#~ msgstr "المسافات: تجاهل النهايات"
+
+#~ msgid ""
+#~ "Whitespace: ignoring trailing whitespace (click to ignore all whitespace)"
+#~ msgstr ""
+#~ "المسافات البيضاء: تجاهل المسافات في نهاية الأسطر (انقر لتجاهل كل المسافات "
+#~ "البيضاء)"
+
+#~ msgid "WS: Ignore"
+#~ msgstr "المسافات: تجاهل"
+
+#~ msgid "Whitespace: ignoring all whitespace (click to compare all)"
+#~ msgstr "المسافات البيضاء: تجاهل كل المسافات البيضاء (انقر لمقارنة الكل)"
+
+#~ msgid "Using Difftastic structural diff (click for line-by-line diff)"
+#~ msgstr "مقارنة بنيوية في Difftastic (انقر للمقارنة سطرًا بسطر)"
+
+#~ msgid "Using line-by-line diff (click for Difftastic structural diff)"
+#~ msgstr "مقارنة سطرًا بسطر (انقر للمقارنة البنيوية في Difftastic)"
+
+#~ msgid "1. Find and replace"
+#~ msgstr "1. البحث والاستبدال"
+
+#~ msgid "2. Pattern and case"
+#~ msgstr "2. النمط وحالة الأحرف"
+
+#~ msgid ""
+#~ "Glint's pink, or the color chosen in Windows' Settings → Personalization "
+#~ "→ Colors"
+#~ msgstr ""
+#~ "وردي Glint، أو اللون المختار في Windows من الإعدادات → التخصيص → الألوان"
+
+#~ msgid "Your own commands, in the right-click menus and the command palette"
+#~ msgstr "أوامرك الخاصة، في القوائم المختصرة ولوحة الأوامر"
+
+#~ msgid ""
+#~ "With two panes side by side, each has its own line of folders to press, "
+#~ "whichever pane the keyboard is in"
+#~ msgstr ""
+#~ "مع جزأين جنبًا إلى جنب، لكل منهما سطر مجلدات خاص به للضغط عليه، أيًا كان "
+#~ "الجزء الذي فيه لوحة المفاتيح"
+
+#~ msgid "Follows Windows"
+#~ msgstr "يتبع Windows"
+
+#~ msgid "Light, whatever Windows does"
+#~ msgstr "فاتح، أيًا كان إعداد Windows"
+
+#~ msgid "Dark, whatever Windows does"
+#~ msgstr "داكن، أيًا كان إعداد Windows"
+
+#~ msgid "Open {page}"
+#~ msgstr "فتح {page}"
+
+#~ msgid "What folders show, how they open, and copying"
+#~ msgstr "ما تعرضه المجلدات، وكيف تُفتح، والنسخ"
+
+#~ msgid "Finding files by name where instant search doesn't reach"
+#~ msgstr "البحث عن الملفات بالاسم حيث لا يصل البحث الفوري"
+
+#~ msgid "Searching what files say, and what to leave out"
+#~ msgstr "البحث في محتوى الملفات، وما يُستبعد منه"
+
+#~ msgid "The left pane: F6 for the right one"
+#~ msgstr "الجزء الأول: F6 للجزء الثاني"
+
+#~ msgid "The right pane: F6 for the left one"
+#~ msgstr "الجزء الثاني: F6 للجزء الأول"
+
+#~ msgid "Move the tab here"
+#~ msgstr "نقل علامة التبويب إلى هنا"
+
+#~ msgid ""
+#~ "Which share? Its address goes in the connection, as \\\\server\\share"
+#~ msgstr "أي مجلد مشترك؟ يُكتب عنوانه في الاتصال، بالشكل \\\\server\\share"
+
+#~ msgid ""
+#~ "The share, or a folder in it, as File Explorer's address bar takes it."
+#~ msgstr ""
+#~ "المجلد المشترك أو مجلد داخله، كما يقبله شريط العنوان في مستكشف الملفات."
 
 #~ msgid "Move what's dropped (a plain drop copies)"
 #~ msgstr "نقل ما يُفلت (الإفلات العادي ينسخ)"

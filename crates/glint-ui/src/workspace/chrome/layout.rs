@@ -2,27 +2,36 @@
 
 use super::dragged_preview_width;
 use crate::components::menus::tooltip_under;
+use crate::components::mosaic::{MosaicEvent, TileIsland, TileZone, mosaic, shuts};
 use crate::components::preview::PreviewPane;
 use crate::components::shown::{Shown, shown_in};
-use crate::components::tab_strip::PaneDropZone;
+use crate::components::tab_strip::TabStrip;
 use crate::components::{frequent_folders, preview, wallpaper};
 use crate::kit::prelude::*;
 use crate::workspace::{
-    ACTIVE_PANE_LINE, DOCK_HEIGHT, RAIL_FOOT, SHEET_EDGE, SIDEBAR, SIDEBAR_GRIP, SIDEBAR_GRIP_PILL, SIDEBAR_START,
+    ACTIVE_PANE_LINE, DOCK_HEIGHT, PaneViews, RAIL_FOOT, SIDEBAR, SIDEBAR_GRIP, SIDEBAR_GRIP_PILL, SIDEBAR_START,
     TITLE_BAR_HEIGHT, Workspace,
 };
+use glint_model::mosaic::{Mosaic, Side};
 
 /// The copy queue's panel stands 40 px above the foot of what holds it: the window, over the dock. In a window that
 /// answers a dialog the files hold it, in room that reaches this far below them, so that it ends 8 px above the strip.
 const QUEUE_OVER_DOCK: Rems = Rems(2.);
+/// How far off its place a pane that comes beside the files starts ([`Arrival::from`]).
+const PANE_COMES_FROM: f32 = 10.;
+/// What a pane, by its number, and the preview pane leave as (`leaves`): what has their room is `uncovered` by them.
+const PANE_OUT: &str = "pane-out";
+const PREVIEW_OUT: &str = "preview-out";
+/// The files and the preview pane beside them, each in a panel of its own.
+const FILES_AND_PREVIEW: &str = "files-preview";
 use crate::{explorer, stage, state, t, theme};
 use gpui_kit::base::ResizeHandleState;
 use std::rc::Rc;
 
 impl Workspace {
-    /// Pane `pane`: the view its tab asks for, and the zone a dragged tab can be dropped on.
-    fn pane(&self, pane: usize, cx: &App) -> AnyElement {
-        let Some(views) = &self.panes[pane] else {
+    /// Pane `pane` of `laid_out`: the view its tab asks for, under its head.
+    fn pane(&self, pane: usize, laid_out: &Mosaic<usize>, cx: &App) -> AnyElement {
+        let Some((slot, views)) = self.panes.get(pane).and_then(|slot| Some((slot, slot.views.as_ref()?))) else {
             return div().size_full().into_any_element();
         };
         let view: AnyElement = match shown_in(pane, cx) {
@@ -54,7 +63,7 @@ impl Workspace {
             view
         };
         // The README above the folder's files (it draws nothing for an empty or binary one).
-        let view = match (&self.readmes[pane], shows_rows) {
+        let view = match (&slot.readme, shows_rows) {
             (Some((_, card)), true) => col()
                 .size_full()
                 .child(div().flex_none().child(card.clone()))
@@ -74,21 +83,32 @@ impl Workspace {
         };
         // The search and closed-folder bars, then the compare bar, on top of everything else in the pane (each draws
         // nothing when it has nothing to say).
-        // Over them all, the head: the folder's name and what is in it (nothing for This PC, the map, or a search). A
-        // window that answers a dialog keeps that room for the files: its address says where they are.
-        let headed = (shows_rows || matches!(shown_in(pane, cx), Some(Shown::Columns))) && self.dialog.is_none();
-        let view = col()
-            .size_full()
-            .child(div().flex_none().child(views.path.clone()))
-            .when(headed, |view| view.child(div().flex_none().child(views.head.clone())))
-            .child(div().flex_none().child(views.bars.clone()))
-            .child(div().flex_none().child(views.compare.clone()))
-            .child(div().flex_1().min_h_0().child(view));
+        // Over them all, the head: the folder's name and what is in it (nothing for This PC, the map, or a search, but
+        // while there are several panes a line to carry each by). A window that answers a dialog keeps that room for
+        // the files: its address says where they are.
+        let several = laid_out.count() > 1;
+        let shows_items = shows_rows || matches!(shown_in(pane, cx), Some(Shown::Columns));
+        let headed = (shows_items || several) && self.dialog.is_none();
+        let head = headed.then(|| self.head(pane, several, views, cx).into_any_element());
+        let (path, bars, compare) = (views.path.clone(), views.bars.clone(), views.compare.clone());
+        let told = views.head.read(cx).told();
+        // Made once the pane has its box, so that the head is told how wide it is in this frame before it is
+        // drawn: it is as wide as its pane.
+        let view = fitted(move |bounds, _, _| {
+            told.set(f32::from(bounds.size.width));
+            col()
+                .size_full()
+                .child(div().flex_none().child(path))
+                .children(head)
+                .child(div().flex_none().child(bars))
+                .child(div().flex_none().child(compare))
+                .child(div().flex_1().min_h_0().child(view))
+                .into_any_element()
+        })
+        .size_full();
         // On its stage: going into a folder, out of one, or anywhere else flies there.
-        let view = stage::stage(&self.stages[pane].hand, self.stages[pane].cue.clone(), view);
-        let explorer = explorer::explorer(cx).read(cx);
-        let active_rail = explorer.is_dual() && explorer.active_pane() == pane;
-        div()
+        let view = stage::stage(&slot.stage.hand, slot.stage.cue.clone(), view);
+        let framed = div()
             .id(("pane", pane))
             .test_support()
             .relative()
@@ -103,35 +123,143 @@ impl Workspace {
                 Self::side_button(Some(pane), NavigationDirection::Forward, cx);
             })
             .child(view)
-            .when(active_rail, |pane_el| {
-                pane_el.child(
-                    div()
-                        .id(("pane-active-rail", pane))
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .mx(space(4.))
-                        .h(ACTIVE_PANE_LINE)
-                        .rounded_full()
-                        .bg(theme::tokens(cx).primary),
-                )
-            })
-            .child(PaneDropZone::new(pane))
+            .children(self.active_line(pane, laid_out, cx));
+        Self::comes_and_goes(pane, slot.came, framed, laid_out)
+    }
+
+    /// Pane `pane` as it comes and goes. One that a person opens (`came`: which arrival it is) comes from the side it is
+    /// at, and one that would go under the window's edge (`shuts`) slides out there when it is closed. Any other is
+    /// covered by the rest of them as they take its room, which is the mosaic's to do.
+    fn comes_and_goes(
+        pane: usize,
+        came: Option<usize>,
+        drawn: impl IntoElement + Styled + 'static,
+        laid_out: &Mosaic<usize>,
+    ) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
+        let side = laid_out.along(pane).unwrap_or(Side::End);
+        let drawn = match came {
+            Some(arrival) => arrives(("pane-in", arrival), drawn, Self::from_the_side(side, rtl)),
+            None => drawn.into_any_element(),
+        };
+        if shuts(laid_out, pane) {
+            let to_the_left = (side == Side::End) == rtl;
+            leaves((PANE_OUT, pane), drawn).shuts(to_the_left).into_any_element()
+        } else {
+            drawn
+        }
+    }
+
+    /// Pane `pane`'s head. While there are `several` the pane is carried to another place by it.
+    fn head(&self, pane: usize, several: bool, views: &PaneViews, cx: &App) -> impl IntoElement + use<> {
+        let head = div().id(("pane-grip", pane)).flex_none().child(views.head.clone());
+        if !several {
+            return head.test_support();
+        }
+        let explorer = explorer::explorer(cx).read(cx);
+        let name = explorer.pane_tab(pane).map(|tab| explorer.tab_name(&tab.location));
+        self.mosaic.grip(pane, name.unwrap_or_default(), head).test_support()
+    }
+
+    /// How a pane comes that the person opened at `side` of the files: the last pixels from that side.
+    fn from_the_side(side: Side, rtl: bool) -> Arrival {
+        let (across, down) = match side {
+            Side::Start => (-PANE_COMES_FROM, 0.),
+            Side::End => (PANE_COMES_FROM, 0.),
+            Side::Top => (0., -PANE_COMES_FROM),
+            Side::Bottom => (0., PANE_COMES_FROM),
+        };
+        let across = if rtl { -across } else { across };
+        Arrival::from(across, down).over(theme::motion::BASE)
+    }
+
+    /// Notes the pane the keyboard is in, and the one it left when it changed panes with both on show.
+    pub(super) fn follow_active_pane(&mut self, cx: &App) {
+        let explorer = explorer::explorer(cx).read(cx);
+        let over = explorer.is_split().then(|| explorer.active_pane());
+        let line = &mut self.active_line;
+        if line.over == over {
+            return;
+        }
+        // A pane that opens or closes takes the line nowhere: it comes and goes with its pane. Nor does another tab
+        // that comes in front with panes of its own.
+        let there = |pane: &usize| explorer.is_on_screen(*pane) && !self.tiled.new.contains(pane);
+        let stay = over.is_some_and(|over| there(&over));
+        line.left = line.over.filter(|left| stay && there(left));
+        line.turns += 1;
+        line.over = over;
+    }
+
+    /// The line over the pane the keyboard is in, as pane `pane` of `laid_out` draws it. When the keyboard has changed
+    /// panes it runs out of the pane it left, toward the other, and into that one from the same side: one line going
+    /// across, each pane drawing the part that is over it. Between panes that lie one above the other it has
+    /// nowhere to run: it clears over the one as it comes over the other.
+    fn active_line(&self, pane: usize, laid_out: &Mosaic<usize>, cx: &App) -> Option<AnyElement> {
+        use gpui_kit::{Animation, AnimationExt as _};
+        let line = self.active_line;
+        let (here, leaving) = (line.over == Some(pane), line.left == Some(pane));
+        let goes = line.left.is_some() && !cx.reduce_motion();
+        // Drawn by the pane it is over, and for the time it takes by the one it leaves.
+        let drawn = here || (leaving && goes);
+        if !drawn {
+            return None;
+        }
+        // The side of this pane that the other one is at, when they are beside each other.
+        let other = if here { line.left } else { line.over };
+        let side = other.and_then(|other| laid_out.across_from(pane, other));
+        let bar = div()
+            .id(("pane-active-line", pane))
+            .test_support()
+            .h_full()
+            .rounded_full()
+            .bg(theme::tokens(cx).primary);
+        let bar = if goes {
+            let over = theme::motion::BASE.mul_f32(theme::motion::slowed());
+            let across = Animation::new(over).with_easing(theme::motion::glide);
+            bar.with_animation(
+                SharedString::from(format!("pane-active-line-{}-{pane}", line.turns)),
+                across,
+                move |bar, along| {
+                    let part = if here { along } else { 1. - along };
+                    if side.is_some() {
+                        bar.w(relative(part))
+                    } else {
+                        bar.w_full().opacity(part)
+                    }
+                },
+            )
             .into_any_element()
+        } else {
+            bar.w_full().into_any_element()
+        };
+        let track = div()
+            .id(("pane-active-rail", pane))
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .mx(space(4.))
+            .h(ACTIVE_PANE_LINE)
+            .flex();
+        // Its part is kept against the side the other pane is on: the right for the pane at the start, in English.
+        let track = if (side == Some(Side::Start)) == crate::i18n::is_rtl() {
+            track.justify_end()
+        } else {
+            track.justify_start()
+        };
+        Some(track.child(bar).into_any_element())
+    }
+
+    /// How a pane comes that the person opened beside the files: from the window's end edge, where it is.
+    fn from_the_end(rtl: bool) -> Arrival {
+        let away = if rtl { -PANE_COMES_FROM } else { PANE_COMES_FROM };
+        Arrival::from(away, 0.).over(theme::motion::BASE)
     }
 
     pub(super) fn body(&self, t: &theme::Tokens, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rtl = crate::i18n::is_rtl();
-        let rem = f32::from(theme::rem_size(cx));
-        let preview_w = if self.preview_beside(cx).is_some() {
-            let preview_container = (f32::from(window.viewport_size().width) - f32::from(self.sidebar_width)).max(0.);
-            preview::pane_width(state::settings(cx).preview_width, preview_container, rem, false)
-        } else {
-            0.
-        };
         let rail = self.rail(window, cx);
-        let files = self.panes(window, preview_w, rtl, cx);
+        let files = self.panes(cx);
         let files = self.with_preview(files, window, rtl, cx);
         // A window that answers a dialog has the strip in the dock's place.
         let (files, foot) = match &self.dialog {
@@ -170,55 +298,50 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The pane or the two panes side by side, which the sheet shows.
-    fn panes(&self, window: &Window, preview_w: f32, rtl: bool, cx: &mut Context<Self>) -> AnyElement {
-        let dual = explorer::explorer(cx).read(cx).is_dual();
-        if dual {
-            // The first pane at the start edge, the second beside it, the divider between them draggable.
-            let container = (f32::from(window.viewport_size().width)
-                - f32::from(self.sidebar_width)
-                - f32::from(SHEET_EDGE)
-                - preview_w)
-                .max(0.);
-            let share = state::settings(cx).dual_split.map(|s| s.clamp(0.2, 0.8));
-            let (first, second) = match share.filter(|_| container > 0.) {
-                Some(share) => (
-                    resizable_panel()
-                        .size(px(container * glint_model::num::nearest_f32(share)))
-                        .child(self.pane(0, cx)),
-                    resizable_panel()
-                        .size(px(container * glint_model::num::nearest_f32(1. - share)))
-                        .child(self.pane(1, cx)),
-                ),
-                None => (
-                    resizable_panel().child(self.pane(0, cx)),
-                    resizable_panel().child(self.pane(1, cx)),
-                ),
-            };
-            let first_idx = usize::from(rtl);
-            let second_idx = 1 - first_idx;
-            let seen = self.dual_split_seen.clone();
-            let group = h_resizable(("panes", self.dual_split_gen)).on_resize(move |sizes, _, cx| {
-                let sizes = sizes.read(cx).sizes();
-                if let (Some(w_first), Some(w_second)) = (sizes.get(first_idx), sizes.get(second_idx)) {
-                    let first = f64::from(f32::from(*w_first));
-                    let total = first + f64::from(f32::from(*w_second));
-                    if total > 0. {
-                        let share = (first / total).clamp(0.2, 0.8);
-                        seen.set(Some(share));
-                        state::update(cx, |s| s.dual_split = Some(share));
-                    }
-                }
-            });
-            let group = if rtl {
-                group.child(second).child(first)
-            } else {
-                group.child(first).child(second)
-            };
-            div().size_full().child(group).into_any_element()
-        } else {
-            self.pane(0, cx)
+    /// The panes the sheet shows, each where their mosaic lays it, and over them what takes a tab or a folder that is
+    /// dragged there, to be tiled among them.
+    fn panes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (laid_out, fronts) = {
+            let explorer = explorer::explorer(cx).read(cx);
+            (explorer.mosaic().clone(), Self::fronts(explorer))
+        };
+        let mut drawn = mosaic(&self.mosaic, &laid_out, |event, _, cx| Self::rearrange(event, cx))
+            .shows(fronts.into_iter().map(|tab| u64::from(tab.0)));
+        for pane in laid_out.panes() {
+            drawn = drawn.pane(pane, self.pane(pane, &laid_out, cx));
         }
+        // Only one that would go under the window's edge does: nothing slides out of a pane that is there still, that is
+        // carried, or that went some other way.
+        let stay = laid_out.panes().into_iter().filter(|&pane| !shuts(&laid_out, pane));
+        let gone = self.mosaic.carried().into_iter().chain(self.tiled.gone.iter().copied());
+        let still = stay.chain(gone).map(|pane| leaves((PANE_OUT, pane), div()));
+        let drawn = div()
+            .relative()
+            .size_full()
+            .child(drawn)
+            .children(still)
+            // A window that answers a dialog has one pane.
+            .when(self.dialog.is_none(), |panes| {
+                panes
+                    .child(TileZone::new(&self.mosaic))
+                    .child(TileIsland::new(&self.mosaic))
+            });
+        match self.tiled.closed.filter(|_| laid_out.count() == 1) {
+            Some(closed) => uncovered((PANE_OUT, closed), drawn).into_any_element(),
+            None => drawn.into_any_element(),
+        }
+    }
+
+    /// Does to the panes what a person did to their mosaic.
+    fn rearrange(event: MosaicEvent, cx: &mut App) {
+        Self::explorer(cx, |explorer, cx| match event {
+            MosaicEvent::SeamDragged { seam, to, room } => explorer.drag_seam(&seam, to, &room, cx),
+            MosaicEvent::SeamReleased => explorer.seam_released(cx),
+            MosaicEvent::SeamEvened(seam) => explorer.even_out_seam(&seam, cx),
+            MosaicEvent::Rearranged(mosaic) => {
+                explorer.set_mosaic(mosaic, cx);
+            }
+        });
     }
 
     /// The preview pane when its place is beside the files.
@@ -229,7 +352,23 @@ impl Workspace {
     /// `files` with the preview pane at the end edge, its width kept in the settings.
     fn with_preview(&self, files: AnyElement, window: &Window, rtl: bool, cx: &mut Context<Self>) -> AnyElement {
         match self.preview_beside(cx) {
-            None => files,
+            None => {
+                // In the place the files have in the window's tree beside the preview pane: the two's group,
+                // then their own panel in it, each under its component's name. What is drawn in the panes is
+                // kept by that place, and whatever arrived there would arrive again each time the preview pane
+                // came or went.
+                use gpui_kit::component::{ResizablePanel, ResizablePanelGroup};
+                let place: [ElementId; 4] = [
+                    ("resizable-panel", usize::from(rtl)).into(),
+                    std::any::type_name::<ResizablePanel>().into(),
+                    FILES_AND_PREVIEW.into(),
+                    std::any::type_name::<ResizablePanelGroup>().into(),
+                ];
+                let files = place.into_iter().fold(files, |files, name| {
+                    div().id(name).size_full().child(files).into_any_element()
+                });
+                uncovered(PREVIEW_OUT, files).into_any_element()
+            }
             Some(pane) => {
                 // At the end edge, its width kept in the settings: a drag of its handle saves the new width back to
                 // `preview_width`.
@@ -237,10 +376,17 @@ impl Workspace {
                 let container = (f32::from(window.viewport_size().width) - f32::from(self.sidebar_width)).max(0.);
                 let width = preview::pane_width(state::settings(cx).preview_width, container, rem, false);
                 let shown = resizable_panel().child(files);
-                let side = resizable_panel().size(px(width)).child(pane.clone());
+                let pane = div().size_full().child(pane.clone());
+                let pane = if self.beside.preview_came {
+                    arrives("preview-in", pane, Self::from_the_end(rtl))
+                } else {
+                    pane.into_any_element()
+                };
+                let pane = leaves(PREVIEW_OUT, pane).shuts(rtl);
+                let side = resizable_panel().size(px(width)).child(pane);
                 // The preview is the last panel from the start, or the first when the window is mirrored.
                 let side_index = usize::from(!rtl);
-                let group = h_resizable("files-preview").on_resize(move |sizes, _, cx| {
+                let group = h_resizable(FILES_AND_PREVIEW).on_resize(move |sizes, _, cx| {
                     if let Some(width) = sizes.read(cx).sizes().get(side_index) {
                         let saved = dragged_preview_width(f32::from(*width));
                         state::update(cx, |settings| settings.preview_width = Some(saved));
@@ -262,11 +408,10 @@ impl Workspace {
         let places = div().size_full().min_h_0().child(self.sidebar.clone());
         let preview = self.preview.as_ref().filter(|_| preview::is_in_sidebar(cx));
         let places = match preview {
-            Some(preview) => Self::over_preview(places, preview.clone(), window, cx),
+            Some(preview) => Self::over_preview(places, preview.clone(), self.beside.preview_came, window, cx),
             None => places.into_any_element(),
         };
-        col()
-            .id("sidebar")
+        TabStrip::takes_panes(&self.tabs, col().id("sidebar"))
             .test_support()
             .flex_none()
             .h_full()
@@ -280,8 +425,8 @@ impl Workspace {
     }
 
     /// The sidebar's `places` over the preview pane, a card on the chrome. The line between them drags its height, which
-    /// the settings keep.
-    fn over_preview(places: Div, preview: Entity<PreviewPane>, window: &Window, cx: &App) -> AnyElement {
+    /// the settings keep. `came`: the person has just asked for the card, and it comes up from the rail's foot.
+    fn over_preview(places: Div, preview: Entity<PreviewPane>, came: bool, window: &Window, cx: &App) -> AnyElement {
         let t = theme::tokens(cx);
         let tall = f32::from(window.viewport_size().height - TITLE_BAR_HEIGHT);
         let height = preview::pane_height(state::settings(cx).preview_height, tall, f32::from(theme::rem_size(cx)));
@@ -296,6 +441,14 @@ impl Workspace {
             .overflow_hidden()
             .children(wallpaper::pane(cx))
             .child(preview);
+        let card = if came {
+            let rising = Arrival::from(0., PANE_COMES_FROM).over(theme::motion::BASE);
+            arrives("sidebar-preview-in", card, rising)
+        } else {
+            card.into_any_element()
+        };
+        // Hidden, or moved beside the files, it goes where it was, back toward the foot it came from.
+        let card = leaves("sidebar-preview-out", card).toward((0.5, 1.));
         let foot = resizable_panel()
             .size(px(height))
             .size_range(px(preview::MIN_HEIGHT)..px(0.7 * tall))

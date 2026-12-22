@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 mod edit;
+mod groups;
 mod order;
 
 const HOME: &str = "C:\\Users\\me";
@@ -317,6 +318,7 @@ impl World {
                 Row::Tag(t) => format!("# {}", t.name),
                 Row::AddConnection => "+ add".to_string(),
                 Row::Edit(edit) => format!("{} {}", if edit.shown { "+" } else { "-" }, row_name(&edit.row)),
+                Row::Group(group) => format!("[{}]", group.name),
                 Row::Reset => "reset".to_string(),
             })
             .collect()
@@ -650,6 +652,113 @@ fn the_tree_opens_and_closes_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(w.cursor_row().as_deref(), Some("p:shell:Recent"));
     w.press("end");
     assert_eq!(w.cursor_row().as_deref(), Some("add"));
+}
+
+impl World {
+    /// Where the top of the row called `label` is laid out, from a fresh frame.
+    fn top_of(&mut self, label: &str) -> f32 {
+        self.cx.update(|window, cx| {
+            window.render_frame(cx);
+            f32::from(window.find_by_label(label).bounds().top())
+        })
+    }
+
+    /// How far down the lines under what was folded are still drawn, while they come up.
+    fn coming_up(&mut self) -> Option<f32> {
+        self.sidebar.read_with(&self.cx, |s, _| match &s.shift {
+            Some(Shift::Out { by, .. }) => Some(f32::from(*by)),
+            _ => None,
+        })
+    }
+
+    /// How many lines are coming in under what was opened.
+    fn coming_in(&mut self) -> Option<usize> {
+        self.sidebar.read_with(&self.cx, |s, _| match &s.shift {
+            Some(Shift::In { tall, .. }) => Some(tall.borrow().len()),
+            _ => None,
+        })
+    }
+
+    /// Lets `ms` pass and draws what the list shows then.
+    fn rest(&mut self, ms: u64) {
+        self.cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        self.cx.run_until_parked();
+        self.frame();
+    }
+}
+
+#[gpui_kit::test]
+fn a_section_that_folds_or_opens_takes_what_is_under_it_along(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.focus();
+    let open = w.top_of("Local Disk (C:)");
+    w.press("home");
+    assert_eq!(w.cursor_row().as_deref(), Some("h:Quick access"));
+
+    // With motion reduced a fold is simply there.
+    w.press("left");
+    let folded = w.top_of("Local Disk (C:)");
+    assert!(folded < open && w.coming_up().is_none());
+    w.press("right");
+    assert!((w.top_of("Local Disk (C:)") - open).abs() < 0.5 && w.coming_in().is_none());
+
+    // Folded: its places are gone, and what was under them comes up from where it was.
+    w.cx.update(|_, cx| cx.set_reduce_motion(false));
+    w.press("left");
+    assert!((w.top_of("Local Disk (C:)") - folded).abs() < 0.5);
+    let by = w.coming_up().expect("the lines under the fold are on their way");
+    assert!((by - (open - folded)).abs() < 1., "{by} of {}", open - folded);
+    w.rest(400);
+    assert!(w.coming_up().is_none());
+
+    // Opened: its places come one after another, and what is under them is pushed down as they do.
+    w.press("right");
+    let lines = w.coming_in().expect("the section's lines are on their way");
+    assert!(lines > 0);
+    w.frame();
+    w.rest(60);
+    let half = w.top_of("Local Disk (C:)");
+    assert!(
+        half > folded + 1. && half < open - 1.,
+        "{half} between {folded} and {open}"
+    );
+    w.rest(400);
+    assert!(w.coming_in().is_none());
+    assert!((w.top_of("Local Disk (C:)") - open).abs() < 0.5);
+}
+
+#[gpui_kit::test]
+fn a_folders_folders_come_in_under_it_once_they_are_read_and_nothing_else_does(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.focus();
+    w.cx.update(|_, cx| cx.set_reduce_motion(false));
+    let closed = w.top_of("Local Disk (C:)");
+    // Home's folders are read after it opens: they come in when they are there.
+    w.press("right");
+    w.settle(|w| w.names().contains(&"> Pictures".to_string()));
+    assert_eq!(w.coming_in(), Some(2));
+    // What is found out about them meanwhile leaves them on their way: Pictures holds a folder after all.
+    w.fakes
+        .set(HOME, &[("Documents", Some(true)), ("Pictures", Some(true))]);
+    w.sidebar.update(&mut w.cx, |s, cx| {
+        s.load(HOME.to_string(), cx);
+    });
+    w.settle(|w| w.expanded("Pictures") == Some(false));
+    assert_eq!(w.coming_in(), Some(2));
+    w.rest(400);
+    assert!(w.coming_in().is_none());
+    let opened = w.top_of("Local Disk (C:)");
+    assert!(opened > closed);
+    // A place the person pins is not what they opened: it is simply there.
+    w.pin("C:\\Pinned");
+    assert!(w.coming_in().is_none() && w.coming_up().is_none());
+    // Closed again, what was under its folders comes up.
+    w.press("left");
+    assert!(w.coming_up().is_some());
+    w.rest(400);
+    assert!(w.coming_up().is_none());
 }
 
 #[gpui_kit::test]
@@ -2470,6 +2579,59 @@ fn the_tree_follows_the_folder_below_its_drive_where_the_closer_places_hang_no_f
     });
     w.settle(|w| w.path() == HOME && !w.tab_loading());
     assert!(open(&mut w), "and for a tile's folder");
+}
+
+#[gpui_kit::test]
+fn dots_that_do_not_all_fit_after_their_title_go_under_it_together(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let names = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"];
+    let colors = [
+        0x00ef_4444,
+        0x00f9_7316,
+        0x00ea_b308,
+        0x0022_c55e,
+        0x003b_82f6,
+        0x00a8_55f7,
+        0x009c_a3af,
+    ];
+    w.set_labels(
+        names
+            .iter()
+            .zip(colors)
+            .map(|(name, color)| mark_label(name, color, &[]))
+            .collect(),
+    );
+    let dots = |w: &mut World| {
+        w.frame();
+        let title = w.drawn("heading", "h:Labels");
+        (title, names.map(|name| w.drawn("label", &format!("l:{name}"))))
+    };
+    // In a rail wide enough they follow their title, on its line.
+    w.cx.simulate_resize(size(px(300.), px(900.)));
+    let (title, line) = dots(&mut w);
+    assert!(line.iter().all(|dot| dot.top() == line[0].top()), "{line:?}");
+    assert!(
+        title.top() < line[0].bottom() && line[0].top() < title.bottom(),
+        "on its line"
+    );
+    // Narrower, until the last has no room there (as after a longer word for "Labels" in another language):
+    // they all go under the title, not the last of them alone.
+    let narrow = (180..300u16).rev().step_by(4).find(|&width| {
+        w.cx.simulate_resize(size(px(f32::from(width)), px(900.)));
+        let (title, line) = dots(&mut w);
+        line[6].top() >= title.bottom()
+    });
+    let (title, line) = dots(&mut w);
+    assert!(narrow.is_some(), "never too narrow: {title:?} {line:?}");
+    assert!(
+        line.iter().all(|dot| dot.top() == line[0].top()),
+        "at {narrow:?}: {line:?}"
+    );
+    assert!(
+        line[0].left() < title.right(),
+        "from the line's start: {title:?} {line:?}"
+    );
 }
 
 #[gpui_kit::test]

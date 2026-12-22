@@ -416,7 +416,7 @@ impl ThisPc {
         event: &DragMoveEvent<ExternalPaths>,
         cx: &mut Context<Self>,
     ) {
-        if !event.bounds.contains(&event.event.position) {
+        if !drops::are_over(event, cx) {
             self.drop_over.leave(index, cx);
             return;
         }
@@ -553,6 +553,8 @@ impl Render for ThisPc {
             .role(Role::Group)
             .aria_label(t!("Devices and drives"))
             .test_support()
+            // The tiles of a row are as tall as the tallest of them.
+            .items_stretch()
             .flex_wrap()
             .gap(space(3.))
             .children(drives);

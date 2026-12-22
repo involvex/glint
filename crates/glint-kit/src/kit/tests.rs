@@ -47,6 +47,15 @@ fn space_is_a_quarter_rem_a_unit() {
     assert_eq!(space(0.5), rems(0.125));
 }
 
+#[test]
+fn nearly_full_rounds_at_ninety_percent() {
+    assert!(!is_nearly_full(0, 0));
+    assert!(!is_nearly_full(1000, 106)); // 89.4% -> 89%
+    assert!(is_nearly_full(1000, 105)); // 89.5% -> 90%
+    assert!(is_nearly_full(1000, 100)); // 90%
+    assert!(is_nearly_full(1000, 0));
+}
+
 /// Every icon the views draw.
 const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Activity,
@@ -286,6 +295,7 @@ fn every_icon_the_skeleton_draws_is_in_the_embedded_assets() {
 
 #[test]
 fn isolate_wraps_only_text_that_starts_right_to_left() {
+    let _guard = crate::testing::lock();
     // Arabic and Hebrew names get RLI … PDI.
     assert_eq!(isolate("تقرير الربع 1.pdf"), "\u{2067}تقرير الربع 1.pdf\u{2069}");
     assert_eq!(isolate("קובץ.txt"), "\u{2067}קובץ.txt\u{2069}");
@@ -846,5 +856,86 @@ mod lines {
         assert_eq!(lines.all.borrow().len(), 0, "{:?}", lines.all.borrow());
         assert_eq!(*lines.narrow.borrow(), [THREE]);
         assert_eq!(*lines.two.borrow(), [THREE]);
+    }
+}
+
+/// A text box in a line that reads from the right: what is typed starts at the right, and what stands before it is
+/// there too. The kit's box is a vendored one: this holds what was changed in it.
+mod a_box_reads_as_its_line_does {
+    use super::*;
+    use crate::testing;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+    use gpui_kit::{Entity, TestAppContext};
+
+    struct Search(Entity<InputState>);
+
+    impl Render for Search {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mark = div().id("before").test_support().size_4();
+            let after = div().id("after").test_support().size_4();
+            let input = Input::new(&self.0).aria_label("Find").prefix(mark).suffix(after);
+            div().w(px(300.)).text_start().child(input)
+        }
+    }
+
+    /// Where what stands before the text, the text and what stands after it are, by their middles.
+    fn places(cx: &mut TestAppContext, rtl: bool) -> [Pixels; 3] {
+        testing::set_rtl(rtl);
+        let (mut visual, _) = testing::open_window(cx, |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("ابحث…"));
+            cx.new(|_| Search(input))
+        });
+        let places = visual.update(|window, cx| {
+            window.render_frame(cx);
+            let text = window.find_by_label("Find").bounds().center().x;
+            [
+                window.find("before").bounds().center().x,
+                text,
+                window.find("after").bounds().center().x,
+            ]
+        });
+        testing::set_rtl(false);
+        places
+    }
+
+    #[gpui_kit::test]
+    fn from_the_left_and_from_the_right(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let [before, text, after] = places(cx, false);
+        assert!(before < text && text < after, "{before} {text} {after}");
+        let [before, text, after] = places(cx, true);
+        assert!(before > text && text > after, "{before} {text} {after}");
+    }
+}
+
+/// The controls that set the direction of a drawn text never get into an element's name or description. GPUI is a
+/// vendored one: this holds what was changed in it.
+mod names_have_no_direction_controls {
+    use super::*;
+    use crate::testing;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+
+    struct Named;
+
+    impl Render for Named {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let drawn = "\u{202B}3 ملفات · \u{202A}1.5 KB\u{202C}\u{202C}";
+            div()
+                .child(div().id("size").aria_label(drawn).test_support())
+                .child(Button::new("button").label("x").accessibility_label(drawn))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn in_an_element_and_in_a_button(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, _) = testing::open_window(cx, |_, cx| cx.new(|_| Named));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_label("3 ملفات · 1.5 KB").len(), 2);
+        });
     }
 }

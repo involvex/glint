@@ -351,6 +351,7 @@ impl CommandBar {
             f.access.closed,
             f.access.bin,
             f.whole_archive.is_some(),
+            &f.server,
             self.sizing,
             i18n::language(),
             saturating_u32(f32::from(window.rem_size()) * 10.),
@@ -365,7 +366,7 @@ impl CommandBar {
             f.folder.can_flat || f.shows.flat,
             f.view == ViewMode::Grid && !f.shows.mapped,
             f.shows.mapped,
-            f.panes.dual && f.panes.other,
+            f.panes.other,
             f.can_view(),
         )
             .hash(&mut hasher);

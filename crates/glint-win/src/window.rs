@@ -30,15 +30,16 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DestroyWindow, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, EnumWindows, FindWindowExW,
-    GA_PARENT, GW_OWNER, GWL_EXSTYLE, GWLP_HWNDPARENT, GetAncestor, GetClassNameW, GetClientRect, GetDlgCtrlID,
-    GetDlgItem, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
-    GetWindowThreadProcessId, IDC_ARROW, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, LoadCursorW,
-    MONITORINFOF_PRIMARY, OBJID_WINDOW, RegisterClassW, RemovePropW, SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD,
-    SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNA, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow,
-    WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NULL, WM_SETTEXT, WNDCLASSW, WNDPROC,
-    WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    GA_PARENT, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWLP_HWNDPARENT, GetAncestor, GetClassNameW, GetClientRect,
+    GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IsIconic, IsWindow,
+    IsWindowVisible, LWA_ALPHA, LoadCursorW, MONITORINFOF_PRIMARY, OBJID_WINDOW, RegisterClassW, RemovePropW,
+    SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetPropW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT,
+    WM_GETTEXT, WM_GETTEXTLENGTH, WM_NULL, WM_SETTEXT, WNDCLASSW, WNDPROC, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -95,6 +96,16 @@ impl Hwnd {
     pub fn is_enabled(self) -> bool {
         // SAFETY: Windows checks the handle, the only argument.
         unsafe { IsWindowEnabled(self.get()) }.as_bool()
+    }
+
+    /// Whether the window stays above every window that isn't topmost too, as a screenshot tool's layer over the screen
+    /// does. False for a handle with no window.
+    #[must_use]
+    pub fn is_topmost(self) -> bool {
+        let topmost = isize::try_from(WS_EX_TOPMOST.0).unwrap_or_default();
+        // SAFETY: Windows checks the handle, and the index is a number. Zero is also what a handle with no window gives.
+        let style = unsafe { GetWindowLongPtrW(self.get(), GWL_EXSTYLE) };
+        style & topmost != 0
     }
 
     /// Whether the window is minimized. False for a handle with no window.
@@ -448,10 +459,47 @@ impl Hwnd {
 
     /// Has `owner` own the window, which is a top-level one, or nothing own it. Windows keeps a window above its owner,
     /// hides it with a minimized one, and destroys it with one that goes.
+    ///
+    /// The window then stands right above its owner, and is topmost when that one is, and only then. Windows sees to
+    /// both for a window that is made with an owner, and when an owner comes to the front, becomes topmost or stops
+    /// being it. A window that is given its owner later it leaves where it was: under the owner until that one next comes
+    /// to the front (#75), and under a topmost one however often it is brought to the front itself (#85).
     pub fn set_owner(self, owner: Option<Hwnd>) {
         // SAFETY: Windows checks both handles. The result is the owner before, which may be none, so it doesn't say
         // whether the call worked.
         unsafe { SetWindowLongPtrW(self.get(), GWLP_HWNDPARENT, owner.map_or(0, Hwnd::raw)) };
+        let topmost = owner.is_some_and(Hwnd::is_topmost);
+        if topmost != self.is_topmost() {
+            self.set_topmost(topmost);
+        }
+        if let Some(owner) = self.owner() {
+            self.put_above(owner);
+        }
+    }
+
+    /// Makes the window topmost, or no longer, without activating it. One that stops being topmost takes the windows
+    /// that own it along, so it must have no topmost owner by then.
+    fn set_topmost(self, topmost: bool) {
+        let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // It fails only for a window that has gone.
+        // SAFETY: Windows checks the handle; the rest are numbers, and with these flags the place and the size aren't
+        // read.
+        let _ = unsafe { SetWindowPos(self.get(), Some(after), 0, 0, 0, 0, keep) };
+    }
+
+    /// Puts the window right above `other`, without activating it. What was above `other` stays above both.
+    pub fn put_above(self, other: Hwnd) {
+        // SAFETY: Windows checks the handle, and the relation is a number.
+        let after = unsafe { GetWindow(other.get(), GW_HWNDPREV) }.unwrap_or(HWND_TOP);
+        if after == self.get() {
+            return;
+        }
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // It fails only for a window that has gone.
+        // SAFETY: Windows checks both handles; the rest are numbers, and with these flags the place and the size aren't
+        // read.
+        let _ = unsafe { SetWindowPos(self.get(), Some(after), 0, 0, 0, 0, keep) };
     }
 
     /// Takes away the button of its own that the window has in the taskbar when its style asks for one, also while
@@ -1073,10 +1121,24 @@ mod tests {
 
     impl Hidden {
         fn new() -> Self {
-            // SAFETY: a window of a system class, with static strings and no creation data.
+            Self::made(WINDOW_EX_STYLE::default(), None)
+        }
+
+        /// One that stays above every window that isn't topmost too.
+        fn topmost() -> Self {
+            Self::made(WS_EX_TOPMOST, None)
+        }
+
+        /// A window that `owner` owns, as a program's window owns its dialog boxes.
+        fn owned_by(owner: Hwnd) -> Self {
+            Self::made(WINDOW_EX_STYLE::default(), Some(owner))
+        }
+
+        fn made(style: WINDOW_EX_STYLE, owner: Option<Hwnd>) -> Self {
+            // SAFETY: a window of a system class, with static strings and no creation data. Windows checks the owner.
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOOLWINDOW,
+                    WS_EX_TOOLWINDOW | style,
                     w!("STATIC"),
                     w!(""),
                     WS_POPUP,
@@ -1084,7 +1146,7 @@ mod tests {
                     0,
                     100,
                     100,
-                    None,
+                    owner.map(Hwnd::get),
                     None,
                     None,
                     None,
@@ -1382,6 +1444,69 @@ mod tests {
             window.0.set_mark("GlintTest", none).expect("taking it away");
             assert_eq!(window.0.mark("GlintTest"), None);
         }
+    }
+
+    #[test]
+    fn a_window_is_topmost_with_the_owner_it_is_given() {
+        let layer = Hidden::topmost();
+        let dialog = Hidden::owned_by(layer.0);
+        assert!(layer.0.is_topmost());
+        assert!(dialog.0.is_topmost(), "it was made with its owner");
+        let window = Hidden::new();
+        assert!(!window.0.is_topmost());
+        window.0.set_owner(Some(dialog.0));
+        assert_eq!(window.0.owner(), Some(dialog.0));
+        assert!(window.0.is_topmost(), "it was given its owner");
+        let chain = [window.0, dialog.0, layer.0];
+        assert_eq!(from_the_top(&chain), chain);
+        // On its own again. What owned it stays as it was.
+        window.0.set_owner(None);
+        assert_eq!(window.0.owner(), None);
+        assert!(!window.0.is_topmost());
+        assert!(dialog.0.is_topmost());
+        assert!(layer.0.is_topmost());
+    }
+
+    /// `windows`, from the highest to the lowest.
+    fn from_the_top(windows: &[Hwnd]) -> Vec<Hwnd> {
+        let mut order = Vec::new();
+        each_top_level(|window| {
+            if windows.contains(&window) {
+                order.push(window);
+            }
+            ControlFlow::Continue(())
+        });
+        order
+    }
+
+    #[test]
+    fn a_window_stands_right_above_the_owner_it_is_given() {
+        // Windows puts a new window above the ones there are.
+        let windows = [(); 4].map(|()| Hidden::new());
+        let [under, owner, other, above] = windows.each_ref().map(|window| window.0);
+        let order = || from_the_top(&[under, owner, other, above]);
+        assert_eq!(order(), [above, other, owner, under]);
+        under.set_owner(Some(owner));
+        assert_eq!(order(), [above, other, under, owner]);
+        // One that was above its owner already isn't kept above the windows of others.
+        above.set_owner(Some(owner));
+        assert_eq!(order(), [other, under, above, owner]);
+        above.set_owner(Some(owner));
+        assert_eq!(order(), [other, under, above, owner]);
+    }
+
+    #[test]
+    fn a_window_isnt_topmost_with_an_owner_that_isnt() {
+        let program = Hidden::new();
+        for window in [Hidden::new(), Hidden::topmost()] {
+            window.0.set_owner(Some(program.0));
+            assert_eq!(window.0.owner(), Some(program.0));
+            assert!(!window.0.is_topmost());
+            assert!(!program.0.is_topmost());
+        }
+        let nothing = Hwnd::from_raw(0);
+        nothing.set_owner(Some(program.0));
+        assert!(!nothing.is_topmost());
     }
 
     #[test]

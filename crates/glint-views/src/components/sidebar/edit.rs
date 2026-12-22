@@ -33,6 +33,7 @@ impl Sidebar {
     pub(super) fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
         if self.editing != editing {
             self.editing = editing;
+            self.switched += 1;
             self.refresh(cx);
             cx.notify();
         }
@@ -171,7 +172,7 @@ impl Sidebar {
     }
 
     fn picture(&self, place: &Place, t: &Tokens, cx: &App) -> Div {
-        self.glyph_art(&place.glyph, theme::rem_size(cx) * 1.125, t, cx)
+        self.glyph_art(place, theme::rem_size(cx) * 1.125, false, t, cx)
     }
 
     /// The last row of the edit, while there is something to put back.

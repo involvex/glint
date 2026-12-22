@@ -6,7 +6,8 @@
 //! is read. Pressing "Images" puts the kind's filter in the search box (pressing it again takes it out).
 //!
 //! One [`PaneHead`] per pane, for the views that show a folder's items. It draws nothing for This PC and while a
-//! search's results are shown. It emits nothing: it reads the explorer and sets the tab's filter itself.
+//! search's results are shown, but as one of several panes a line with the name, which the pane is carried by like by
+//! any head. It emits nothing: it reads the explorer and sets the tab's filter itself.
 
 use crate::components::menus::Dropdown;
 use crate::components::row_facts::{self, RowFacts};
@@ -36,6 +37,7 @@ mod probes;
 mod rest;
 #[cfg(test)]
 mod tests;
+mod tiled;
 
 pub use band::shares;
 pub use head::{Head, LabelChip, holds, label_chips};
@@ -43,9 +45,11 @@ pub use probes::Probes;
 
 /// How many kinds get a chip of their own: the commonest ones. One more counts the others and lists them (`rest.rs`).
 const CHIPS: usize = 6;
-/// A window shorter than this has the head on one line (the name, then the facts beside it), so a small window
-/// keeps its room for the files.
+/// A pane that is lower than one in a window of this height has the head on one line (the name, then the facts beside it),
+/// so a small window keeps its room for the files.
 const SHORT_WINDOW: Pixels = px(620.);
+/// A pane narrower than this has the head on one line too, with the name in all of its width.
+const NARROW: Rems = rems(20.);
 /// A folder of more items than this, not in the index's memory, shows no label chips: every row's marks would have
 /// to be read to count them.
 const MARKS_BY_ROWS: usize = 5_000;
@@ -82,8 +86,12 @@ pub struct PaneHead {
     last_place: Option<(TabId, Location)>,
     /// What is to be worked out again.
     stale: Stale,
-    /// How wide the chips' and buttons' place was when last drawn, in pixels (0 until it has been).
-    room: Rc<Cell<f32>>,
+    /// What had a chip in the frame last drawn: the band lights the kinds of the chip for the rest from it.
+    fit: draw::Fit,
+    /// How wide the head was when last drawn, in pixels (below 0 until it has been).
+    across: Rc<Cell<f32>>,
+    /// How wide the head is in the frame being drawn, where whoever lays its pane out says so ([`Self::told`]).
+    told: Rc<Cell<f32>>,
     /// The chip or the part of the band that the pointer is on.
     pointed: Option<band::Pointed>,
     /// The menu of the kinds with no chip of their own.
@@ -125,7 +133,7 @@ impl PaneHead {
                 this.stale.head = true;
                 // The second pane's head, once two-pane view was left, works nothing out and asks nothing at every
                 // key press: it catches up when its pane is back (turning the view on tells it).
-                if this.pane >= explorer.read(cx).shown_panes().len() {
+                if !explorer.read(cx).is_on_screen(this.pane) {
                     return;
                 }
                 this.refresh(cx);
@@ -166,7 +174,9 @@ impl PaneHead {
                 head: true,
                 labels: true,
             },
-            room: Rc::default(),
+            fit: draw::Fit::default(),
+            across: Rc::new(Cell::new(-1.)),
+            told: Rc::new(Cell::new(-1.)),
             pointed: None,
             rest: rest::Rest::default(),
             places: Dropdown::default(),
@@ -186,6 +196,14 @@ impl PaneHead {
         }
     }
 
+    /// Where to write how wide the head is, in pixels, before it is drawn. The head is lower in a narrow pane, and
+    /// what it reads back of itself is the width of the frame before: a pane made narrow at once would have a
+    /// tall head for a frame, and the files under it would move a frame later.
+    #[must_use]
+    pub fn told(&self) -> Rc<Cell<f32>> {
+        self.told.clone()
+    }
+
     /// What the head says now (tests).
     #[cfg(test)]
     pub fn head(&mut self, cx: &App) -> Option<&Head> {
@@ -201,7 +219,12 @@ impl PaneHead {
             if let Some(head) = head.as_mut() {
                 let place = (head.tab, head.location.clone());
                 if self.last_place.as_ref() != Some(&place) {
-                    self.arrivals += 1;
+                    // Nor another tab on the same folder: its head is this one, and what the index said of the
+                    // folder holds for it.
+                    if self.last_place.as_ref().is_none_or(|(_, folder)| *folder != place.1) {
+                        self.arrivals += 1;
+                        self.index = None;
+                    }
                     self.fresh.clear();
                     // What the pointer was on, and the menu, were the last place's.
                     self.pointed = None;
@@ -209,7 +232,6 @@ impl PaneHead {
                     self.places.close();
                     self.last_place = Some(place);
                     self.asked = None;
-                    self.index = None;
                 }
                 // The chips are kept while the same place is redrawn, and counted again for a new listing.
                 match self
@@ -489,9 +511,9 @@ impl PaneHead {
             .collect()
     }
 
-    /// One smart button: a pill with the lens's icon and word, lit while its panel is open, fading in when it has
-    /// just become known.
-    fn lens_pill(&self, lens: Lens, open: bool, head: &Head, cx: &mut Context<Self>) -> AnyElement {
+    /// One smart button: a pill with the lens's icon and word (the icon alone unless `whole`: a narrow pane),
+    /// lit while its panel is open, fading in when it has just become known.
+    fn lens_pill(&self, lens: Lens, open: bool, whole: bool, head: &Head, cx: &mut Context<Self>) -> AnyElement {
         let tab = head.tab;
         let (icon, label, tip) = (
             match lens {
@@ -500,9 +522,9 @@ impl PaneHead {
             lens.label(),
             lens.tip(),
         );
-        let button = pill::pill((lens.id(), self.pane), open, cx)
-            .icon(Icon::new(icon))
-            .label(label)
+        let button = pill::pill((lens.id(), self.pane), open, cx).icon(Icon::new(icon));
+        let button = if whole { button.label(label) } else { button };
+        let button = button
             .accessibility_label(tip.clone())
             .tooltip(tip)
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -530,6 +552,24 @@ impl PaneHead {
     }
 }
 
+/// A layer over the box it is in that notes how wide the box is, for the next frame of the view `id`. (That is asked for
+/// when it changed: a redraw asked for while drawing is dropped.)
+fn measured(across: &Rc<Cell<f32>>, id: EntityId) -> impl IntoElement + use<> {
+    let across = across.clone();
+    canvas(
+        move |bounds, window, _| {
+            let width = f32::from(bounds.size.width);
+            if (across.get() - width).abs() > 0.5 {
+                across.set(width);
+                window.on_next_frame(move |_, cx| cx.notify(id));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl Render for PaneHead {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let first = self.stale.head;
@@ -538,39 +578,48 @@ impl Render for PaneHead {
             self.ask(cx);
         }
         self.follow_panels(cx);
-        let Some(head) = self.head.clone() else {
-            return div().into_any_element();
+        // One of several panes has a line where it shows no folder's items.
+        let line = if is_headed(self.pane, cx) { None } else { self.line(cx) };
+        let Some(head) = self.head.clone().filter(|_| line.is_none()) else {
+            return line.unwrap_or_else(|| div().into_any_element());
         };
         let t = theme::tokens(cx).clone();
         let rem = theme::rem_size(cx);
-        let short = window.viewport_size().height < SHORT_WINDOW;
-        let name = Self::name_block(&head, short, &t);
-        let lenses = self.lenses_now(&head, cx);
-        let fit = self.fit(&head, &lenses, window);
-        let end = self.end_block(&head, fit, &lenses, &t, cx);
+        let across = Some(self.told.get())
+            .filter(|told| *told >= 0.)
+            .unwrap_or_else(|| self.across.get());
+        let narrow = across >= 0. && across < f32::from(NARROW.to_pixels(window.rem_size()));
+        let short = narrow || self.is_low(window, cx);
+        let name = Self::name_block(&head, short, &t).when(narrow, |name| name.flex_1().max_w(relative(1.)));
+        let end = (!narrow).then(|| Self::end_block(cx));
         let name_row = row_start()
+            .relative()
             .w_full()
             .items_center()
-            .gap(space(3.))
+            .gap(space(if narrow { 2. } else { 3. }))
             .child(self.picture_button(&head, (rem * if short { 1.5 } else { 2.5 }).round(), &t, cx))
-            .child(name)
-            .child(end);
-        let band = self.band(&head, fit, cx);
+            .child(self.zooms(name, cx))
+            .children(end)
+            .children(self.tile_buttons(narrow, cx));
+        let band = self.band(&head, self.fit, cx);
         let (name_row, band) = self.arrive(name_row, band, cx);
         let beside = self.beside_note(&head, &t, cx);
         col()
             .id(("pane-head", self.pane))
+            .group(self.group())
             .role(Role::Group)
             .aria_label(t!("About this folder"))
             .test_support()
+            .relative()
             .w_full()
-            .px(space(5.))
+            .px(space(if narrow { 3. } else { 5. }))
             .pt(space(if short { 2. } else { 3.5 }))
             .pb(space(if short { 1.5 } else { 2. }))
             .gap(space(if short { 1.5 } else { 2.5 }))
             .child(name_row)
             .children(beside)
             .child(band)
+            .child(measured(&self.across, cx.entity_id()))
             .children(self.rest.layer())
             .children(self.places.layer())
             .into_any_element()

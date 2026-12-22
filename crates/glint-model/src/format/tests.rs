@@ -535,6 +535,29 @@ fn the_cached_labels_follow_the_day_of_the_now_given() {
 }
 
 #[test]
+fn a_day_without_its_time_is_the_time_alone_today() {
+    let now = now_ms();
+    let noon = local_midnight(now) + 12 * 3_600_000;
+    let said = |ms: i64| format_day_shared(ms, noon, Language::En).to_string();
+    let full = |ms: i64| format_date_shared(ms, noon, Language::En).to_string();
+    let this_morning = noon - 3 * 3_600_000;
+    assert_eq!(format!("Today {}", said(this_morning)), full(this_morning));
+    assert_eq!(said(noon - DAY), "Yesterday");
+    let older = noon - 40 * DAY;
+    let day = said(older);
+    assert!(
+        !day.is_empty() && full(older).starts_with(&format!("{day} ")),
+        "{day} of {}",
+        full(older)
+    );
+    assert_eq!(said(0), "");
+    assert_eq!(
+        &*format_day_shared(noon - DAY, noon, Language::De),
+        crate::i18n::translate(Language::De, "Yesterday")
+    );
+}
+
+#[test]
 fn the_short_date_picture_is_worked_out_once() {
     let first = user_short_picture();
     let date = local_datetime(local_ms(2026, 1, 2, 9, 5)).expect("2 January 2026 is a local date");
@@ -552,4 +575,21 @@ fn sizes_round_exactly_at_the_edges() {
     assert_eq!(format_size_in(1_048_576, Some("en-US")), "1.0 MB");
     assert_eq!(format_size_in(u64::MAX, Some("en-US")), "16,384 PB");
     assert_eq!(format_size_in(1023u64 * 1024u64.pow(5), Some("de-DE")), "1.023 PB");
+}
+
+/// Beside Arabic words the unit would be drawn before its number.
+#[test]
+fn a_size_and_a_time_keep_their_unit_after_the_number_beside_arabic_words() {
+    use crate::i18n::speaking;
+    let said = |language| speaking(language, || (format_size(1536), format_duration(72.0)));
+    assert_eq!(
+        said(Language::Ar),
+        ("\u{202A}1.5 KB\u{202C}".into(), "\u{202A}72 ms\u{202C}".into())
+    );
+    assert_eq!(said(Language::En), ("1.5 KB".into(), "72 ms".into()));
+    // A time too, wherever its letters are Latin ones.
+    assert_eq!(in_order("9:31 PM".into(), Language::Ar), "\u{202A}9:31 PM\u{202C}");
+    for as_it_is in ["21:31", "9:31 م", ""] {
+        assert_eq!(in_order(as_it_is.into(), Language::Ar), as_it_is);
+    }
 }

@@ -6,10 +6,12 @@ use super::{
     forward_chevron,
 };
 use crate::components::menus::spec::{Badge, Entry, Head, HeadPicture, Node, Run, Tone};
+use crate::components::mosaic::miniature;
 use crate::kit::prelude::*;
 use crate::kit::rtl_line;
 use crate::{art, i18n, t, theme};
 use glint_model::num::nearest_f32;
+use gpui_kit::base::actions::{Cancel, Confirm};
 
 impl MenuView {
     /// What a row begins with: its picture, its dot, its check mark or its icon, if it has any.
@@ -17,6 +19,11 @@ impl MenuView {
         // A row with a picture of its own (the New menu's kinds, as Windows draws them) shows it.
         if let (None, Some(picture)) = (entry.check, entry.picture.clone()) {
             return Some(img(picture).size_4().flex_none().into_any_element());
+        }
+        if let Some((how, panes)) = entry.arranged {
+            let tone = if entry.active { t.primary } else { t.muted_foreground };
+            let small = miniature(&how.mosaic(panes), None, px(16.), tone);
+            return Some(small.into_any_element());
         }
         // A row with a color of its own (a kind of file, in a folder's head) shows it as a dot, or as its check mark.
         if let Some(tone) = entry.tone.map(theme::label_tone) {
@@ -1030,6 +1037,9 @@ impl MenuView {
                 menu.key_context("Menu")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key_down))
+                    // In a dialog these two keys are the dialog's own, as actions: a menu open in it has them first.
+                    .on_action(cx.listener(|this, _: &Confirm, _, cx| _ = this.press("enter", cx)))
+                    .on_action(cx.listener(|this, _: &Cancel, _, cx| _ = this.press("escape", cx)))
             })
     }
 

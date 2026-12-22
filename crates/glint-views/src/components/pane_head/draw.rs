@@ -10,6 +10,12 @@ use crate::components::status_bar::summary::{Category, chip_active, chip_title};
 use crate::kit::prelude::*;
 use crate::{t, theme};
 use glint_model::format::{format_count, plural, plural_sentence};
+use glint_model::num::nearest_f32;
+
+/// What is round a smart button's word, in rem: the button's padding and border, its icon and the gap after it.
+const PILL_ROUND: f32 = 2.625;
+/// How wide a smart button is with its icon alone, in rem.
+const ICON_PILL: f32 = 2.;
 
 impl PaneHead {
     /// A label's chip: its color is its dot's alone; lit (the box holds its filter) is the kit's own state.
@@ -187,6 +193,28 @@ pub(super) fn split_room(kinds: &[f32], rest: f32, all: f32, labels: &[f32], gap
     fit
 }
 
+/// How the smart buttons stand in the room there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pills {
+    /// Each with its icon and its word.
+    Whole,
+    /// Its icon alone: the word had no room (it is still the tooltip, and what a screen reader says).
+    Icons,
+    /// Not drawn: not even the icons have room.
+    Gone,
+}
+
+/// How buttons that are `whole` wide with their words, and `icons` wide without, stand in `room`.
+pub(super) fn pills_in(whole: f32, icons: f32, room: f32) -> Pills {
+    if whole <= room {
+        Pills::Whole
+    } else if icons <= room {
+        Pills::Icons
+    } else {
+        Pills::Gone
+    }
+}
+
 impl PaneHead {
     /// The folder's picture, `across` pixels wide, with a small arrow: it opens the drives and places, and what is
     /// chosen opens in this pane, whichever one the keyboard is in.
@@ -210,7 +238,7 @@ impl PaneHead {
                 row_start()
                     .items_center()
                     .gap(space(0.5))
-                    .child(head.glyph.picture(across, cx))
+                    .child(head.glyph.picture(across, true, cx))
                     .child(
                         icon(IconName::ChevronDown)
                             .size_3()
@@ -262,8 +290,9 @@ impl PaneHead {
             row_start()
                 .items_center()
                 .gap(space(2.5))
-                .child(title.flex_none().max_w(relative(0.7)))
-                .child(facts.flex_shrink(1.).min_w_0())
+                // The facts give way first: a name is cut only where it doesn't fit on its own.
+                .child(title.flex_shrink(1.))
+                .child(facts.flex_shrink(1000.).min_w_0())
         } else {
             col().child(title).child(facts)
         }
@@ -272,15 +301,41 @@ impl PaneHead {
         .min_w_0()
     }
 
-    /// What has a chip now: what fits beside the smart buttons in the width the end block was last drawn at.
-    pub(super) fn fit(&self, head: &Head, lenses: &[(Lens, bool)], window: &Window) -> Fit {
+    /// How the smart buttons stand in `room`, the end block's width. A pane too narrow for a button's word
+    /// shows its icon, and one too narrow for that leaves it out, so a button never runs out of its pane.
+    fn pills(lenses: &[(Lens, bool)], room: f32, window: &Window) -> Pills {
+        if lenses.is_empty() {
+            return Pills::Whole;
+        }
+        let rem = window.rem_size();
+        let style = window.text_style();
+        let size = theme::size::SM.to_pixels(rem);
+        let words: f32 = lenses
+            .iter()
+            .map(|(lens, _)| {
+                let word = lens.label();
+                let run = style.to_run(word.len());
+                f32::from(window.text_system().shape_line(word, size, &[run], None).width.ceil())
+            })
+            .sum();
+        let (rem, count) = (f32::from(rem), nearest_f32(lenses.len()));
+        // A gap before each: the chips' box stands before the first, however little is left of it.
+        let gaps = rem * 0.375 * count;
+        pills_in(
+            words + PILL_ROUND * rem * count + gaps,
+            ICON_PILL * rem * count + gaps,
+            room,
+        )
+    }
+
+    /// What has a chip: what fits beside the smart buttons in `room`, the end block's width.
+    fn fit(head: &Head, lenses: &[(Lens, bool)], pills: Pills, room: f32, window: &Window) -> Fit {
         let rem = f32::from(window.rem_size());
         let gap = rem * 0.375;
-        let pills_room: f32 = lenses.iter().map(|(lens, _)| lens.width_rems() * rem + gap).sum();
-        // Never measured: the whole window is the most there can be (what doesn't fit wraps out of sight).
-        let room = match self.room.get() {
-            measured if measured > 0. => measured,
-            _ => f32::from(window.viewport_size().width),
+        let pills_room: f32 = match pills {
+            Pills::Whole => lenses.iter().map(|(lens, _)| lens.width_rems() * rem + gap).sum(),
+            Pills::Icons => (ICON_PILL * rem + gap) * nearest_f32(lenses.len()),
+            Pills::Gone => 0.,
         };
         let width = |name: SharedString, count: usize| chip_width(&[name, format_count(count).into()], window);
         let kinds: Vec<f32> = head
@@ -299,19 +354,32 @@ impl PaneHead {
         split_room(&kinds, rest, all, &labels, gap, room - pills_room)
     }
 
-    /// The smart buttons at the very end, then the chips before them. The room for both is the width of one box
-    /// that doesn't depend on what is in it, so a button coming or going changes how many chips fit in the same
-    /// frame; the chips that don't fit go to a second line, which isn't shown: a pane too narrow for all of
-    /// them shows the commonest whole, never half of one, and counts the others in one more.
-    pub(super) fn end_block(
-        &self,
-        head: &Head,
-        fit: Fit,
-        lenses: &[(Lens, bool)],
-        t: &theme::Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (measure, id) = (self.room.clone(), cx.entity_id());
+    /// The smart buttons at the very end, then the chips before them: one box whose width doesn't depend on
+    /// what is in it, filled once it is laid out (`fitted`). What stands in it is worked out for the width it has
+    /// in the frame that draws it, so a pane made narrower (another opens beside it) never shows a frame of the
+    /// chips it had room for before, and a button coming or going changes how many chips fit in the same frame.
+    pub(super) fn end_block(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let head = cx.entity();
+        fitted(move |bounds, window, cx| {
+            head.update(cx, |head, cx| head.end_in(f32::from(bounds.size.width), window, cx))
+        })
+        .flex_1()
+        .min_w_0()
+        .h(rems(2.))
+    }
+
+    /// The end block for a box `room` wide. The chips that don't fit go to a second line, which isn't shown: a
+    /// pane too narrow for all of them shows the commonest whole, never half of one, and counts the others in one
+    /// more.
+    fn end_in(&mut self, room: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(head) = self.head.clone() else {
+            return div().into_any_element();
+        };
+        let (head, t) = (&head, &theme::tokens(cx).clone());
+        let lenses = self.lenses_now(head, cx);
+        let pills = Self::pills(&lenses, room, window);
+        let fit = Self::fit(head, &lenses, pills, room, window);
+        self.fit = fit;
         let chips = row_start()
             .id("pane-head-kinds")
             .flex_1()
@@ -339,33 +407,18 @@ impl PaneHead {
             );
         let pills = lenses
             .iter()
-            .map(|&(lens, open)| self.lens_pill(lens, open, head, cx))
+            .filter(|_| pills != Pills::Gone)
+            .map(|&(lens, open)| self.lens_pill(lens, open, pills == Pills::Whole, head, cx))
             .collect::<Vec<_>>();
         row_start()
             .id("pane-head-end")
-            .relative()
-            .flex_1()
+            .test_support()
+            .size_full()
             .min_w_0()
             .items_center()
             .gap(space(1.5))
             .child(chips)
             .children(pills)
-            // The box's width, for the next frame (asked for when it changed: a redraw asked for while drawing is
-            // dropped).
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let width = f32::from(bounds.size.width);
-                        if (measure.get() - width).abs() > 0.5 {
-                            measure.set(width);
-                            window.on_next_frame(move |_, cx| cx.notify(id));
-                        }
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
             .into_any_element()
     }
 

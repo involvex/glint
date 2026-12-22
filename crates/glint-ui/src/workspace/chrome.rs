@@ -39,7 +39,8 @@ impl Workspace {
     pub(super) fn place_tone(&mut self, cx: &App) -> Hsla {
         use glint_model::location::Place;
         let explorer = explorer::explorer(cx).read(cx);
-        let accent = theme::tokens(cx).primary;
+        // The light turns by itself, once, to the accent there will be.
+        let accent = theme::settled(cx).primary;
         let Some(tab) = explorer.active_tab() else {
             return accent;
         };
@@ -254,6 +255,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span = crate::perf::span("workspace");
         self.cue_stages(window, cx);
+        self.follow_active_pane(cx);
         // Pictures of previews that are gone leave memory and the GPU's atlas here too: a preview's own frame does
         // it, but with the pane hidden, the picture a closed Quick Look showed (a photo is hundreds of MB decoded)
         // stayed until the next preview was drawn.

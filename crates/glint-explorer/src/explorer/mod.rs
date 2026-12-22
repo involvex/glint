@@ -113,6 +113,7 @@ mod in_comments;
 mod inside;
 mod memory;
 mod model;
+mod mosaic;
 mod nav;
 mod open;
 mod ops;
@@ -123,7 +124,9 @@ mod recycle;
 mod rename;
 mod requested;
 mod rows;
+mod saved_sets;
 mod select;
+mod sets;
 mod shell_win;
 mod sizes;
 mod source;
@@ -165,7 +168,11 @@ mod history_tests;
 #[cfg(test)]
 mod inside_tests;
 #[cfg(test)]
+mod mosaic_tests;
+#[cfg(test)]
 mod ops_tests;
+#[cfg(test)]
+mod sets_tests;
 #[cfg(test)]
 mod sizes_tests;
 #[cfg(test)]
@@ -199,6 +206,7 @@ pub use ops::{droppable, is_bin};
 pub use ops_types::*;
 pub use rows::{HitLine, Line, RowFileMarks, RowFileMedia, Rows};
 pub use rows::{RowSpec, build_rows};
+pub use sets::TabSet;
 pub use source::{Fut, Source};
 pub use tab::{Selection, Tab};
 pub use types::*;

@@ -22,7 +22,7 @@ use glint_model::store::{
 use glint_model::{Location, Place};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const SAVED: &str = include_str!("fixtures/saved_state_0_21_0.json");
@@ -86,6 +86,7 @@ fn ordered<V>(entries: Vec<(&str, V)>) -> OrderedMap<V> {
 )]
 fn expected() -> AppState {
     AppState {
+        pinned_sets: Vec::new(),
         query: "invoice".to_string(),
         path: Location::parse(r"D:\Projects"),
         history: vec![
@@ -242,6 +243,7 @@ fn expected() -> AppState {
             (r"D:\Projects".to_string(), "Work".to_string()),
             (r"\\192.168.1.6\share".to_string(), "nShare".to_string()),
         ]),
+        quick_pins: BTreeSet::new(),
         saved_searches: vec![
             SavedSearch {
                 query: "*.pdf".to_string(),
@@ -262,18 +264,21 @@ fn expected() -> AppState {
         session: Some(Session {
             dual: true,
             active_pane: 1,
+            mosaic: None,
             panes: vec![
                 SessionPane {
                     paths: locations(&[r"C:\Users\me\Downloads\photos.zip\2024\summer", "", "shell:Recent"]),
                     active: 2,
                     views: Some(vec![ViewMode::Grid, ViewMode::List, ViewMode::Columns]),
                     tiles: None,
+                    sets: None,
                 },
                 SessionPane {
                     paths: locations(&["shell:RecycleBinFolder", r"\\nas\photos\2024", r"D:\Projects"]),
                     active: 1,
                     views: Some(vec![ViewMode::List, ViewMode::Grid, ViewMode::List]),
                     tiles: None,
+                    sets: None,
                 },
             ],
         }),
@@ -283,18 +288,21 @@ fn expected() -> AppState {
             session: Session {
                 dual: true,
                 active_pane: 1,
+                mosaic: None,
                 panes: vec![
                     SessionPane {
                         paths: locations(&["shell:Gallery", r"\\wsl.localhost\Ubuntu\home\me"]),
                         active: 1,
                         views: Some(vec![ViewMode::Grid, ViewMode::List]),
                         tiles: None,
+                        sets: None,
                     },
                     SessionPane {
                         paths: locations(&[r"\\nas\photos\2024", r"D:\Camera\backup.7z"]),
                         active: 1,
                         views: Some(vec![ViewMode::Grid, ViewMode::Grid]),
                         tiles: None,
+                        sets: None,
                     },
                 ],
             },

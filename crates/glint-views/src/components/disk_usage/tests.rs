@@ -838,7 +838,7 @@ fn growth_colors_show_what_grew_and_the_days_picker_maps_again(cx: &mut TestAppC
     let before = env.fake.asked().len();
     env.visual.update(|window, cx| {
         window.render_frame(cx);
-        window.click(("disk-usage-days", 30usize), cx);
+        window.click("disk-usage-days-2", cx);
     });
     env.settle();
     assert_eq!(env.visual.update(|_, cx| crate::state::settings(cx).growth_days), 30);
@@ -1122,6 +1122,19 @@ fn free_up_space_and_the_instant_search_buttons_ask_the_window(cx: &mut TestAppC
             DiskUsageEvent::EnableInstantSearch
         ]
     );
+}
+
+/// A portable copy can't change the service it uses, so its map has no button for that.
+#[gpui_kit::test]
+fn a_portable_copys_map_has_no_button_for_instant_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let _pretended = glint_core::portable::testing::as_portable(r"E:\Glint");
+    let mut old = data_map(UsageEngine::Pdu);
+    old.service_too_old = true;
+    let mut env = setup(cx, false, Fake::with(vec![old]));
+    env.show_map();
+    assert_eq!(env.role_of("Free up space"), Some(Role::Button));
+    assert_eq!(env.role_of("Update instant search"), None);
 }
 
 /// A run on `folder` showing `map`, as the model keeps it.
