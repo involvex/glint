@@ -30,14 +30,13 @@ use glint_model::time_machine::{
 };
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Render, Subscription, Task, UniformListScrollHandle, Window, canvas,
-    relative, uniform_list,
+    MouseDownEvent, MouseMoveEvent, Pixels, Render, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
+    Window, canvas, relative, uniform_list,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::ops::{ControlFlow, Range};
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -481,14 +480,12 @@ impl TimeMachineModel {
         }
     }
 
-    /// Moves the keyboard's row `delta` places among the rows the filter shows.
-    fn move_row(&mut self, tab: TabId, delta: isize, cx: &mut Context<Self>) {
-        let Some(state) = self.tabs.get_mut(&tab) else {
-            return;
-        };
+    /// Moves the keyboard's row `delta` places among the rows the filter shows, and says its place among them.
+    fn move_row(&mut self, tab: TabId, delta: isize, cx: &mut Context<Self>) -> Option<usize> {
+        let state = self.tabs.get_mut(&tab)?;
         let rows = state.filtered_entries();
         if rows.is_empty() {
-            return;
+            return None;
         }
         let now = state.row.and_then(|r| rows.iter().position(|&i| i == r));
         let next = match now {
@@ -500,6 +497,7 @@ impl TimeMachineModel {
             state.row = Some(rows[next]);
             cx.notify();
         }
+        Some(next)
     }
 
     fn pick_row(&mut self, tab: TabId, row: usize, cx: &mut Context<Self>) {
@@ -686,12 +684,11 @@ pub fn visible(cx: &App, tab: TabId) -> bool {
 
 /// Shows Time Machine for `tab` when `on`, else hides it.
 pub fn set(cx: &mut App, tab: TabId, on: bool) {
-    let model = shared(cx);
     if on {
         // Time Machine keeps the folder as text.
         let folder = explorer(cx).read(cx).tab(tab).map(|t| t.location.text().into_owned());
-        model.update(cx, |m, cx| m.show(tab, folder, cx));
-    } else {
+        shared(cx).update(cx, |m, cx| m.show(tab, folder, cx));
+    } else if let Some(model) = try_shared(cx) {
         model.update(cx, |m, cx| m.hide(tab, cx));
     }
 }
@@ -769,7 +766,6 @@ impl Render for TimeMachineView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .bg(t.background)
             .child(header)
             .child(scrubber)
             .child(body)

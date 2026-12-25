@@ -3,15 +3,21 @@
 //! History. Each control reads `state::settings` and writes through `state::update`.
 
 use super::SettingsView;
+use super::appearance::hidden_by;
 use super::integration::needs_installing;
 use super::labels;
 use super::shortcut;
 use super::widgets::{self, Named, named, setting_row};
+use crate::components::style::{knobs::Section, rows::Knobs};
+use crate::explorer::{Explorer, try_explorer};
 use crate::kit::prelude::*;
 use crate::notices::OFFER_FOR;
 use crate::persistence;
 use crate::{state, t, theme};
 use glint_model::store::{OrderedMap, Settings};
+
+/// The name of the button that empties "Text search skips".
+pub(super) const REMOVE_ALL: &str = "exclusions-remove-all";
 
 /// The presets of "Text search skips": a name, an icon and the patterns it adds (`PRESETS`).
 struct Preset {
@@ -127,17 +133,20 @@ enum OpensIn {
     Typed,
 }
 
-/// What a bit of history is cleared by: the searches kept for Home, or the folders Ctrl+K ranks.
+/// What a bit of history is cleared by: the searches kept for Home, or the folders that Ctrl+K ranks and those of the
+/// tabs that Ctrl+Shift+T would bring back.
 #[derive(Clone, Copy)]
 pub(super) enum Clear {
     History,
     Visits,
 }
 
-/// Clears the searches kept for Home, or the folders the command palette ranks, with Undo.
+/// Clears the searches kept for Home, or the folders remembered, with Undo.
 fn clear_with_undo(what: Clear, window: &mut Window, cx: &mut App) {
     let Some(app) = persistence::app(cx) else { return };
     let (history, visits) = (app.history.clone(), app.visits.clone());
+    let explorer = matches!(what, Clear::Visits).then(|| try_explorer(cx)).flatten();
+    let closed = explorer.map_or_else(Vec::new, |explorer| explorer.update(cx, Explorer::forget_closed_tabs));
     super::update_kept(cx, |app| match what {
         Clear::History => app.history.clear(),
         Clear::Visits => app.visits = OrderedMap::new(),
@@ -149,11 +158,14 @@ fn clear_with_undo(what: Clear, window: &mut Window, cx: &mut App) {
     window.push_notification(
         Notification::success(said)
             .action(move |_, _, cx| {
-                let (history, visits) = (history.clone(), visits.clone());
+                let (history, visits, closed) = (history.clone(), visits.clone(), closed.clone());
                 Button::new("settings-undo-clear")
                     .label(t!("Undo"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         restore(what, history.clone(), visits.clone(), cx);
+                        if let Some(explorer) = try_explorer(cx) {
+                            explorer.update(cx, |explorer, cx| explorer.remember_closed_tabs(&closed, cx));
+                        }
                         this.dismiss(window, cx);
                     }))
             })
@@ -220,18 +232,46 @@ impl SettingsView {
 
     /// The section `slot` draws (`settings-<slot>`), or None for one that draws nothing. The Overview is drawn by
     /// the view itself.
-    pub(super) fn section_of(&mut self, slot: &str, t: &theme::Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn section_of(
+        &mut self,
+        slot: &str,
+        window: &mut Window,
+        t: &theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if hidden_by(slot, state::settings(cx).hides).is_some() {
+            return None;
+        }
+        if let Some(section) = Section::called(slot) {
+            let knobs = self.knobs.entry(section.slot);
+            let knobs = knobs.or_insert_with(|| cx.new(|cx| Knobs::new(section, false, window, cx)));
+            let knobs = knobs.clone();
+            return Some(if section.slot == "layout" {
+                // The whole window in small, over what says where its parts are.
+                col()
+                    .gap(space(5.))
+                    .child(self.in_small(cx))
+                    .child(knobs)
+                    .into_any_element()
+            } else {
+                knobs.into_any_element()
+            });
+        }
         let s = state::settings(cx).clone();
         Some(match slot {
             "appearance" => Self::appearance(&s, t, cx),
+            "hidden-parts" => Self::hidden_parts(&s, t),
             "touchpad" => Self::touchpad(&s, t),
             "text" => self.text.clone().into_any_element(),
+            "themes" => self.themes.clone().into_any_element(),
             "wallpaper" => self.wallpaper.clone().into_any_element(),
             "files" => Self::starting(&s, t, cx),
             "listing" => Self::listing(&s, t),
             "grid" => Self::grid(&s, t, cx),
+            "file-icons" => self.file_icons(&s, t),
             "sidebar" => Self::sidebar(&s, t),
             "panes" => Self::panes(&s, t),
+            "this-pc" => Self::this_pc(&s, t),
             "gallery" => Self::gallery(&s, t, cx),
             "preview" => Self::preview(&s, t, cx),
             "quick-look" => Self::quick_look(&s, t),
@@ -241,6 +281,7 @@ impl SettingsView {
             "file-explorer" => self.file_explorer(t),
             "file-dialogs" => Self::file_dialogs(&s, t),
             "context-menu" => self.custom_menu.clone().into_any_element(),
+            "plugins" => super::plugins::section(t, cx),
             "labels" => labels::panels(cx).0.into_any_element(),
             "marks" => labels::panels(cx).1.into_any_element(),
             "quick-names" => self.quick_names(t),
@@ -258,10 +299,16 @@ impl SettingsView {
             "text-search-skips" => self.text_skips(&s, t, cx),
             "tools" => self.tools.clone().into_any_element(),
             "history" => Self::history(&s, t, cx),
-            "cleanup" => Self::cleanup(&s, t, cx),
+            "cleanup" => self.cleanup(&s, t, cx),
             "about" => self.about.clone()?.into_any_element(),
             _ => return None,
         })
+    }
+
+    /// The window as it looks now, in small.
+    fn in_small(&self, cx: &mut App) -> Div {
+        let small = self.themes.clone().update(cx, |themes, cx| themes.small(cx));
+        row_start().w_full().justify_center().child(small)
     }
 
     /// The patterns of the item menu's "Rename as" and the names of New's quick folders, each used in one press.
@@ -325,7 +372,7 @@ impl SettingsView {
             Self::flag(
                 "find-respect-ignore",
                 t!("Skip what .gitignore lists"),
-                Some(t!("Leaves out build output and dependencies in code folders. Searches with fd: only fd reads .gitignore files.")),
+                Some(t!("Leaves out build output and dependencies in code folders. Names are searched with fd then, not with instant search. Searches inside files always leave them out.")),
                 s.find_respect_ignore,
                 |s, v| s.find_respect_ignore = v,
                 t,
@@ -521,11 +568,8 @@ impl SettingsView {
     }
 
     fn text_skips(&self, s: &Settings, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let remove_all = (!s.exclusions.is_empty()).then(|| {
-            widgets::quiet_button("exclusions-remove-all", t!("Remove all"))
-                .on_click(|_, _, cx| state::update(cx, |s| s.exclusions.clear()))
-                .into_any_element()
-        });
+        let is_empty = s.exclusions.is_empty();
+        let remove_all = self.remove_all(REMOVE_ALL, is_empty, |s| &mut s.exclusions, cx);
         let presets = PRESETS.iter().map(|preset| {
             let active = preset
                 .items
@@ -593,7 +637,7 @@ impl SettingsView {
                     .text_size(theme::size::XS)
                     .text_start()
                     .text_color(t.muted_foreground)
-                    .child(t!("Glob patterns every text search skips. Files ignored by .gitignore, hidden files and binary files are skipped too.")),
+                    .child(t!("Glob patterns every text search skips. Files ignored by .gitignore and binary files are skipped too, and hidden files while they aren't shown.")),
             )
             .child(row_start().flex_wrap().gap(space(2.)).children(presets))
             .child(self.exclusions.clone())

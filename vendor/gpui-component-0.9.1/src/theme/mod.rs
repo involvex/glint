@@ -3,7 +3,7 @@ use crate::{
     scroll::ScrollbarMode, sheet::SheetSettings,
 };
 use gpui::{
-    App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
+    App, GlassMaterial, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
     prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{
@@ -48,7 +48,23 @@ pub trait ActiveTheme {
 impl ActiveTheme for App {
     #[inline(always)]
     fn theme(&self) -> &Theme {
-        Theme::global(self)
+        // Glint: the theme of the part of the window that is drawn, where it has its own.
+        match gpui::region() {
+            0 => Theme::global(self),
+            region => Regions::theme(region, self).unwrap_or_else(|| Theme::global(self)),
+        }
+    }
+}
+
+/// Glint: the themes of the parts of a window that have their own (`gpui::region`), the first one's first. None for one
+/// that has the window's.
+struct Regions(Vec<Option<Theme>>);
+
+impl Global for Regions {}
+
+impl Regions {
+    fn theme(region: u8, cx: &App) -> Option<&Theme> {
+        cx.try_global::<Self>()?.0.get(usize::from(region) - 1)?.as_ref()
     }
 }
 
@@ -192,6 +208,9 @@ pub struct Theme {
     /// Corner radius of client-decorated windows, default 0 (square).
     pub window_radius: Pixels,
     pub shadow: bool,
+    /// Glint: the glass that menus, dialogs, notices and tooltips are made of. Without it they are filled.
+    #[serde(skip)]
+    pub glass: Option<GlassMaterial>,
     /// Whether focused controls draw a ring outside their border, default true.
     ///
     /// The ring is painted outside the element, so any ancestor that clips its
@@ -201,6 +220,10 @@ pub struct Theme {
     /// space or can be clipped.
     #[serde(default = "default_true")]
     pub focus_ring: bool,
+    /// Glint: whether a text field that has the keyboard has a line at its foot, as in Windows 11, in place of the
+    /// ring round it.
+    #[serde(skip)]
+    pub field_foot: bool,
     pub transparent: Hsla,
     /// Show the scrollbar mode, default: Scrolling
     #[serde(alias = "scrollbar_show")]
@@ -296,6 +319,33 @@ impl Theme {
     /// loaded over its edits.
     pub fn update<R>(cx: &mut App, edit: impl FnOnce(&mut Theme) -> R) -> R {
         Self::edit(cx, false, edit)
+    }
+
+    /// Glint: this theme with `edit` made to it, as [`Theme::update`] makes one to the global theme.
+    pub fn edited(&self, edit: impl FnOnce(&mut Theme)) -> Theme {
+        let mut theme = self.clone();
+        let (colors, tokens) = (theme.colors, theme.tokens);
+        edit(&mut theme);
+        theme.tokens.reconcile(&mut theme.colors, &colors, &tokens);
+        theme
+    }
+
+    /// Glint: gives parts of every window a theme of their own, the first part's first: None for one that has the global
+    /// one. A window shows them once it is drawn again.
+    pub fn set_regions(cx: &mut App, themes: Vec<Option<Theme>>) {
+        let base = themes.iter().map(|theme| Some(theme.as_ref()?.base_theme()));
+        cx.set_global(gpui_base::Regions(base.collect()));
+        cx.set_global(Regions(themes));
+    }
+
+    /// Glint: puts this theme and those of the parts of a window ([`Self::set_regions`]) among `globals`, for what is to be
+    /// drawn in them while another theme is on (`App::swap_globals`).
+    pub fn lend(self, parts: Vec<Option<Theme>>, globals: &mut gpui::Globals) {
+        let base = parts.iter().map(|theme| Some(theme.as_ref()?.base_theme()));
+        globals.set(gpui_base::Regions(base.collect()));
+        globals.set(Regions(parts));
+        globals.set(self.base_theme());
+        globals.set(self);
     }
 
     /// The write path behind [`Theme::update`] and [`Theme::change`].
@@ -456,7 +506,9 @@ impl Theme {
                                     .inset(SCROLLBAR_THUMB_INSET)
                             })
                     }),
-            );
+            )
+            // Glint: at the left in an interface that is read from right to left.
+            .with_right_to_left(self.notification.right_to_left);
         theme.resizable.handle = Some(self.border);
         theme.resizable.active_handle = Some(self.drag_border);
         theme.plot = gpui_base::PlotTheme::new().with_motion(plot_motion(&self.motion));
@@ -783,7 +835,9 @@ impl From<&ThemeColor> for Theme {
             radius_lg: px(8.),
             window_radius: px(0.),
             shadow: true,
+            glass: None,
             focus_ring: true,
+            field_foot: false,
             scrollbar_mode: ScrollbarMode::default(),
             notification: NotificationSettings::default(),
             list: ListSettings::default(),

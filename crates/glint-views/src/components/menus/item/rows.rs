@@ -1,19 +1,24 @@
 //! The rows of an item's menu above More: the quick strip, Open, the kind's own rows, Organize and Compress.
 
-use super::{Cloud, Facts, TEXT_PICTURES, entry_node, is_program, path_text};
-use crate::components::menus::kinds::{can_rotate, can_wallpaper, is_picture_file, on_disk};
+use super::{Cloud, Facts, entry_node, is_program, path_text, shell_menu_fits};
+use crate::components::menus::folder::why_find;
+use crate::components::menus::kinds::{can_rotate, can_wallpaper, is_picture_file, on_disk, windows_reads};
 use crate::components::menus::spec::{Command, Entry, Node, Task, separator, when};
-use crate::components::menus::{CloudPin, CompressFormat, MenuEvent, custom, quick, send_to};
+use crate::components::menus::{CloudPin, CompressFormat, MenuData, MenuEvent, custom, plugins, quick, send_to};
+use crate::components::sidebar::pins::MOST_AT_ONCE;
 use crate::explorer::{JobKind, QuarterTurn, is_disk_image};
 use crate::kit::prelude::*;
 use crate::{drops, t};
-use glint_model::entries::{FileEntry, is_archive_file, is_online_only, is_recycled};
+use glint_model::entries::{FileEntry, is_archive_file, is_recycled};
 use glint_model::format::plural_sentence;
 use glint_model::location::Location;
 use glint_model::paths::{is_gallery, is_recent, is_recycle_bin};
+use glint_model::store::PinKind;
 use glint_model::text::shortened;
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 impl Facts<'_> {
     /// The quick-action strip: Cut, Copy, Rename, Copy path, Share, Pin and Delete.
@@ -43,6 +48,16 @@ impl Facts<'_> {
                 )
                 .disabled_because(fixed, why_fixed.as_ref()),
             );
+        } else if n > 1 && targets.iter().all(|e| e.dir) {
+            let folders = targets.iter().map(|e| e.path.clone()).collect();
+            strip.push(
+                Entry::ask(
+                    t!("Paste into each selected folder"),
+                    IconName::ClipboardPaste,
+                    MenuEvent::PasteIntoEach { folders },
+                )
+                .disabled_because(fixed, why_fixed.as_ref()),
+            );
         }
         strip.push(
             if one.is_some() {
@@ -65,7 +80,9 @@ impl Facts<'_> {
                 MenuEvent::Share { paths: paths.clone() },
             ));
         }
-        if let Some(e) = one.filter(|e| e.dir) {
+        // A folder in an archive can be pinned as well; a file there is nothing that opens from the sidebar.
+        if n <= MOST_AT_ONCE && targets.iter().all(|e| e.dir || on_disk(e)) {
+            let kind = |e: &FileEntry| if e.dir { PinKind::Folder } else { PinKind::File };
             strip.push(
                 Entry::task(
                     if pinned {
@@ -74,7 +91,13 @@ impl Facts<'_> {
                         t!("Pin to sidebar")
                     },
                     if pinned { IconName::PinOff } else { IconName::Pin },
-                    Task::TogglePin(Location::from_path(&e.path)),
+                    Task::PinItems {
+                        items: targets
+                            .iter()
+                            .map(|e| (Location::from_path(&e.path), kind(e)))
+                            .collect(),
+                        pin: !pinned,
+                    },
                 )
                 .active(pinned),
             );
@@ -318,17 +341,33 @@ impl Facts<'_> {
         }
     }
 
-    /// The commands the person added, between lines of their own, for items another program can reach.
+    /// The commands the person added and those of plugins, between lines of their own, for items another program can
+    /// reach.
     pub(super) fn custom_rows(&self, m: &mut Vec<Option<Node>>) {
-        let commands = &self.c.data.custom;
-        if commands.is_empty() || !self.targets.iter().all(on_disk) {
+        let MenuData {
+            custom: added,
+            plugins: found,
+            around,
+            ..
+        } = &self.c.data;
+        if (added.is_empty() && found.is_empty()) || !self.targets.iter().all(on_disk) {
             return;
         }
-        m.push(Some(separator()));
-        m.extend(custom::rows(commands, custom::menu_of(self.targets), || {
-            custom::items(self.targets)
-        }));
-        m.push(Some(separator()));
+        let menu = custom::menu_of(self.targets);
+        let items = LazyCell::new(|| custom::items(self.targets));
+        let targets = || Arc::clone(&items);
+        let mut rows = custom::rows(added, menu, targets);
+        rows.extend(plugins::rows(
+            found,
+            plugins::in_menu_of(menu, self.targets, around),
+            targets,
+        ));
+        // A line with nothing to set apart would stay over a heading.
+        if !rows.is_empty() {
+            m.push(Some(separator()));
+            m.extend(rows);
+            m.push(Some(separator()));
+        }
     }
 
     /// What kind of thing it is: a heading and the rows of each kind that applies to the items.
@@ -339,11 +378,9 @@ impl Facts<'_> {
             ref rotatable,
             ..
         } = *self;
-        let readable_picture =
-            |e: &&FileEntry| !e.dir && on_disk(e) && !is_online_only(e) && TEXT_PICTURES.contains(&e.ext());
         let pic_count = targets
             .iter()
-            .filter(|e| is_picture_file(e) || can_rotate(e) || can_wallpaper(e) || readable_picture(e))
+            .filter(|e| is_picture_file(e) || can_rotate(e) || can_wallpaper(e) || windows_reads(e))
             .count();
         let any_picture = pic_count > 0;
         let mut sections: Vec<Option<Node>> = Vec::new();
@@ -385,7 +422,7 @@ impl Facts<'_> {
                     .node(),
                 ));
             }
-            sections.push(one.filter(readable_picture).map(|e| {
+            sections.push(one.filter(|e| windows_reads(e)).map(|e| {
                 Entry::ask(
                     t!("Copy the text in it"),
                     IconName::ScanText,
@@ -477,10 +514,12 @@ impl Facts<'_> {
         }
     }
 
-    /// Organize: send to, copy and move to the other pane, compress, compare and rename.
+    /// Organize: send to, copy and move to the other pane, into a new folder and out of one, compress, compare and
+    /// rename.
     pub(super) fn organize_rows(&self, m: &mut Vec<Option<Node>>) {
         let Facts {
             c,
+            one,
             fixed,
             kept,
             ref why_kept,
@@ -529,6 +568,58 @@ impl Facts<'_> {
                 .node(),
             ));
         }
+        // A folder is mostly made for several items; for one the row is under More.
+        if one.is_none() {
+            m.push(self.new_folder_row());
+        }
+        m.push(self.take_out_row());
+    }
+
+    /// Why nothing goes into a new folder here, or out of one: it can't be changed, or a search shows items of many
+    /// folders.
+    fn why_not_moved(&self) -> Option<SharedString> {
+        self.why_kept.clone().or_else(|| self.c.find.then(why_find))
+    }
+
+    /// Put in a new folder, for items that are all in the folder it is made in: what Recent and the Gallery list is not.
+    pub(super) fn new_folder_row(&self) -> Option<Node> {
+        let Facts { c, targets, .. } = *self;
+        let why = self.why_not_moved();
+        let together = shell_menu_fits(targets) && !is_recent(&c.folder) && !is_gallery(&c.folder);
+        when(together || why.is_some(), || {
+            Entry::ask(
+                // For translators: a command for the selected files and folders: a folder is made, and they go into it.
+                t!("Put in a new folder"),
+                IconName::FolderPlus,
+                MenuEvent::PutInNewFolder {
+                    items: targets.to_vec(),
+                },
+            )
+            .hinted("F7")
+            .disabled_because(why.is_some(), why.as_ref())
+            .node()
+        })
+    }
+
+    /// Take everything out of the one folder, unless it was counted and nothing is in it.
+    fn take_out_row(&self) -> Option<Node> {
+        let folder = self.c.comes_apart.clone()?;
+        let probed = self.c.probed.as_ref();
+        let counted = probed.and_then(|probed| probed.inside).filter(|inside| inside.done);
+        if counted.is_some_and(|inside| (inside.files, inside.folders, inside.bytes) == (0, 0, 0)) {
+            return None;
+        }
+        let why = self.why_not_moved();
+        let (label, in_full) = named(Some(&folder.name), |name| {
+            // For translators: what is in the folder moves up one level, beside it, and the folder goes to the Recycle Bin.
+            t!("Take everything out of “{name}”", name = name.unwrap_or_default())
+        });
+        Some(
+            Entry::ask(label, IconName::FolderUp, MenuEvent::TakeOut { folder })
+                .in_full(in_full)
+                .disabled_because(why.is_some(), why.as_ref())
+                .node(),
+        )
     }
 
     /// Compress, compare and batch rename.
@@ -574,7 +665,7 @@ impl Facts<'_> {
             })
         };
         if let (Some(e), Some(chosen)) = (one, other_chosen) {
-            let (left, right) = if c.pane == 0 {
+            let (left, right) = if c.reads_first {
                 (path_text(e), path_text(chosen))
             } else {
                 (path_text(chosen), path_text(e))
@@ -588,7 +679,7 @@ impl Facts<'_> {
             ));
         }
         if let (Some(e), Some(other)) = (one, namesake) {
-            let (left, right) = if c.pane == 0 {
+            let (left, right) = if c.reads_first {
                 (path_text(e), path_text(other))
             } else {
                 (path_text(other), path_text(e))

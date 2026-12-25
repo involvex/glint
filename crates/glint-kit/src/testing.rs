@@ -6,26 +6,27 @@
 //! that needs another language speaks it on its own thread only (`glint_model::i18n::speaking`).
 
 use crate::kit::prelude::{Context, ElementId, InputState, IntoElement, Role, Styled as _, div};
-use crate::theme::{self, Looks};
+use crate::theme::{self, Looks, WindowsAccent};
 use crate::{actions, i18n, interface_size};
 use glint_model::store::{Backdrop, InterfaceSize, Settings};
 use gpui_kit::base::Root;
+use gpui_kit::private::serde_json::{self, Value};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
-    App, Bounds, Entity, FocusHandle, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, TestAppContext,
-    VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    AccessibleAction, App, Bounds, Entity, FocusHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, Render, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Process-wide, as the language and the direction it guards are. The crates above take their tests' lock from
 /// here, so a test process has one.
 static LOCK: Mutex<()> = Mutex::new(());
 
-/// Serialises tests that read or change the language. Survives a failed test (poisoning is ignored), so one
-/// failure doesn't turn every later test red.
+/// Serialises tests that read or change the language or the direction, as [`init`] does. Survives a failed test (poisoning
+/// is ignored), so one failure doesn't turn every later test red.
 pub fn lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -35,9 +36,33 @@ pub fn set_rtl(rtl: bool) {
     i18n::set_mirror(rtl);
 }
 
+/// [`set_rtl`] with the theme, which tells the kit's own parts of it: at which side their scrollbars are.
+pub fn mirror(visual: &mut VisualTestContext, rtl: bool) {
+    set_rtl(rtl);
+    visual.update(|_, cx| theme::apply(cx));
+}
+
+/// Where the vertical scrollbar over `area` is, so far down in it.
+#[must_use]
+pub fn on_scrollbar(area: Bounds<Pixels>, down: Pixels) -> Point<Pixels> {
+    let from_edge = px(5.);
+    let across = if i18n::is_rtl() {
+        area.left() + from_edge
+    } else {
+        area.right() - from_edge
+    };
+    point(across, area.top() + down)
+}
+
 /// The kit's part of the app's start, minus what needs the real PC: the default looks without Mica, left to right
 /// whatever Windows speaks, no accent watcher. After this a test can open windows.
+///
+/// # Panics
+///
+/// When the test doesn't hold [`lock`]: it would turn the direction around in the middle of another one.
 pub fn init(cx: &mut App) {
+    let is_held = matches!(LOCK.try_lock(), Err(TryLockError::WouldBlock));
+    assert!(is_held, "a test holds `testing::lock()` for as long as it runs");
     gpui_kit::init(cx);
     crate::kit::init(cx);
     theme::set_looks(
@@ -89,6 +114,12 @@ pub fn open_window<V: Render>(
     (visual, view)
 }
 
+/// Windows has the accent color `accent` from now on, and shades that are the same.
+pub fn set_windows_accent(cx: &mut App, accent: [u8; 3]) {
+    let (light, dark) = ([accent; 3], [accent; 3]);
+    theme::set_windows_accent(cx, WindowsAccent { accent, light, dark });
+}
+
 /// An empty view that fills the window, to host dialogs and other layers.
 pub struct Host;
 
@@ -123,6 +154,48 @@ pub fn role_of(cx: &mut VisualTestContext, label: &str) -> Option<Role> {
     })
 }
 
+/// What a screen reader says of the place where the keyboard is: `notes.txt, ListBoxOption, selected, 2 of 4`.
+///
+/// It is read from the tree that Windows gets, as AccessKit hands it on: places and levels count from 0 there, and how many
+/// there are is asked of what is around. "The window" is said when the place with the keyboard has no role, whatever row the
+/// keyboard is on.
+///
+/// # Panics
+///
+/// When the window gives no tree.
+pub fn heard(cx: &mut VisualTestContext) -> String {
+    // It is asked of nothing. Accessibility is on from the first time on.
+    cx.simulate_a11y_action(&[], AccessibleAction::Focus);
+    let tree = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.debug_a11y_tree_json()
+    });
+    let tree: Value = serde_json::from_str(&tree.unwrap_or_default()).expect("the tree is written as JSON");
+    let place = tree["active_descendant_focus"].as_str();
+    let Some(at) = place.or_else(|| tree["gpui_focus"].as_str()) else {
+        return "The window".to_owned();
+    };
+    let nodes = tree["nodes"].as_object().expect("the tree has nodes");
+    let around = |id: &str| {
+        let holds = |node: &Value| {
+            let inside = node["children"].as_array();
+            inside.is_some_and(|inside| inside.iter().any(|child| child == id))
+        };
+        nodes.iter().find(|(_, node)| holds(node)).map(|(id, _)| id.as_str())
+    };
+    let count = std::iter::successors(around(at), |id| around(id))
+        .find_map(|id| nodes[id]["aria"]["size_of_set"].as_u64())
+        .map_or_else(|| "?".to_owned(), |count| count.to_string());
+    let said = &nodes[at]["aria"];
+    let named = [&said["label"], &said["role"]].map(|word| word.as_str().map(ToOwned::to_owned));
+    let selected = (said["selected"] == true).then(|| "selected".to_owned());
+    let level = said["level"].as_u64().map(|level| format!("level {}", level + 1));
+    let place = said["position_in_set"].as_u64();
+    let place = place.map(|place| format!("{} of {count}", place + 1));
+    let words: Vec<String> = named.into_iter().chain([selected, level, place]).flatten().collect();
+    words.join(", ")
+}
+
 /// Focuses a box and types into it, as a person does (programmatic changes to a box say nothing).
 pub fn type_into(cx: &mut VisualTestContext, input: &Entity<InputState>, text: &str) {
     let input = input.clone();
@@ -148,19 +221,33 @@ pub fn click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
 /// Presses and releases the left button at `position` as two events, the way Windows sends them, and runs the app
 /// until it is idle after each. The second press of a double click has a `click_count` of 2.
 pub fn press_at(cx: &mut VisualTestContext, position: Point<Pixels>, click_count: usize) {
+    press_with_at(cx, position, click_count, Modifiers::none());
+}
+
+/// [`press_at`] with the keys `modifiers` held.
+pub fn press_with_at(cx: &mut VisualTestContext, position: Point<Pixels>, click_count: usize, modifiers: Modifiers) {
     let button = MouseButton::Left;
     cx.simulate_event(MouseDownEvent {
         position,
         button,
         click_count,
+        modifiers,
         ..MouseDownEvent::default()
     });
     cx.simulate_event(MouseUpEvent {
         position,
         button,
         click_count,
-        ..MouseUpEvent::default()
+        modifiers,
     });
+}
+
+/// The second click of a double click at `position`, whose first went to something that is no longer there: the button
+/// of a dialog that it closed, say.
+pub fn second_click_at(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    // Outside the window, where nothing takes it.
+    press_at(cx, point(px(-9.), px(-9.)), 1);
+    press_at(cx, position, 2);
 }
 
 /// Renders a frame, presses the key, then lets the app settle.
@@ -204,6 +291,14 @@ pub fn passes_on(cx: &mut VisualTestContext, key: &str) -> bool {
     let _listening = cx.update(|_, cx| cx.observe_keystrokes(move |event, _, _| heard.set(event.action.is_none())));
     press(cx, key);
     unused.get()
+}
+
+/// Lets `time` go by on the app's clock, then plays the window's next frame, which takes what moves with the frames on
+/// ([`crate::frames`]).
+pub fn frame_after(cx: &mut VisualTestContext, time: Duration) {
+    cx.executor().advance_clock(time);
+    cx.update(Window::simulate_next_frame);
+    cx.run_until_parked();
 }
 
 /// Renders three frames, letting the app settle after each.

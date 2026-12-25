@@ -1,8 +1,12 @@
 use super::*;
-use crate::explorer::fake::file;
+use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::testing::pictures::gzip;
 use crate::testing::{self, Host, Scratch};
+use glint_model::store::WindowsIcons;
+use glint_model::style::{Color, Drawing, Drawings, Style};
 use std::cell::RefCell;
+
+mod drawers;
 
 /// The answer core sends: a picture of `width` x `height` pixels of one colour.
 pub(crate) fn answer(width: u32, height: u32, bgra: [u8; 4], lasting: bool, from: Origin) -> Thumbnail {
@@ -90,7 +94,7 @@ fn want(path: &str) -> Want {
         step: 96,
         square: 96.0,
         vector: false,
-        eps: false,
+        is_here: true,
     }
 }
 
@@ -100,6 +104,7 @@ fn settle(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -
 
 fn service(cx: &mut TestAppContext, fake: &Rc<Fake>) -> (VisualTestContext, Entity<Thumbnails>) {
     cx.update(testing::init);
+    cx.update(|cx| explorer::init_with(cx, FakeDisk::new().source()));
     let (visual, _) = testing::open_window(cx, |_, cx| cx.new(|_| Host));
     let source: Rc<dyn ThumbSource> = Rc::new(fake.clone());
     let service = cx.update(|cx| init_with(cx, source));
@@ -139,6 +144,34 @@ fn the_pixels_become_the_picture_gpui_draws_as_they_are() {
     );
 }
 
+#[test]
+fn a_picture_that_one_sees_the_ground_around_is_no_sheet() {
+    // A picture of 20 by 10 pixels, in which one sees what is in `is_there`.
+    let is = |is_there: &dyn Fn(u32, u32) -> bool| {
+        let (width, height) = (20, 10);
+        let at = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        let bgra = at.flat_map(|(x, y)| [0, 0, 0, if is_there(x, y) { 255 } else { 0 }]);
+        let pixels = glint_core::thumbs::Pixels {
+            width,
+            height,
+            bgra: bgra.collect(),
+        };
+        is_sheet(&picture(&pixels).expect("a picture"))
+    };
+    assert!(is(&|_, _| true), "a photo");
+    assert!(
+        is(&|x, y| !(matches!(x, 0 | 19) && matches!(y, 0 | 9))),
+        "one with round corners"
+    );
+    assert!(is(&|x, y| x == 0 || y == 0 || x == 19 || y == 9), "a frame");
+    assert!(!is(&|x, y| (5..15).contains(&x) && (2..8).contains(&y)), "a logo");
+    assert!(
+        !is(&|x, y| x * 9 == y * 19 || (9..11).contains(&x)),
+        "a thing that reaches the edges"
+    );
+    assert!(!is(&|_, _| false));
+}
+
 /// Windows signs in to the server a path names, which tells the server who you are, and a folder's tiles are drawn
 /// without a click.
 #[test]
@@ -167,6 +200,27 @@ fn a_drawing_has_the_pictures_written_in_it_and_opens_none_it_names() {
     );
 }
 
+/// The fonts of this PC are read on several threads for that.
+#[test]
+fn the_words_in_a_drawing_are_in_the_font_that_it_names() {
+    let dir = Scratch::new("vector-words");
+    let path = dir.join("drawing.svg");
+    let renderer = SvgRenderer::new(Arc::new(()));
+    let reaches = |font: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="20"><text y="15" font-size="16" font-family="{font}">iiiiiiii</text></svg>"#
+        );
+        std::fs::write(&path, svg).expect("a drawing");
+        let image = draw_vector(path.to_str().expect("a path in Unicode"), 100, &renderer).expect("it is drawn");
+        let wide = usize::try_from(image.size(0).width.0).expect("a width");
+        let (pixels, _) = image.as_bytes(0).expect("its pixels").as_chunks::<4>();
+        let inked = pixels.iter().enumerate().filter(|(_, pixel)| pixel[3] != 0);
+        inked.map(|(at, _)| at % wide).max().expect("there is something to see")
+    };
+    let (narrow, wide) = (reaches("Arial"), reaches("Courier New"));
+    assert!(wide > narrow * 2, "{narrow} and {wide}");
+}
+
 #[test]
 fn a_packed_drawing_is_drawn_as_the_others_are() {
     assert!(is_vector(&file("C:\\x", "drawing.svgz", 5, 1)));
@@ -192,10 +246,138 @@ fn a_picture_fits_its_square_without_being_blown_up() {
     assert_eq!(fit(0.0, 0.0, 96.0, 96.0, false), (0.0, 0.0));
 }
 
+/// How much room Glint's own picture of a `folder` or a file leaves beside it and under it in a tile's square, and how wide
+/// the picture's own square is.
+fn room(folder: bool, square: f32, cx: &App) -> (f32, f32, f32) {
+    let across = icon_across(folder, square, cx);
+    let around = (square - across) / 2.;
+    let under = around + across * crate::art::under(folder, cx) - f32::from(lowered(folder, square, across, cx));
+    (around + across * crate::art::beside(folder, cx), under, across)
+}
+
+/// Issue #117.
+#[gpui_kit::test]
+fn a_file_has_windows_icon_where_its_type_was_chosen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    // Windows has one for every type but this one.
+    crate::art::read_types_with(|extension, size| {
+        let pixels = usize::try_from(size * size).ok()?;
+        (extension != "xyz").then(|| glint_core::thumbs::Pixels {
+            width: size,
+            height: size,
+            bgra: [0, 0, 255, 255].repeat(pixels),
+        })
+    });
+    let entries = [
+        file("C:\\x", "a.docx", 1, 1),
+        file("C:\\x", "b.ZIP", 1, 1),
+        file("C:\\x", "c.xyz", 1, 1),
+        file("C:\\x", "setup.exe", 1, 1),
+        folder("C:\\x", "d.docx"),
+    ];
+    let with_icons = |on: bool, types: &[&str]| {
+        let types = types.iter().map(ToString::to_string).collect();
+        cx.update(|cx| crate::state::update(cx, |s| s.windows_icons = WindowsIcons { on, types }));
+        let has = |entry: &&FileEntry, cx: &App| Face::of(entry, px(48.), cx).is_of_windows();
+        let names = |cx: &App| -> Vec<String> {
+            let with = entries.iter().filter(|entry| has(entry, cx));
+            with.map(|entry| entry.name.clone()).collect()
+        };
+        // They are read when they are asked for the first time.
+        cx.read(names);
+        cx.run_until_parked();
+        cx.read(names)
+    };
+    assert_eq!(with_icons(false, &[]), Vec::<String>::new());
+    assert_eq!(with_icons(true, &[]), ["a.docx", "b.ZIP"]);
+    assert_eq!(with_icons(true, &["zip"]), ["b.ZIP"]);
+    let by_its_name = |name: &str| cx.read(|cx| Face::named(name, px(48.), cx).is_of_windows());
+    assert!(by_its_name("Another one.Zip") && !by_its_name("a.docx") && !by_its_name("zip"));
+}
+
+#[gpui_kit::test]
+fn a_folder_in_a_large_tile_is_as_wide_as_a_photo(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    cx.update(|cx| {
+        let rem = f32::from(theme::rem_size(cx));
+        for rems in [4., 6., 8.] {
+            let share = room(true, rem * rems, cx).0 / (rem * rems);
+            assert!(
+                (0.1..0.13).contains(&share),
+                "{rems} rem: {share} of it is empty at either side"
+            );
+        }
+        for rems in [16., 24., 32.] {
+            let (beside, under, _) = room(true, rem * rems, cx);
+            assert!(
+                (0.0..=rem * rems * 0.01).contains(&beside),
+                "{rems} rem: {beside} at either side"
+            );
+            assert!((0.0..=rem + 1.).contains(&under), "{rems} rem: {under} under it");
+        }
+        let widths: Vec<f32> = (16_u16..=140)
+            .map(|quarters| icon_across(true, rem * f32::from(quarters) / 4., cx))
+            .collect();
+        assert!(widths.is_sorted(), "it grows with its tile: {widths:?}");
+        assert_eq!(icon_across(false, 200., cx), 168.);
+    });
+}
+
+#[gpui_kit::test]
+fn marks_stand_on_the_picture_however_round_its_corners_are(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    cx.update(|cx| {
+        let rem = f32::from(theme::rem_size(cx));
+        for (folder, rems) in [true, false]
+            .into_iter()
+            .flat_map(|folder| [4., 8., 16., 24., 32.].map(|rems| (folder, rems)))
+        {
+            let square = rem * rems;
+            let (beside, under, across) = room(folder, square, cx);
+            let corners = corners(&Look::Icon, folder, square, across, cx);
+            let further = corners.side - beside;
+            assert!((corners.foot - under - further).abs() < 0.01, "as far up as it is in");
+            assert!(further >= 0. && (rems > 8. || further == 0.), "{rems} rem: {further}");
+            // The corner of a mark, which leaves a quarter of a rem beside it, is no further from the middle of the round
+            // corner than the corner's edge.
+            let round = across * look::ROUND;
+            let from_the_middle = (round - further - rem / 4.).max(0.);
+            assert!(from_the_middle * std::f32::consts::SQRT_2 <= round + 0.01, "{rems} rem");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_themes_own_folder_stays_in_its_tiles_square(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    cx.update(|cx| {
+        for (shape, what) in [
+            ("M0 0h24v24H0z", "a square"),
+            ("M9 0h6v24H9z", "a high one"),
+            ("M0 6h24v12H0z", "a wide one"),
+        ] {
+            let svg =
+                format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{shape}"/></svg>"#);
+            let drawing = Drawing::read(&svg).expect("it reads");
+            let style = Style {
+                drawings: Drawings::default().with(Drawings::FOLDER, Some(drawing)),
+                ..Style::default()
+            };
+            let tokens = theme::tokens(cx).clone();
+            let across = crate::art::dressed(&style, &tokens, Color::WHITE, || icon_across(true, 512., cx));
+            assert_eq!(across, 512., "{what}");
+        }
+    });
+}
+
 #[test]
 fn only_files_windows_can_make_thumbnails_of_are_asked_for() {
     assert!(Want::for_entry(&file("C:\\x", "a.jpg", 5, 1), 96.0, 1.0).is_some());
-    let folder = explorer::fake::folder("C:\\x", "dir");
+    let folder = folder("C:\\x", "dir");
     assert!(Want::for_entry(&folder, 96.0, 1.0).is_none());
     let asked = Want::for_entry(&file("C:\\x", "a.jpg", 5, 7), 96.0, 1.25).expect("a file");
     assert_eq!((asked.step, asked.modified, asked.bytes), (120, 7, 5));
@@ -208,20 +390,6 @@ fn only_files_windows_can_make_thumbnails_of_are_asked_for() {
     assert!(Want::for_entry(&file("C:\\x", "setup.exe", 5, 1), 96.0, 1.0).is_some());
     assert!(Want::for_entry(&inside("a.jpg"), 96.0, 1.0).is_some());
     assert!(Want::for_entry(&inside("setup.exe"), 96.0, 1.0).is_none());
-}
-
-#[test]
-fn the_lru_forgets_what_it_is_told_to_and_its_order_too() {
-    let mut lru = Lru::new();
-    for n in 1..=4 {
-        lru.insert(n, n * 10);
-    }
-    let mut gone = lru.remove_where(|key, value| *key == 1 || *value == 30);
-    gone.sort_unstable();
-    assert_eq!(gone, [(1, 10), (3, 30)]);
-    assert_eq!(lru.pop_oldest(|_, _| false), Some((2, 20)));
-    assert_eq!(lru.pop_oldest(|_, _| false), Some((4, 40)));
-    assert_eq!((lru.pop_oldest(|_, _| false), lru.len()), (None, 0));
 }
 
 #[test]
@@ -485,10 +653,6 @@ fn drawings_without_a_picture_are_asked_for_again_once_stet_is_here(cx: &mut Tes
     for path in [logo, photo, other] {
         fake.answers.borrow_mut().insert(path.into(), none(true));
     }
-    let drawing = |path| Want {
-        eps: true,
-        ..want(path)
-    };
     let viewer = cx.update(|_, cx| cx.new(|_| ()).entity_id());
     let show = |cx: &mut VisualTestContext, wants: Vec<Want>| {
         service.update(cx, |thumbs, cx| thumbs.show(viewer, "1", wants, cx));
@@ -500,10 +664,10 @@ fn drawings_without_a_picture_are_asked_for_again_once_stet_is_here(cx: &mut Tes
             .map(|ask| ask.path)
             .collect::<Vec<_>>()
     };
-    show(&mut cx, vec![drawing(other)]);
-    show(&mut cx, vec![drawing(logo), want(photo)]);
-    show(&mut cx, vec![drawing(other), drawing(logo), want(photo)]);
-    show(&mut cx, vec![drawing(logo), want(photo)]);
+    show(&mut cx, vec![want(other)]);
+    show(&mut cx, vec![want(logo), want(photo)]);
+    show(&mut cx, vec![want(other), want(logo), want(photo)]);
+    show(&mut cx, vec![want(logo), want(photo)]);
     assert_eq!(asked(), [other, logo, photo], "each once");
     let bytes = service.read_with(&cx, |thumbs, _| thumbs.held_bytes());
 
@@ -515,12 +679,10 @@ fn drawings_without_a_picture_are_asked_for_again_once_stet_is_here(cx: &mut Tes
     settle(&mut cx, |cx| {
         service.read_with(cx, |thumbs, _| thumbs.pending_count() == 0)
     });
-    assert_eq!(asked(), [logo], "the drawing that shows, as it was asked for first");
-    service.read_with(&cx, |thumbs, _| {
-        assert_eq!(thumbs.held_count(), 2, "the other one is forgotten");
-        assert_eq!(thumbs.held_bytes(), bytes - 2 * NONE_COST + 8 * 4 * 4);
-    });
-    show(&mut cx, vec![drawing(other), drawing(logo), want(photo)]);
+    assert_eq!(asked(), [logo], "the drawing that shows");
+    let of_logo = 8 * 4 * 4 - NONE_COST;
+    assert_eq!(service.read_with(&cx, |thumbs, _| thumbs.held_bytes()), bytes + of_logo);
+    show(&mut cx, vec![want(other), want(logo), want(photo)]);
     assert_eq!(asked(), [other]);
     // They all have what there is of them now.
     cx.update(|_, cx| ask_for_undrawn(cx));

@@ -8,8 +8,8 @@ use crate::testing::allocations::allocations_of;
 use crate::testing::{self, has, role_of};
 use glint_core::queue::{Failure, FailureKind};
 use glint_model::format::plural;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
@@ -18,7 +18,7 @@ fn job(id: u64, state: JobState) -> JobView {
     JobView {
         id,
         kind: JobKind::Copy,
-        sources: vec!["C:\\Photos\\trip.jpg".into(), "C:\\Photos\\more".into()],
+        sources: ["C:\\Photos\\trip.jpg".to_owned(), "C:\\Photos\\more".to_owned()].into(),
         dest: "D:\\Backup".into(),
         state,
         files: 10,
@@ -40,14 +40,18 @@ fn time_left_and_time_taken_round() {
     assert_eq!(left(&j), "6 s left");
     j.bytes_done = 999;
     assert_eq!(left(&j), "1 s left");
-    // 59.5 s rounds to 60 s: the `< 60` test is on the unrounded number.
+    // Nothing says 60 of a unit: 59.5 s is a minute, and 3590 s and 7170 s are whole hours.
     j.bytes = 100_000;
     j.bytes_done = 100_000 - 5_950;
-    assert_eq!(left(&j), "60 s left");
+    assert_eq!(left(&j), "1 min left");
     j.bytes_done = 0;
     assert_eq!(left(&j), "17 min left");
     j.bytes = 100 * (3600 + 90 * 60);
     assert_eq!(left(&j), "2 h 30 min left");
+    j.bytes = 100 * 3590;
+    assert_eq!(left(&j), "1 h 0 min left");
+    j.bytes = 100 * 7170;
+    assert_eq!(left(&j), "2 h 0 min left");
     // No speed, or nothing left: nothing to say.
     j.speed = 0.0;
     assert_eq!(left(&j), "");
@@ -64,6 +68,10 @@ fn time_left_and_time_taken_round() {
     assert_eq!(took(&j), "12 s");
     j.finished = Some(1_000 + 3 * 60_000);
     assert_eq!(took(&j), "3 min");
+    j.finished = Some(1_000 + 59_600);
+    assert_eq!(took(&j), "1 min");
+    j.finished = Some(1_000 + 187 * 60_000);
+    assert_eq!(took(&j), "3 h 7 min");
     j.started = None;
     assert_eq!(took(&j), "");
 }
@@ -96,7 +104,7 @@ fn a_title_quotes_its_one_item_as_it_quotes_where_it_goes() {
     for state in [JobState::Copying, JobState::Done, JobState::Cancelled, JobState::Failed] {
         for kind in [JobKind::Copy, JobKind::Move] {
             let mut j = job(1, state);
-            (j.kind, j.sources) = (kind, vec!["C:\\Photos\\trip.jpg".into()]);
+            (j.kind, j.sources) = (kind, ["C:\\Photos\\trip.jpg".to_owned()].into());
             for language in [
                 Language::En,
                 Language::De,
@@ -105,6 +113,8 @@ fn a_title_quotes_its_one_item_as_it_quotes_where_it_goes() {
                 Language::Ru,
                 Language::Es,
                 Language::Pl,
+                Language::PtBr,
+                Language::He,
             ] {
                 let title = speaking(language, || job_title(&j));
                 assert_eq!(around(&title, "trip.jpg"), around(&title, "Backup"), "{title}");
@@ -119,10 +129,10 @@ fn how_titles_and_status_lines_read() {
     let mut j = job(1, JobState::Copying);
     assert_eq!(job_title(&j), "Copying 2 items to “Backup”");
     assert_eq!(job_from(&j), "C:\\Photos");
-    j.sources.push("D:\\Inbox\\a.txt".into());
-    j.sources.push("C:\\Work\\b.txt".into());
+    let added = ["D:\\Inbox\\a.txt".to_owned(), "C:\\Work\\b.txt".to_owned()];
+    j.sources = j.sources.iter().cloned().chain(added).collect();
     assert_eq!(job_from(&j), "C:\\Photos, D:\\Inbox and C:\\Work");
-    j.sources = vec!["C:\\Photos\\trip.jpg".into()];
+    j.sources = ["C:\\Photos\\trip.jpg".to_owned()].into();
     j.kind = JobKind::Move;
     assert_eq!(job_title(&j), "Moving “trip.jpg” to “Backup”");
     j.dest = "E:\\".into();
@@ -154,10 +164,30 @@ fn how_titles_and_status_lines_read() {
     );
     assert_eq!(ended(JobState::Paused, JobKind::Move), "Moving 2 items to “Backup”");
 
+    // Bug: 31 items were said to be copied of which 14 had not gone.
+    let mut j = job(1, JobState::Done);
+    j.left_out = 1;
+    assert_eq!(job_title(&j), "Copied 1 of 2 items to “Backup”");
+    j.kind = JobKind::Move;
+    assert_eq!(job_title(&j), "Moved 1 of 2 items to “Backup”");
+    // The other one was copied, and couldn't leave where it was.
+    j.stayed = 1;
+    assert_eq!(job_title(&j), "Copied 1 of 2 items to “Backup”");
+    (j.left_out, j.stayed) = (0, 2);
+    assert_eq!(job_title(&j), "Copied 2 items to “Backup”");
+
     let j = job(1, JobState::Copying);
     assert_eq!(
         status_line(&j),
         "Copying · 4 of 10 files · 400 B of 1000 B · 100 B/s · 6 s left"
+    );
+    // The bar is full while a big file is checked, so the line says how far that is.
+    assert_eq!(
+        status_line(&JobView {
+            checking: (376, 1000),
+            ..job(1, JobState::Checking)
+        }),
+        "Checking the copy · 37% · 4 of 10 files · 400 B of 1000 B"
     );
     // Paused or waiting: no speed part.
     assert_eq!(
@@ -194,6 +224,62 @@ fn how_titles_and_status_lines_read() {
     over.files_done = 1;
     over.verified = 0;
     assert!(status_line(&over).ends_with("0 checked"));
+}
+
+/// Bug: a file that couldn't be copied and one that was skipped were counted as copied. A copy of one file that another app
+/// had locked was named "Copied “report.docx” to “Backup”", with "Done: 1 file (12 MB)".
+#[test]
+fn an_ended_job_counts_only_what_it_copied() {
+    let _guard = testing::lock();
+    let ended = |copied: u64, skipped: u64, failed: u64| JobView {
+        files_done: copied + skipped + failed,
+        bytes_done: 100 * (copied + skipped + failed),
+        skipped,
+        failed,
+        uncopied_bytes: 100 * (skipped + failed),
+        left_out: usize::try_from(skipped + failed).unwrap(),
+        errors: vec![failure("x", FailureKind::NotDone); usize::try_from(failed).unwrap()],
+        verify: true,
+        verified: copied,
+        finished: Some(1_000 + 12_000),
+        ..job(1, JobState::Done)
+    };
+    assert_eq!(
+        status_line(&ended(3, 0, 1)),
+        "Done: 3 files (300 B) in 12 s · each one checked"
+    );
+    assert_eq!(
+        status_line(&ended(1, 1200, 1)),
+        "Done: 1 file (100 B) in 12 s · 1,200 skipped · each one checked"
+    );
+    let skipped = ended(0, 2, 0);
+    assert_eq!(status_line(&skipped), "Done in 12 s · 2 skipped");
+    assert_eq!(job_title(&skipped), "Nothing was copied to “Backup”");
+    let moved = JobView {
+        kind: JobKind::Move,
+        ..skipped
+    };
+    assert_eq!(job_title(&moved), "Nothing was moved to “Backup”");
+    let failed = JobView {
+        state: JobState::Failed,
+        ..ended(0, 0, 2)
+    };
+    assert_eq!(status_line(&failed), "Failed in 12 s");
+    assert_eq!(job_title(&failed), "Couldn't copy 2 items to “Backup”");
+    // An empty folder has no files to copy.
+    let empty = JobView {
+        files: 0,
+        ..ended(0, 0, 0)
+    };
+    assert_eq!(status_line(&empty), "Done: 0 files (0 B) in 12 s");
+    // What a move renamed into place is said, and what it skipped.
+    let renamed = JobView {
+        renamed: 2,
+        left_out: 0,
+        ..ended(0, 1, 0)
+    };
+    assert_eq!(status_line(&renamed), "Done: 2 items in 12 s · 1 skipped");
+    assert_eq!(job_title(&renamed), "Copied 2 items to “Backup”");
 }
 
 /// A move within a drive copies no file, so its line counts the items it renamed and says nothing of a check. It read
@@ -326,6 +412,13 @@ fn the_taskbar_follows_the_running_jobs() {
         ..job(3, JobState::Planning)
     };
     assert_eq!(taskbar(&[planning]).0, ProgressState::Indeterminate);
+    // One that asks stands still, whatever else runs.
+    let copying = [job(1, JobState::Copying), job(2, JobState::Copying)];
+    let asking = [job(1, JobState::Copying), job(2, JobState::Asking)];
+    assert_eq!(taskbar(&asking).0, ProgressState::Paused);
+    // It is told of once for each question.
+    assert!(asks_anew(&copying, &asking) && !asks_anew(&asking, &asking));
+    assert!(asks_anew(&[], &asking) && !asks_anew(&[], &copying));
     // Half a percent is the smallest visible step.
     let key = |done| job::taskbar_key(ProgressState::Normal, done, 1000);
     assert_eq!(key(400), key(401));
@@ -640,9 +733,11 @@ fn a_card_costs_the_same_to_draw_however_many_folders_its_items_are_from(cx: &mu
     let mut cost = |folders: usize| {
         let mut j = job(1, JobState::Copying);
         j.sources = (0..5_000).map(|i| format!("C:\\f{}\\{i}.txt", i % folders)).collect();
-        queue.update(&mut visual, |queue, cx| {
-            queue.apply(vec![j], cx);
-            allocations_of(|| drop(queue.job_list(cx))).0
+        visual.update(|window, cx| {
+            queue.update(cx, |queue, cx| {
+                queue.apply(vec![j], cx);
+                allocations_of(|| drop(queue.job_list(window, cx))).0
+            })
         })
     };
     // The first card drawn fills caches.
@@ -774,6 +869,111 @@ fn a_finished_job_shows_how_it_went_and_clear_finished_asks_core(cx: &mut TestAp
     assert_eq!(sent(&log), vec![Command::Clear]);
 }
 
+/// The open panel is what says that something didn't go, so it lists that as soon as the job has ended.
+#[gpui_kit::test]
+fn what_didnt_go_is_listed_as_the_job_ends_while_the_panel_is_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, queue, _) = open(cx, Fake::default());
+    let list = |visual: &mut VisualTestContext| testing::has_id(visual, ("copy-queue-error-list", 1_usize));
+    let ended = JobView {
+        errors: vec![failure("C:\\Photos\\a.jpg", FailureKind::NotDone)],
+        ..job(1, JobState::Done)
+    };
+    let ended = &[ended];
+    // Nobody saw it end: the closed panel leaves it folded away.
+    tell_and_draw(&mut visual, &queue, &[job(1, JobState::Copying)]);
+    tell_and_draw(&mut visual, &queue, ended);
+    queue.update(&mut visual, CopyQueue::show);
+    assert!(!list(&mut visual));
+    tell_and_draw(&mut visual, &queue, &[job(1, JobState::Copying)]);
+    assert!(!list(&mut visual));
+    tell_and_draw(&mut visual, &queue, ended);
+    assert!(list(&mut visual));
+    // Folded away by hand it stays so.
+    click(&mut visual, ("copy-queue-errors", 1_usize));
+    tell_and_draw(&mut visual, &queue, ended);
+    assert!(!list(&mut visual));
+}
+
+/// Bug: a notice lay over the panel, whose corner is the notices' as well.
+#[gpui_kit::test]
+fn notices_stand_above_the_open_panel(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, queue, _) = open(cx, Fake::default());
+    visual.update(|window, cx| {
+        let note = Notification::info("Copied").autohide(false);
+        let note = note.action(|_, _, _| Button::new("undo").label("Undo"));
+        window.push_notification(note, cx);
+    });
+    let undo = |visual: &mut VisualTestContext| {
+        testing::frames(visual);
+        testing::by_id(visual, "undo").bounds()
+    };
+    let at_the_foot = undo(&mut visual);
+    queue.update(&mut visual, CopyQueue::show);
+    tell_and_draw(&mut visual, &queue, &[job(1, JobState::Copying)]);
+    let above = undo(&mut visual);
+    let panel = testing::bounds_of(&mut visual, "copy-queue");
+    assert!(panel.top() < at_the_foot.bottom(), "they have one corner");
+    assert!(above.bottom() < panel.top(), "{above:?} is above {panel:?}");
+    queue.update(&mut visual, CopyQueue::hide);
+    assert_eq!(undo(&mut visual), at_the_foot);
+}
+
+/// A project's thousands of folder links are all left out. The panel made a row for each in every frame.
+#[gpui_kit::test]
+fn of_thousands_that_didnt_go_only_those_in_sight_are_drawn(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, queue, _) = open(cx, Fake::default());
+    visual.update(|_, cx| queue.update(cx, CopyQueue::show));
+    let mut over = job(2, JobState::Done);
+    let failure = |i: usize| Failure {
+        path: format!("C:\\Photos\\{i}.jpg"),
+        kind: FailureKind::NotDone,
+        error: "In use".into(),
+    };
+    over.errors = (0..5_000).map(failure).collect();
+    // So many other jobs that the panel scrolls too.
+    let others = (3..15).map(|id| job(id, JobState::Done));
+    let jobs: Vec<JobView> = std::iter::once(over).chain(others).collect();
+    tell(&mut visual, &jobs);
+    settle(&mut visual, |cx| has(cx, "Clear finished"));
+    click(&mut visual, ("copy-queue-errors", 2usize));
+    visual.run_until_parked();
+    let at = visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert!((5..15).contains(&(window.find_all_by_role(Role::ListItem).len() - jobs.len())));
+        window.find(("copy-queue-error", 1usize)).bounds().center()
+    });
+    assert!(has(&mut visual, "0.jpg: In use") && !has(&mut visual, "100.jpg: In use"));
+    // The wheel brings the others, and the panel stays.
+    let row = visual.update(|window, _| space(ERROR_ROW).to_pixels(window.rem_size()));
+    visual.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), row * -99.)),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(has(&mut visual, "100.jpg: In use") && !has(&mut visual, "0.jpg: In use"));
+
+    // Bug: the others were out of the reach of the keyboard and of a screen reader.
+    let list = queue.read_with(&visual, |queue, _| queue.errors_open[&2].focus.clone());
+    testing::tab_reaches(&mut visual, &list);
+    for (key, heard) in [
+        ("end", "4999.jpg: In use, ListItem, 5000 of 5000"),
+        ("pageup", "4994.jpg: In use, ListItem, 4995 of 5000"),
+        ("home", "0.jpg: In use, ListItem, 1 of 5000"),
+        ("up", "0.jpg: In use, ListItem, 1 of 5000"),
+        ("down", "1.jpg: In use, ListItem, 2 of 5000"),
+    ] {
+        testing::press(&mut visual, key);
+        visual.run_until_parked();
+        assert_eq!(testing::heard(&mut visual), heard, "{key}");
+    }
+    testing::press(&mut visual, "escape");
+    assert!(!queue.read_with(&visual, |queue, _| queue.open));
+}
+
 /// Each item that didn't go is said as one sentence of the interface's language, so the language puts its own
 /// punctuation between the name and why. The two were joined with an English ": ".
 #[gpui_kit::test]
@@ -842,7 +1042,7 @@ fn the_arabic_ui_mirrors_and_an_arabic_file_name_is_drawn_and_named(cx: &mut Tes
     testing::set_rtl(true);
     visual.update(|_, cx| queue.update(cx, CopyQueue::show));
     let asking = JobView {
-        sources: vec!["C:\\صور\\تقرير الربع.pdf".into()],
+        sources: ["C:\\صور\\تقرير الربع.pdf".to_owned()].into(),
         dest: "D:\\نسخة احتياطية".into(),
         conflict: Some("D:\\نسخة احتياطية\\تقرير الربع.pdf".into()),
         errors: vec![Failure {

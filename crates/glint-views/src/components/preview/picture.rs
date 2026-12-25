@@ -1,23 +1,29 @@
-//! A picture, drawn here: fitted, zoomed and moved about, with what shows through it, the colors lens, Copy text,
-//! Rotate and Wallpaper.
+//! A picture, drawn here: fitted, zoomed and moved about, with what shows through it, the colors lens, Copy picture,
+//! Copy text, Rotate and Wallpaper.
 //!
 //! The file is read and decoded on a background thread, one in an archive from a temp copy of it. A picture that can't
-//! be read here (HEIC, AVIF, RAW…) is shown from Windows' own thumbnail of it, large, and an EPS drawing as stet draws
-//! it, where that tool is installed. Only as many of its pixels are held as it is drawn on: zoomed in past those it is
-//! read again for more, which are let go of when it is zoomed out (`PictureView::keep_sharp`). What isn't shown any more
-//! is let go of the GPU's atlas by the next frame ([`release_retired`]). A picture read before is kept (up to a budget)
-//! so going back to it is not read again.
+//! be read here (HEIC, AVIF, RAW…) is shown from Windows' own thumbnail of it, large, until more of its pixels are wanted
+//! than that has: Windows' codecs give those. An EPS drawing is shown as stet draws it, where that tool is installed.
+//! Only as many of a picture's pixels are held as it is drawn on: zoomed in past those it is read again for more, which
+//! are let go of when it is zoomed out (`PictureView::keep_sharp`). What isn't shown any more is let go of the GPU's atlas
+//! by the next frame ([`release_retired`]). A picture read before is kept (up to a budget) so going back to it is not read
+//! again, and the next one is read ahead for Quick Look (`ahead`).
 
+pub(super) mod ahead;
 mod decode;
 mod draw;
 mod loupe;
 mod moves;
+mod movie;
+mod playback;
 mod reduce;
 pub(crate) mod stet;
+mod text;
 mod tools;
 mod viewport;
 
 use super::Place;
+use super::on_page::Selection;
 use super::room::Room;
 use super::sources::{Sources, sources};
 use super::states::Waiting;
@@ -31,18 +37,23 @@ use crate::keep::Keep;
 use crate::kit::prelude::*;
 use crate::{clipboard, t};
 use decode::{Decoded, OwnSize, pixels_of};
-pub(crate) use decode::{MAX_BYTES, NoPicture, Permits, Whole, drawing, open, sniff, svg_text, while_waited_for};
+pub(crate) use decode::{
+    MAX_BYTES, NoPicture, Permits, Whole, drawing, is_for_codecs, open, sniff, svg_text, while_waited_for,
+};
 use glint_core::postscript;
 use glint_model::entries::{FileEntry, is_archived};
 use glint_model::format::plural;
 use glint_model::num::saturating_u64;
+use glint_model::page_text::PageText;
 use gpui_kit::{AsyncWindowContext, EntityId, IsZero as _, RenderImage, ScrollEvent, Size, Task, WeakEntity, canvas};
-use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use moves::Drag;
+use playback::Playback;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use stet::Stet;
-use tools::InRow;
+use tools::{InRow, Tool};
 use viewport::{Viewport, Zoom};
 
 /// Pictures Windows' imaging component rotates in place (`ROTATE_EXTS`).
@@ -71,6 +82,13 @@ thread_local! {
 /// Hands over a picture that is no longer shown, which the next frame lets go of the GPU's atlas.
 pub(crate) fn retire(image: Arc<RenderImage>) {
     RETIRED.with(|retired| retired.borrow_mut().push(image));
+}
+
+/// How large a picture that is `own` large by itself is drawn in `space`, all of it, on a screen with `density` of its
+/// own pixels to each of these.
+pub(super) fn drawn_in(own: Size<Pixels>, space: Size<Pixels>, density: f32) -> Size<Pixels> {
+    let viewport = Viewport::new(space, own, density);
+    viewport.drawn(viewport.times(Zoom::Fit))
 }
 
 /// Lets pictures that are no longer shown go of the GPU's atlas. Call once per frame from a view that has the
@@ -146,7 +164,11 @@ struct Ready {
 }
 
 impl Ready {
-    fn new(Reading { own, viewport, decoded }: Reading) -> Self {
+    fn new(
+        Reading {
+            own, viewport, decoded, ..
+        }: Reading,
+    ) -> Self {
         Self {
             own,
             see_through: decoded.see_through,
@@ -168,6 +190,7 @@ struct Reading {
     /// The picture in the space it was made for.
     viewport: Viewport,
     decoded: Decoded,
+    movie: Option<movie::Source>,
 }
 
 /// What a kept picture is kept for: its file, and the date and size it had. A file written since is another
@@ -203,14 +226,14 @@ struct Kept {
 }
 
 impl Kept {
-    /// `reading`'s picture, as it was made.
-    fn of(reading: &Reading) -> Self {
+    /// The picture as it was made, `own` large by itself.
+    fn of(own: OwnSize, decoded: &Decoded) -> Self {
         Self {
-            image: reading.decoded.image.clone(),
-            own: reading.own,
-            pixels: pixels_of(&reading.decoded.image),
-            sharpest: reading.decoded.sharpest,
-            see_through: reading.decoded.see_through,
+            image: decoded.image.clone(),
+            own,
+            pixels: pixels_of(&decoded.image),
+            sharpest: decoded.sharpest,
+            see_through: decoded.see_through,
         }
     }
 
@@ -322,17 +345,47 @@ impl From<&NoPicture> for Trouble {
     }
 }
 
+/// The whole picture of `entry`, read from its file. `all` is whether every pixel is wanted of one that only Windows'
+/// codecs read ([`open`]).
+///
+/// # Errors
+///
+/// Why it can't be shown, as the person is told it.
+fn whole_of(
+    entry: &FileEntry,
+    sources: &Sources,
+    all: bool,
+    cx: &App,
+) -> impl Future<Output = Result<Whole, Trouble>> + use<> {
+    let (entry, sources) = (entry.clone(), sources.clone());
+    let (renderer, background) = (cx.svg_renderer(), cx.background_executor().clone());
+    let permits = PERMITS.with(Clone::clone);
+    async move {
+        let path = sources.file_of(&entry).await.map_err(|error| Trouble::from(&error))?;
+        let whole = open(&path, &entry, &permits, &sources, renderer, &background, all).await;
+        whole.map_err(|why| Trouble::from(&why))
+    }
+}
+
 /// A picture on screen, with its tools.
 pub struct PictureView {
     entry: FileEntry,
+    place: Place,
+    playback: Option<Playback>,
     sources: Sources,
     load: Load,
     waiting: Entity<Waiting>,
     zoom: Zoom,
     /// How far the picture's middle is from its space's.
     pan: Point<Pixels>,
-    /// Where the pointer was last, while it drags the picture.
-    drag: Option<Point<Pixels>>,
+    drag: Option<Drag>,
+    /// The text in the picture, once Copy text read it. Another cell is for the picture read anew: text read for the one
+    /// before comes too late.
+    text: Rc<OnceCell<PageText>>,
+    /// What is selected of it.
+    selection: Option<Selection<usize>>,
+    /// There is a word under the pointer, as it was drawn last.
+    over_text: bool,
     backdrop: Backdrop,
     /// Whether the colors lens is on, and where the pointer is over the picture then.
     colors: bool,
@@ -340,7 +393,8 @@ pub struct PictureView {
     focus: FocusHandle,
     /// Where the space for the picture is in the window, measured while drawing (a frame later it is used).
     space: Rc<Cell<Bounds<Pixels>>>,
-    copying: bool,
+    /// The tool that copies, while it does: the picture, or the text in it.
+    copying: Option<Tool>,
     rotating: bool,
     /// Where the picture is, and so where its tools go.
     room: Room,
@@ -362,18 +416,23 @@ impl PictureView {
         let waiting = cx.new(|cx| Waiting::new(&entry, extracting, cx));
         let mut view = PictureView {
             entry,
+            place: Place::Pane,
+            playback: None,
             sources: sources(cx),
             load: Load::Loading,
             waiting,
             zoom: Zoom::default(),
             pan: Point::default(),
             drag: None,
+            text: Rc::default(),
+            selection: None,
+            over_text: false,
             backdrop: Backdrop::default(),
             colors: false,
             pointer: None,
             focus: cx.focus_handle().tab_stop(true),
             space: Rc::default(),
-            copying: false,
+            copying: None,
             rotating: false,
             room: Room::new(cx),
             in_row: InRow::default(),
@@ -390,6 +449,7 @@ impl PictureView {
     /// The picture drawn at `place`, which says how much room there is for its tools.
     #[must_use]
     pub(super) fn at(mut self, place: Place) -> Self {
+        self.place = place;
         self.room.is_at(place);
         self
     }
@@ -408,18 +468,56 @@ impl PictureView {
 
     /// Reads the picture, to show all of it in place of what is there now.
     fn load(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.playback = None;
         self.sharpening = None;
+        self.text = Rc::default();
+        self.selection = None;
         self.zoom = Zoom::Fit;
         self.pan = Point::default();
+        let key = KeptKey::of(&self.entry);
+        if let Some(coming) = ahead::coming(&key) {
+            self.loading.hold(cx.spawn_in(window, async move |this, cx| {
+                // Nothing is sent: it closes once the picture was read, or couldn't be.
+                coming.recv().await.ok();
+                this.update_in(cx, |this, window, cx| {
+                    this.load(window, cx);
+                    cx.notify();
+                })
+                .ok();
+            }));
+            return;
+        }
+        if let Some(ticket) = movie::cached(&key) {
+            let clip = &ticket.clip;
+            self.load = Load::Ready(Ready {
+                own: clip.own,
+                see_through: clip.transparent(),
+                viewport: self.viewport_of(clip.own, window),
+                fitted: Held::new(clip.first.clone(), !clip.reduced()),
+                sharper: None,
+            });
+            self.playback = Some(Playback::new(ticket));
+            self.loading.hold(None);
+            return;
+        }
         if let Some(ready) = self.kept(window) {
             self.load = Load::Ready(ready);
             self.loading.hold(None);
             return;
         }
-        let loading = self.read(1., window, cx, |this, read, cx| {
+        let loading = self.read(false, window, cx, |this, read, cx| {
             this.load = match read {
-                Ok(reading) => {
-                    KEPT.with_borrow_mut(|kept| kept.remember(KeptKey::of(&this.entry), Kept::of(&reading)));
+                Ok(mut reading) => {
+                    if let Some(source) = reading.movie.take() {
+                        let ticket = source.start(KeptKey::of(&this.entry), cx.background_executor());
+                        // The other view may have finished reading the same GIF in the meantime.
+                        reading.decoded.image = ticket.clip.first.clone();
+                        reading.decoded.see_through = ticket.clip.transparent();
+                        this.playback = Some(Playback::new(ticket));
+                    } else {
+                        let picture = Kept::of(reading.own, &reading.decoded);
+                        KEPT.with_borrow_mut(|kept| kept.remember(KeptKey::of(&this.entry), picture));
+                    }
                     Load::Ready(Ready::new(reading))
                 }
                 Err(trouble) => {
@@ -462,6 +560,10 @@ impl PictureView {
     /// Reads the picture again when more of its pixels are wanted than are held, and lets go of those that aren't
     /// wanted any more. What is there stays on screen meanwhile.
     fn keep_sharp(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.playback.is_some() {
+            self.keep_gif_colors(cx);
+            return;
+        }
         let Load::Ready(ready) = &self.load else { return };
         let useful = self.useful(ready.own, ready.viewport);
         if ready.fitted.is_enough_for(useful) {
@@ -470,7 +572,7 @@ impl PictureView {
                 ready.sharper = None;
             }
         } else if !ready.held().is_enough_for(useful) && self.sharpening.is_none() {
-            self.sharpening = Some(self.read(HEADROOM, window, cx, |this, read, _| {
+            self.sharpening = Some(self.read(true, window, cx, |this, read, _| {
                 this.sharpening = None;
                 let Load::Ready(ready) = &mut this.load else { return };
                 match read {
@@ -488,16 +590,17 @@ impl PictureView {
         }
     }
 
-    /// Reads the picture, makes it `headroom` times as large as it is drawn by then, and hands it to `done`, or why it
-    /// can't be shown. It stops when the task is dropped.
+    /// Reads the picture, makes it as large as it is drawn by then, and hands it to `done`, or why it can't be shown. When
+    /// it is `sharper` than what is there, it gets some [`HEADROOM`]. It stops when the task is dropped.
     fn read(
         &self,
-        headroom: f32,
+        sharper: bool,
         window: &Window,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<Reading, Trouble>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
-        let whole = self.whole(cx);
+        let whole = whole_of(&self.entry, &self.sources, sharper, cx);
+        let headroom = if sharper { HEADROOM } else { 1. };
         cx.spawn_in(window, async move |this, cx| {
             let read = match whole.await {
                 Ok(whole) => {
@@ -534,24 +637,14 @@ impl PictureView {
         let (viewport, useful) = placed.map_err(|_| NoPicture::Unknown)?;
         let drawn = useful.map(|side| side * headroom);
         let background = cx.background_executor().clone();
-        let decoded = while_waited_for(&background, move |waited_for| whole.at(drawn, waited_for)).await?;
-        Ok(Reading { own, viewport, decoded })
-    }
-
-    /// The whole picture, read from its file.
-    ///
-    /// # Errors
-    ///
-    /// Why it can't be shown, as the person is told it.
-    fn whole(&self, cx: &App) -> impl Future<Output = Result<Whole, Trouble>> + use<> {
-        let (entry, sources) = (self.entry.clone(), self.sources.clone());
-        let (renderer, background) = (cx.svg_renderer(), cx.background_executor().clone());
-        let permits = PERMITS.with(Clone::clone);
-        async move {
-            let path = sources.file_of(&entry).await.map_err(|error| Trouble::from(&error))?;
-            let whole = open(&path, &entry, &permits, &sources, renderer, &background).await;
-            whole.map_err(|why| Trouble::from(&why))
-        }
+        let (decoded, movie) =
+            while_waited_for(&background, move |waited_for| whole.preview(drawn, waited_for)).await?;
+        Ok(Reading {
+            own,
+            viewport,
+            decoded,
+            movie,
+        })
     }
 
     /// The room there is for the picture. Until it was measured that is taken to be the window's.
@@ -570,14 +663,34 @@ impl PictureView {
         Viewport::new(self.space_for(window), own.on_screen(density), density)
     }
 
-    /// Takes in how much room there is by now, which is another once the pane or the window was resized.
-    fn follow_space(&mut self, window: &Window) {
+    /// Where it is drawn, in the window.
+    #[must_use]
+    pub fn placed(&self) -> Option<Bounds<Pixels>> {
+        let Load::Ready(ready) = &self.load else { return None };
+        let mut placed = ready.viewport.placed(ready.viewport.times(self.zoom), self.pan);
+        placed.origin += self.space.get().origin;
+        Some(placed)
+    }
+
+    /// Takes in how the picture is in the space that was measured last. The frame being made may have another for it, so
+    /// what is moved stays where it is until then.
+    fn measure(&mut self, window: &Window) {
         let Load::Ready(ready) = &self.load else { return };
         let viewport = self.viewport_of(ready.own, window);
-        self.pan = viewport.held(self.pan, viewport.times(self.zoom));
         if let Load::Ready(ready) = &mut self.load {
             ready.viewport = viewport;
         }
+    }
+
+    /// Takes in the space that this frame has for the picture, which is another once the pane or the window was resized,
+    /// or once Quick Look's box has taken the picture's shape.
+    fn follow_space(&mut self, window: &Window) {
+        self.measure(window);
+        let Load::Ready(ready) = &self.load else { return };
+        if self.place == Place::QuickLook && !self.space.get().size.is_zero() {
+            (self.zoom, self.pan) = ahead::looked_into(&self.entry.path, ready.own, self.zoom, self.pan);
+        }
+        self.pan = ready.viewport.held(self.pan, ready.viewport.times(self.zoom));
     }
 
     /// How many of the picture's pixels there is a use for: as many as it is drawn on, and all of them while the colors
@@ -591,38 +704,65 @@ impl PictureView {
     }
 
     /// Copy text: the text in it, read by Windows' OCR, to the clipboard. The text goes there even if the window
-    /// closed meanwhile, as only the notice needs the window.
+    /// closed meanwhile, as only the notice needs the window. From then on the words can be selected, and are there to
+    /// be copied again.
     fn copy_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copying {
+        if self.copying.is_some() {
             return;
         }
-        self.copying = true;
+        self.copying = Some(Tool::CopyText);
         cx.notify();
-        let running = (self.sources.ocr)(&self.entry.path);
+        let (ocr, path) = (self.sources.ocr.clone(), self.entry.path.clone());
+        let text = self.text.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let lines = running.await;
-            let notice = AsyncApp::update(cx, |cx| match lines {
-                Ok(lines) if lines.is_empty() => Notification::info(t!("No text found in this picture")),
-                Ok(lines) => match clipboard::copy_text(cx, lines.join("\n")) {
-                    Ok(()) => {
-                        let title = if lines.len() == 1 {
-                            t!("Copied a line of text")
-                        } else {
-                            t!("Copied {lines} of text", lines = plural(lines.len(), "line"))
-                        };
-                        Notification::success(lines.first().cloned().unwrap_or_default()).title(title)
+            let read = match text.get() {
+                Some(read) => Ok(read),
+                None => ocr(&path).await.map(|read| text.get_or_init(|| read)),
+            };
+            let notice = AsyncApp::update(cx, |cx| match read {
+                Ok(read) if read.is_empty() => Notification::info(t!("No text found in this picture")),
+                Ok(read) => {
+                    let read = read.as_str();
+                    match clipboard::copy_text(cx, read.to_owned()) {
+                        Ok(()) => {
+                            let title = match read.lines().count() {
+                                1 => t!("Copied a line of text"),
+                                lines => t!("Copied {lines} of text", lines = plural(lines, "line")),
+                            };
+                            let first = read.lines().next().unwrap_or_default();
+                            Notification::success(first.to_owned()).title(title)
+                        }
+                        Err(clipboard::NotCopied) => clipboard::not_copied(t!("Couldn't copy the text in the picture")),
                     }
-                    Err(clipboard::NotCopied) => clipboard::not_copied(t!("Couldn't copy the text in the picture")),
-                },
+                }
                 Err(error) => Notification::error(error.to_string()).title(t!("Couldn't read the text")),
             });
             // A picture that closed meanwhile has nothing to show, and a window that closed no one to tell.
             this.update(cx, |this, cx| {
-                this.copying = false;
+                this.copying = None;
                 cx.notify();
             })
             .ok();
             cx.update(|window, cx| window.push_notification(notice, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Copy picture: the picture itself, to the clipboard.
+    fn copy(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.copying.is_some() {
+            return;
+        }
+        self.copying = Some(Tool::Copy);
+        cx.notify();
+        let copying = copy_picture(&self.entry.path, window, cx);
+        cx.spawn(async move |this, cx| {
+            copying.await;
+            this.update(cx, |this, cx| {
+                this.copying = None;
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -683,6 +823,19 @@ impl PictureView {
     }
 }
 
+/// "Copy picture": puts the picture in the file at `path` on the clipboard, to be pasted into a chat or a document as a
+/// picture, and says that it is there or why it isn't. It gets there even if the window closes meanwhile.
+pub fn copy_picture(path: &Path, window: &Window, cx: &mut App) -> Task<()> {
+    let copying = (sources(cx).copy)(path);
+    window.spawn(cx, async move |cx| {
+        let notice = match copying.await {
+            Ok(()) => Notification::success(t!("Copied the picture")),
+            Err(error) => Notification::error(error.to_string()).title(t!("Couldn't copy the picture")),
+        };
+        cx.update(|window, cx| window.push_notification(notice, cx)).ok();
+    })
+}
+
 impl Focusable for PictureView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -713,15 +866,6 @@ impl PictureView {
         let Load::Ready(ready) = &self.load else { return None };
         let pixels = ready.held().pixels;
         Some((pixels.width, pixels.height))
-    }
-
-    /// Where it is drawn, in the window.
-    #[must_use]
-    pub fn placed(&self) -> Option<Bounds<Pixels>> {
-        let Load::Ready(ready) = &self.load else { return None };
-        let mut placed = ready.viewport.placed(ready.viewport.times(self.zoom), self.pan);
-        placed.origin += self.space.get().origin;
-        Some(placed)
     }
 
     /// The space it is drawn in, in the window.
@@ -854,5 +998,16 @@ mod tests {
         assert!(kept.get(&key("c")).is_none(), "c went in b's place");
         assert!(kept.get(&key("b")).is_some(), "b is drawn");
         drop(drawn);
+    }
+
+    #[test]
+    fn a_picture_read_ahead_stays_when_it_and_the_one_on_screen_are_past_the_budget() {
+        KEPT.with_borrow_mut(|kept| kept.budget = ONE_FRAME);
+        let on_screen = kept_frame();
+        let _drawn = on_screen.image.clone();
+        KEPT.with_borrow_mut(|kept| kept.remember(key("a"), on_screen));
+        ahead::set(key("b"), kept_frame());
+        assert!(ahead::coming(&key("b")).is_none(), "it is here");
+        assert!(KEPT.with_borrow_mut(|kept| kept.get(&key("b")).is_some()));
     }
 }

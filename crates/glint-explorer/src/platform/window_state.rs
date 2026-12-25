@@ -7,14 +7,17 @@
 //! says. Snap layouts need nothing here, as GPUI answers `WM_NCHITTEST` with `HTMAXBUTTON` over the kit's maximize
 //! button.
 
+use crate::t;
 use glint_core::fsx::{Unreported, unreported};
+use glint_model::english;
 use glint_win::window::{Hwnd, Show};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
-/// The window's place when it isn't maximized or minimized (Windows' own "normal position", in workspace coordinates,
+/// The window's place when it isn't maximized or minimized (in workspace coordinates, as Windows' own "normal position",
 /// which only Get/SetWindowPlacement read), and whether it was maximized. This is the shape of `window.json`; versions
 /// before 0.10 wrote the same fields.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,13 +301,35 @@ fn fit(window: Hwnd) {
     }
 }
 
-/// The window's normal place and whether it is maximized, to keep. None while it is hidden.
+/// `rect` on the screen in the workspace coordinates of its monitor, which begin after a taskbar at the left or the top.
+fn in_workspace(rect: Rect, monitor: Rect, work: Rect) -> Rect {
+    let (x, y) = (
+        work.left.saturating_sub(monitor.left),
+        work.top.saturating_sub(monitor.top),
+    );
+    Rect {
+        left: rect.left.saturating_sub(x),
+        top: rect.top.saturating_sub(y),
+        right: rect.right.saturating_sub(x),
+        bottom: rect.bottom.saturating_sub(y),
+    }
+}
+
+/// The window's place and whether it is maximized, to keep. None while it is hidden.
 fn placement(window: Hwnd) -> Option<Placement> {
     if !window.is_visible() {
         return None;
     }
     let placement = window.placement().ok()?;
-    let normal = placement.normal;
+    // For a window snapped to a part of the screen, Windows' normal position is the place from before that.
+    let normal = if !placement.maximized
+        && !window.is_minimized()
+        && let (Ok(now), Ok(monitor), Ok(work)) = (window.rect(), window.monitor_area(), window.monitor_work_area())
+    {
+        in_workspace(now, monitor, work)
+    } else {
+        placement.normal
+    };
     Some(Placement {
         left: normal.left,
         top: normal.top,
@@ -353,39 +378,47 @@ pub fn task_links(own_icon: &Path, system32: &Path) -> Vec<LinkSpec> {
     vec![
         LinkSpec {
             args: r#""this-pc:""#.into(),
-            title: "This PC".into(),
-            description: "Open This PC in Glint".into(),
+            title: t!("This PC").into(),
+            // For translators: what a row of the menu of Glint's taskbar button does, at the pointer.
+            description: t!("Open This PC in Glint").into(),
             icon_path: own_icon.to_path_buf(),
             icon_index: 0,
         },
         LinkSpec {
             args: "--quick-search".into(),
-            title: "Quick search".into(),
-            description: "Search every drive".into(),
+            title: t!("Quick search").into(),
+            description: t!("Search every drive").into(),
             icon_path: own_icon.to_path_buf(),
             icon_index: 0,
         },
         LinkSpec {
             args: r#""shell:RecycleBinFolder""#.into(),
-            title: "Recycle Bin".into(),
-            description: "Open the Recycle Bin in Glint".into(),
+            title: t!("Recycle Bin").into(),
+            // For translators: what a row of the menu of Glint's taskbar button does, at the pointer.
+            description: t!("Open the Recycle Bin in Glint").into(),
             icon_path: system32.join("imageres.dll"),
             icon_index: -55,
         },
     ]
 }
 
+/// Whether `folder` is there, for the Jump List. One on another computer counts as there: asking would wake that
+/// computer, or wait for one that is off, and opening the folder says if it is gone.
+fn is_there_unasked(folder: &str) -> bool {
+    glint_core::fsx::on_other_computer(folder) || Path::new(folder).is_dir()
+}
+
 /// The Folders category: the pinned folders, then the most used ones (those only when Windows shows recently
 /// opened items), without repeats, without the ones the user removed from the list (`removed` holds their
-/// arguments: one added again makes Windows refuse the whole category) and without folders that are gone
-/// (`is_dir`), up to what the list has room for (`slots`, which Windows reports; between 4 and 10 are used).
+/// arguments: one added again makes Windows refuse the whole category) and without folders that are known to be gone
+/// (`is_there`), up to what the list has room for (`slots`, which Windows reports; between 4 and 10 are used).
 pub fn folder_links(
     pinned: &[String],
     frequent: &[String],
     shows_recent: bool,
     slots: u32,
     removed: &[String],
-    is_dir: impl Fn(&str) -> bool,
+    is_there: impl Fn(&str) -> bool,
     shell32: &Path,
 ) -> Vec<LinkSpec> {
     let frequent: &[String] = if shows_recent { frequent } else { &[] };
@@ -393,7 +426,7 @@ pub fn folder_links(
     let mut added: Vec<LinkSpec> = Vec::new();
     for folder in pinned.iter().chain(frequent) {
         let args = quoted(folder);
-        if added.len() == most || added.iter().any(|l| l.args == args) || removed.contains(&args) || !is_dir(folder) {
+        if added.len() == most || added.iter().any(|l| l.args == args) || removed.contains(&args) || !is_there(folder) {
             continue;
         }
         let title = Path::new(folder)
@@ -436,11 +469,11 @@ pub enum ThumbButton {
 }
 
 /// The preview's buttons in order: the button, its glyph in Segoe Fluent Icons (and Segoe MDL2 Assets, Windows
-/// 10's), and its tooltip.
+/// 10's), and its tooltip in English.
 const BUTTONS: [(ThumbButton, u16, &str); 3] = [
-    (ThumbButton::Back, 0xE72B, "Back"),
-    (ThumbButton::Forward, 0xE72A, "Forward"),
-    (ThumbButton::Up, 0xE74A, "Up"),
+    (ThumbButton::Back, 0xE72B, english!("Back")),
+    (ThumbButton::Forward, 0xE72A, english!("Forward")),
+    (ThumbButton::Up, 0xE74A, english!("Up")),
 ];
 /// Their ids in the window's `WM_COMMAND`.
 const FIRST_ID: u32 = 0x4C47;
@@ -521,10 +554,39 @@ pub fn sync_jump_list_in_background(pinned: Vec<String>, frequent: Vec<String>) 
     });
 }
 
-/// Sets the taskbar button's progress bar for `window`. Best effort. Call on the UI thread.
+/// How long work goes on before its end is worth a flash of the taskbar button: by then people have gone to another
+/// window.
+const WORTH_A_FLASH: Duration = Duration::from_secs(10);
+
+/// Since when a window's taskbar button shows that something is under way.
+#[derive(Clone, Copy)]
+struct UnderWay(Option<(Hwnd, Instant)>);
+
+impl UnderWay {
+    /// The bar of `window` goes to `state` at the moment `now`. `true` when it goes away after long work.
+    fn ends_long_work(&mut self, window: Hwnd, state: ProgressState, now: Instant) -> bool {
+        let began = self.0.filter(|(shown, _)| *shown == window).map(|(_, began)| began);
+        let ends = state == ProgressState::None;
+        if began.is_some() == ends {
+            self.0 = (!ends).then_some((window, now));
+        }
+        ends && began.is_some_and(|began| now.duration_since(began) >= WORTH_A_FLASH)
+    }
+}
+
+/// Sets the taskbar button's progress bar for `window`. When the bar goes away after long work and another program is in
+/// front, the button flashes. Best effort. Call on the UI thread.
 pub fn taskbar_progress(window: &gpui_kit::Window, state: ProgressState, completed: Option<u64>, total: Option<u64>) {
     if let Some(hwnd) = crate::core_bridge::hwnd_of(window) {
         imp::taskbar_progress(hwnd, state, completed, total);
+    }
+}
+
+/// Flashes the taskbar button of `window` when another program is in front, for a question that waits there. Best effort. Call
+/// on the UI thread.
+pub fn ask_for_attention(window: &gpui_kit::Window) {
+    if let Some(hwnd) = crate::core_bridge::hwnd_of(window) {
+        imp::flash_unless_in_front(hwnd);
     }
 }
 
@@ -538,20 +600,23 @@ pub fn set_thumb_buttons_hwnd(hwnd: Hwnd, back: bool, forward: bool, up: bool) {
 
 mod imp {
     use super::{
-        BUTTONS, FIRST_ID, JumpListError, LinkSpec, ProgressState, clicked_button, folder_links, progress_value,
-        system32, task_links, thumb_channel,
+        BUTTONS, FIRST_ID, JumpListError, LinkSpec, ProgressState, UnderWay, clicked_button, folder_links,
+        is_there_unasked, progress_value, system32, task_links, thumb_channel,
     };
     use crate::platform::reg_dword;
     use crate::unheard::{Unheard, unheard};
+    use crate::{i18n, t};
     use glint_win::CallError;
     use glint_win::icon::Icon;
     use glint_win::jump_list::{JumpList, Link, Links};
     use glint_win::message::AppMessage;
     use glint_win::subclass::{self, Message, Next, Subclass};
-    use glint_win::taskbar::{Taskbar, ThumbBarButton};
-    use glint_win::window::Hwnd;
+    use glint_win::taskbar::{Taskbar, ThumbBarButton, flash};
+    use glint_win::window::{Hwnd, foreground};
+    use std::cell::Cell;
     use std::path::Path;
     use std::rc::Rc;
+    use std::time::Instant;
     use windows::Win32::UI::WindowsAndMessaging::{WM_COMMAND, WM_SETTINGCHANGE};
 
     /// Windows' "Show recently opened items in Start, Jump Lists and File Explorer": on unless the DWORD is 0.
@@ -564,7 +629,7 @@ mod imp {
 
     thread_local! {
         /// Cached Windows taskbar theme (invalidated on `WM_SETTINGCHANGE` `ImmersiveColorSet`).
-        static TASKBAR_LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        static TASKBAR_LIGHT: Cell<Option<bool>> = const { Cell::new(None) };
         /// The taskbar, connected once for the UI thread, whose apartment GPUI set up.
         static TASKBAR: std::cell::OnceCell<Option<Taskbar>> = const { std::cell::OnceCell::new() };
     }
@@ -642,14 +707,14 @@ mod imp {
                     recent,
                     list.slots(),
                     list.removed(),
-                    |f| Path::new(f).is_dir(),
+                    is_there_unasked,
                     &shell32,
                 );
                 for spec in &folders {
                     let _ = places.add(&link(&exe, spec));
                 }
                 if !places.is_empty() {
-                    let _ = list.add_category("Folders", &places);
+                    let _ = list.add_category(&t!("Folders"), &places);
                 }
             }
             list.commit()
@@ -657,7 +722,18 @@ mod imp {
         Ok(())
     }
 
+    thread_local! {
+        /// What the taskbar button of the window of this (UI) thread shows.
+        static UNDER_WAY: Cell<UnderWay> = const { Cell::new(UnderWay(None)) };
+    }
+
     pub(super) fn taskbar_progress(window: Hwnd, state: ProgressState, completed: Option<u64>, total: Option<u64>) {
+        let mut under_way = UNDER_WAY.get();
+        let ended = under_way.ends_long_work(window, state, Instant::now());
+        UNDER_WAY.set(under_way);
+        if ended {
+            flash_unless_in_front(window);
+        }
         let Some(bar) = taskbar() else {
             return;
         };
@@ -665,6 +741,13 @@ mod imp {
         let _ = bar.set_progress_state(window, state);
         if let Some((done, all)) = progress_value(state, completed, total) {
             let _ = bar.set_progress_value(window, done, all);
+        }
+    }
+
+    /// Flashes the taskbar button of `window` unless a window of Glint is in front.
+    pub(super) fn flash_unless_in_front(window: Hwnd) {
+        if foreground().is_none_or(|front| front.process_id() != std::process::id()) {
+            flash(window);
         }
     }
 
@@ -757,7 +840,7 @@ mod imp {
             .map(|(i, ((&(_, _, tip), id), enabled))| ThumbBarButton {
                 id,
                 icon: icons.get(i).and_then(Option::as_deref),
-                tip,
+                tip: glint_model::i18n::translate(i18n::language(), tip),
                 enabled,
             })
             .collect();
@@ -841,6 +924,26 @@ mod tests {
         // A nonsense size is still a window.
         let tiny = secondary_rect((0, -4), None, &[primary]);
         assert_eq!((tiny.right - tiny.left, tiny.bottom - tiny.top), (1, 1));
+    }
+
+    #[test]
+    fn a_folder_on_a_server_is_in_the_jump_list_without_asking_the_server() {
+        assert!(is_there_unasked(r"\\glint-no-such-server\films"));
+        assert!(!is_there_unasked(r"C:\glint-no-such-folder"));
+    }
+
+    #[test]
+    fn a_place_on_the_screen_is_kept_from_the_end_of_a_taskbar_at_the_left_or_the_top() {
+        // The left half of a second screen, whose taskbar is at the top.
+        let (monitor, work) = (rect(1920, 0, 3840, 1080), rect(1920, 48, 3840, 1080));
+        assert_eq!(
+            in_workspace(rect(1913, 48, 2887, 1087), monitor, work),
+            rect(1913, 0, 2887, 1039)
+        );
+        // At the bottom it moves nothing.
+        let work = rect(1920, 0, 3840, 1032);
+        let half = rect(1913, 0, 2887, 1039);
+        assert_eq!(in_workspace(half, monitor, work), half);
     }
 
     #[test]
@@ -1001,6 +1104,7 @@ mod tests {
 
     #[test]
     fn builds_the_three_tasks() {
+        let _guard = crate::testing::lock();
         let tasks = task_links(Path::new(r"C:\Glint\Glint.exe"), Path::new(r"C:\Windows\System32"));
         let titles: Vec<&str> = tasks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["This PC", "Quick search", "Recycle Bin"]);
@@ -1010,6 +1114,27 @@ mod tests {
         assert_eq!(tasks[2].args, r#""shell:RecycleBinFolder""#);
         assert_eq!(tasks[2].icon_path, Path::new(r"C:\Windows\System32\imageres.dll"));
         assert_eq!(tasks[2].icon_index, -55);
+    }
+
+    /// Bug: the menu of the taskbar button and the buttons under its preview were in English in every language.
+    #[test]
+    fn the_tasks_are_in_the_interfaces_language() {
+        use glint_model::i18n::{Language, speaking, translate};
+        let _guard = crate::testing::lock();
+        let tasks = speaking(Language::De, || {
+            task_links(Path::new("Glint.exe"), Path::new("System32"))
+        });
+        let titles: Vec<&str> = tasks.iter().map(|task| task.title.as_str()).collect();
+        assert_eq!(titles, ["Dieser PC", "Schnellsuche", "Papierkorb"]);
+        for task in task_links(Path::new("Glint.exe"), Path::new("System32")) {
+            assert!(
+                tasks.iter().all(|german| german.description != task.description),
+                "{task:?}"
+            );
+        }
+        for (_, _, tip) in BUTTONS {
+            assert_ne!(translate(Language::De, tip), tip);
+        }
     }
 
     #[test]
@@ -1066,6 +1191,27 @@ mod tests {
         assert_eq!(links[0].title, "F2");
         assert!(links.iter().all(|l| l.title != "F0" && l.title != "F1"));
         assert_eq!(links.len(), 10);
+    }
+
+    #[test]
+    fn the_end_of_long_work_is_told_once_and_the_end_of_short_work_isnt() {
+        let (window, other) = (Hwnd::from_raw(1), Hwnd::from_raw(2));
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut under_way = UnderWay(None);
+        let mut told = |window, state, seconds| under_way.ends_long_work(window, state, after(seconds));
+        assert!(!told(window, ProgressState::None, 0), "nothing was under way");
+        assert!(!told(window, ProgressState::Normal, 1));
+        assert!(!told(window, ProgressState::None, 10), "nine seconds");
+        // A bar that changes is still the same work.
+        assert!(!told(window, ProgressState::Indeterminate, 20));
+        assert!(!told(window, ProgressState::Normal, 25));
+        assert!(!told(window, ProgressState::Paused, 29));
+        assert!(told(window, ProgressState::None, 30), "ten seconds");
+        assert!(!told(window, ProgressState::None, 60), "once");
+        // Another window's work is its own.
+        assert!(!told(window, ProgressState::Normal, 100));
+        assert!(!told(other, ProgressState::None, 200));
     }
 
     #[test]

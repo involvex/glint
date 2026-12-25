@@ -47,6 +47,31 @@ impl Env {
         self.visual.update(|window, cx| grid.read(cx).focus.is_focused(window))
     }
 
+    /// Every press from now on is a pen's.
+    fn take_pen(&mut self) {
+        self.grid.update(&mut self.visual, |grid, cx| {
+            grid.name_click.update(cx, |click, _| click.take_pen());
+        });
+    }
+
+    /// A single click at `at`, with nothing done after it until it can't be a double click.
+    fn click_and_wait(&mut self, at: Point<Pixels>) {
+        testing::press_at(&mut self.visual, at, 1);
+        self.frame();
+        let time = glint_win::input::double_click_time() + Duration::from_millis(50);
+        self.visual.background_executor.advance_clock(time);
+        self.visual.run_until_parked();
+        self.frame();
+    }
+
+    fn bounds_of(&mut self, id: impl Into<ElementId>) -> Bounds<Pixels> {
+        let id = id.into();
+        self.visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+    }
+
     fn has_box(&mut self) -> bool {
         self.visual
             .update(|window, _| window.try_find_by_label("New name").is_some())
@@ -89,6 +114,43 @@ fn f2_on_a_tile_opens_a_named_box_with_the_name_selected_without_its_extension(c
         assert!(input.bounds().is_contained_within(&tile), "{tile:?}");
     });
     assert_eq!(env.box_text(), Some(("b".to_string(), "b.txt".to_string())));
+}
+
+#[gpui_kit::test]
+fn down_puts_a_better_name_in_the_box_and_moves_the_caret_once_another_is_typed(cx: &mut TestAppContext) {
+    use glint_model::better_names::{Origin, Told};
+    let _guard = testing::lock();
+    let disk = disk(0);
+    let names = vec![("Shopping list".to_owned(), Origin::Text)];
+    disk.on_told("C:\\x\\b.txt", Told { names, taken: None });
+    let mut env = env(cx, &disk, plain());
+    let offered = |env: &mut Env| {
+        env.visual.background_executor.advance_clock(Duration::from_millis(250));
+        env.visual.run_until_parked();
+        env.frame();
+        env.visual.update(|window, _| window.try_find("rename-ideas").is_some())
+    };
+    env.click(2);
+    env.f2();
+    assert!(offered(&mut env));
+    env.press("down");
+    assert_eq!(
+        env.box_text(),
+        Some(("Shopping list".to_owned(), "Shopping list.txt".to_owned()))
+    );
+    env.visual.update(|window, cx| window.input("a", cx));
+    assert!(!offered(&mut env));
+    env.press("down");
+    assert_eq!(env.box_text(), Some((String::new(), "a.txt".to_owned())));
+    env.press("escape");
+    env.frame();
+    // A click takes one at once.
+    env.f2();
+    assert!(offered(&mut env));
+    env.visual
+        .update(|window, cx| window.click(("rename-idea", 0usize), cx));
+    env.settle(|env| env.names().contains(&"Shopping list.txt".to_owned()));
+    assert_eq!(env.renaming(), None);
 }
 
 #[gpui_kit::test]
@@ -166,6 +228,32 @@ fn escape_cancels_and_a_click_elsewhere_commits(cx: &mut TestAppContext) {
     env.click(1);
     env.settle(|env| env.names().contains(&"delta.txt".to_string()));
     assert_eq!(env.renaming(), None);
+    // A name that is taken closes the box too, as there is nobody in it any more.
+    env.f2();
+    env.press("ctrl-a");
+    env.visual.update(|window, cx| window.input("delta.txt", cx));
+    env.click(0);
+    env.settle(|env| env.renaming().is_none() && !env.has_box());
+    assert!(env.names().contains(&"a.jpg".to_string()));
+}
+
+#[gpui_kit::test]
+fn f2_in_the_box_selects_its_next_part_and_a_pasted_title_is_made_to_fit(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.click(2);
+    env.f2();
+    for part in ["b.txt", "txt", "b"] {
+        env.press("f2");
+        assert_eq!(env.box_text(), Some((part.to_owned(), "b.txt".to_owned())));
+    }
+    let title = ClipboardItem::new_string("Plan: Q3/Q4?".into());
+    env.visual.write_to_clipboard(title);
+    env.press("ctrl-v");
+    assert_eq!(
+        env.box_text().map(|(_, text)| text).as_deref(),
+        Some("Plan - Q3-Q4.txt")
+    );
 }
 
 #[gpui_kit::test]
@@ -185,6 +273,46 @@ fn the_names_keys_stay_in_the_box_and_a_character_no_name_can_hold_is_refused(cx
     let (_, text) = env.box_text().expect("the box is open");
     assert!(!text.contains('?') && !text.contains('\n'), "{text:?}");
     assert!(env.renaming().is_some(), "refusing a character does not close the box");
+}
+
+#[gpui_kit::test]
+fn a_new_folder_is_named_with_the_folders_in_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk(0);
+    let mut env = env(cx, &disk, plain());
+    env.click(2);
+    env.f2();
+    env.press("\\");
+    assert_eq!(env.box_text().map(|(_, text)| text).as_deref(), Some("b.txt"));
+    env.press("escape");
+    let new = explorer::NewItem::Folder;
+    let making = env.explorer.update(&mut env.visual, |e, cx| e.new_item(new, cx));
+    env.visual.foreground_executor().block_test(making);
+    env.frame();
+    env.frame();
+    env.press("2");
+    env.press("\\");
+    env.visual
+        .write_to_clipboard(ClipboardItem::new_string("q3\\drafts".into()));
+    env.press("ctrl-v");
+    env.press("enter");
+    env.settle(|env| env.renaming().is_none());
+    assert_eq!(disk.names(r"C:\x\2\q3"), ["drafts"]);
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_in_the_box_are_about_what_is_typed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.click(2);
+    env.f2();
+    env.visual.update(|window, cx| window.input("c", cx));
+    for redo in ["ctrl-y", "ctrl-shift-z"] {
+        env.press("ctrl-z");
+        assert_eq!(env.box_text().map(|(_, text)| text).as_deref(), Some("b.txt"));
+        env.press(redo);
+        assert_eq!(env.box_text().map(|(_, text)| text).as_deref(), Some("c.txt"), "{redo}");
+    }
 }
 
 #[gpui_kit::test]
@@ -280,6 +408,9 @@ fn a_long_name_wraps_in_the_box_over_the_tiles_two_lines(cx: &mut TestAppContext
         .visual
         .update(|window, _| window.find(("file-grid-tile", 0usize)).bounds());
     assert!(wrapped.is_contained_within(&tile), "{tile:?} {wrapped:?}");
+    // Bug: its lines were taller than the label's, and the size under them stood on the tile's edge.
+    let size_line = px(16.);
+    assert!(tile.bottom() - wrapped.bottom() >= size_line, "{tile:?} {wrapped:?}");
 }
 
 #[gpui_kit::test]
@@ -395,4 +526,40 @@ fn a_tab_rename_that_fails_keeps_the_box_and_what_was_typed(cx: &mut TestAppCont
     env.visual.update(|window, cx| window.input("c.txt", cx));
     env.press("enter");
     env.settle(|env| env.names().contains(&"c.txt".to_string()));
+}
+
+#[gpui_kit::test]
+fn a_pens_second_tap_on_a_tiles_name_renames_it_and_one_on_its_picture_doesnt(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.activate();
+    let picture = env.bounds_of(("file-grid-picture", 2usize));
+    // The first line of the name, under the picture.
+    let name = point(picture.center().x, picture.bottom() + px(14.));
+    // A mouse's second click does nothing.
+    for _ in 0..2 {
+        env.click_and_wait(name);
+        assert_eq!((env.selected(), env.renaming()), (vec!["b.txt".to_string()], None));
+    }
+    env.take_pen();
+    env.click_and_wait(picture.center());
+    assert_eq!(env.renaming(), None);
+    env.click_and_wait(name);
+    assert_eq!(env.renaming().as_deref(), Some("b.txt"));
+    assert!(env.has_box());
+}
+
+#[gpui_kit::test]
+fn a_pens_second_tap_on_the_name_over_a_picture_renames_too(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.activate();
+    env.take_pen();
+    env.visual
+        .update(|_, cx| state::update(cx, |settings| settings.grid.names = false));
+    let plate = env.bounds_of(("file-grid-plate", 0usize)).center();
+    env.click_and_wait(plate);
+    assert_eq!((env.selected(), env.renaming()), (vec!["docs".to_string()], None));
+    env.click_and_wait(plate);
+    assert_eq!(env.renaming().as_deref(), Some("docs"));
 }

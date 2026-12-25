@@ -21,18 +21,19 @@ use crate::{archive, said};
 pub use clouds::{CloudDrive, cloud_drives};
 pub use create::{NewItem, create_entry, create_numbered};
 pub(crate) use create::{before_extension, create_numbered_in, numbered};
-pub use drives::{Drive, DriveKind, list_drives};
+pub use drives::{Drive, DriveKind, are_awake, list_drives};
 pub use folders::{DirCounts, Subfolder, count_dir, folder_modified, folder_stamp, list_subfolders};
 use glint_model::english;
 pub(crate) use glint_model::natural::natural_key;
 use glint_model::paths::{server_alone, share_root};
+pub(crate) use listing::link_target;
 pub use listing::{InArchive, ListError, ListKind, Listing, list_folder};
 pub(crate) use lossy::all_real_paths;
 pub use lossy::real_paths;
 pub use network::on_other_computer;
 pub(crate) use network::shares_at;
-pub use paths::{Resolved, as_there, normalize, normalize_exact, peek_path, resolve_path};
-pub(crate) use paths::{expand_vars, expand_vars_os, lowercase, trim_end_separators};
+pub use paths::{Resolved, as_there, gone, normalize, normalize_exact, peek_path, resolve_path};
+pub(crate) use paths::{expand_vars, expand_vars_os, lowercase, outermost, trim_end_separators};
 pub use sort::sort_entries;
 use std::ffi::OsString;
 use std::io;
@@ -41,8 +42,10 @@ use std::time::Instant;
 pub(crate) use text_preview::text_start;
 pub use text_preview::{MOST_TEXT, TextPreview, read_text_preview};
 pub use unreported::{Unreported, unreported};
-pub use win::{has_subfolder, probe, read_dir, read_some, stat, stat_sized};
-pub(crate) use write::{Transient, replace_with, through_temp};
+pub use win::{Fingerprint, fingerprint, has_subfolder, probe, read_dir, read_some, stat, stat_sized};
+use windows::Win32::Foundation::WIN32_ERROR;
+use windows::core::HRESULT;
+pub(crate) use write::{Transient, once_let_go, patiently, replace_with, swap_in, temp_beside, through_temp};
 pub use write::{replace_contents, write_whole};
 
 /// A file or folder in a listing or a search result.
@@ -200,9 +203,26 @@ pub fn why_unread(e: &io::Error) -> Option<String> {
     Some(said(why, &[]))
 }
 
+/// What `e` says. Windows' errors in Windows' own sentence, in the language of this PC, without the "(os error 5)" that
+/// Rust's text for them ends with.
+pub(crate) fn words(e: &io::Error) -> String {
+    let sentence = e.raw_os_error().map(|code| {
+        // A negative code is an `HRESULT` already.
+        let hresult = if code < 0 {
+            HRESULT(code)
+        } else {
+            WIN32_ERROR(code.cast_unsigned()).to_hresult()
+        };
+        hresult.message()
+    });
+    sentence
+        .filter(|sentence| !sentence.is_empty())
+        .unwrap_or_else(|| e.to_string())
+}
+
 /// [`why_unread`], or Windows' own words.
 pub(crate) fn file_error(e: &io::Error) -> String {
-    why_unread(e).unwrap_or_else(|| e.to_string())
+    why_unread(e).unwrap_or_else(|| words(e))
 }
 
 /// Why a folder couldn't be read, in words in the interface's language, or in Windows' own.
@@ -210,7 +230,7 @@ pub(crate) fn describe(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::NotFound => said(english!("This folder doesn't exist (anymore)."), &[]),
         io::ErrorKind::PermissionDenied => said(english!("You don't have permission to open this folder."), &[]),
-        _ => e.to_string(),
+        _ => words(e),
     }
 }
 

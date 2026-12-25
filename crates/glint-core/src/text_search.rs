@@ -4,13 +4,14 @@
 use crate::host::async_runtime::{JoinError, spawn_blocking};
 use crate::host::{self, State, Window};
 use crate::proc::Slot;
-use crate::{AppState, doctext, fsx, proc, said, spawn_named};
+use crate::{AppState, doctext, fsx, proc, said, spawn_named, textenc};
 use glint_model::cut::Cut;
 use glint_model::english;
 use glint_model::num::nearest_f64;
 use glint_model::paths::{into_text, server_alone};
 use glint_model::store::MatchOptions;
 use std::io::{self, BufRead, BufReader, Read};
+use std::ops::Range;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -20,12 +21,14 @@ use std::time::{Duration, Instant};
 pub struct TextMatch {
     /// The file; empty when ripgrep gave its name as bytes.
     pub path: String,
-    /// The line's text with its line end, or None when ripgrep gave it as bytes.
+    /// The line's text with its line end, or None when it can't be read as text.
     pub text: Option<String>,
-    /// The line's number, from 1.
+    /// The line's number, from 1: in the file, or among the lines at the place that `label` names.
     pub line_number: Option<u64>,
     /// The hits in the line: UTF-8 byte ranges of `text`.
     pub hits: Vec<(usize, usize)>,
+    /// The first hit's place in the line itself, of which `text` may be a part.
+    pub first: Option<Range<usize>>,
     /// A Documents search's match: where it is in the document ("p. 3", "slide 2", "Sales, row 7"). None shows
     /// the line by its number.
     pub label: Option<String>,
@@ -127,15 +130,15 @@ pub fn text_folder(path: &str) -> Result<String, SearchError> {
 }
 
 /// The folders that a text search of `folder` (from [`text_folder`]) reads: itself, or what a server on its own shares, less
-/// the hidden shares and the `exclusions` unless `everything` is searched.
+/// the hidden shares unless `hidden` items are searched too, and the `exclusions`, unless `everything` is searched.
 ///
 /// # Errors
 ///
 /// When Windows doesn't sign in to the server or can't list what it shares.
-fn text_roots(folder: &str, exclusions: &[String], everything: bool) -> Result<Vec<String>, SearchError> {
+fn text_roots(folder: &str, exclusions: &[String], hidden: bool, everything: bool) -> Result<Vec<String>, SearchError> {
     let exclusions = if everything { &[] } else { exclusions };
     let mut roots = Vec::new();
-    if let Some(shared) = fsx::shares_at(folder, everything, exclusions) {
+    if let Some(shared) = fsx::shares_at(folder, hidden || everything, exclusions) {
         roots.extend(shared?.iter().filter_map(|share| share.path.as_ref()).map(into_text));
     }
     // With no folder, ripgrep would read the one the app runs in. In a server that shares nothing it finds nothing.
@@ -165,6 +168,8 @@ pub struct TextSearch {
     pub matching: MatchOptions,
     /// Globs of files and folders to leave out. Ignored when `everything` is set.
     pub exclusions: Vec<String>,
+    /// Hidden files and folders too, less the exclusions.
+    pub hidden: bool,
     /// Searching again, skipping nothing: hidden files, what .gitignore files list and the exclusions too.
     pub everything: bool,
 }
@@ -206,6 +211,9 @@ pub fn rg_args(search: &TextSearch, folders: &[String]) -> Vec<String> {
     if search.everything {
         args.extend(["--hidden".into(), "--no-ignore".into()]);
     } else {
+        if search.hidden {
+            args.push("--hidden".into());
+        }
         for exclusion in &search.exclusions {
             args.extend(["--glob".into(), format!("!{exclusion}")]);
         }
@@ -234,7 +242,7 @@ pub async fn run_ripgrep_batched(
     let search = state.search.clone();
     spawn_blocking(move || {
         let folder = text_folder(&request.path)?;
-        let roots = text_roots(&folder, &request.exclusions, request.everything)?;
+        let roots = text_roots(&folder, &request.exclusions, request.hidden, request.everything)?;
         let mut command = proc::tool("rg")?;
         command
             .args(rg_args(&request, &roots))
@@ -268,10 +276,11 @@ struct RgData {
     elapsed_total: Option<RgElapsed>,
 }
 
-/// Text ripgrep gives as `{"text": …}`, or as `{"bytes": …}` when it isn't UTF-8 (then None).
+/// Text ripgrep gives as `{"text": …}`, or as `{"bytes": …}` in base64 when it isn't UTF-8.
 #[derive(serde::Deserialize)]
 struct RgText {
     text: Option<String>,
+    bytes: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -300,16 +309,28 @@ fn rg_said(line: &str) -> Option<TextSaid> {
     match parsed.kind.as_str() {
         "match" => {
             let data = parsed.data;
+            // Offsets that don't fit are dropped, not guessed.
+            let hits: Vec<_> = data
+                .submatches
+                .iter()
+                .filter_map(|h| Some((usize::try_from(h.start).ok()?, usize::try_from(h.end).ok()?)))
+                .collect();
+            let (text, hits) = match data.lines {
+                Some(RgText {
+                    text: None,
+                    bytes: Some(bytes),
+                }) => match older_line(&bytes, &hits) {
+                    Some((text, hits)) => (Some(text), hits),
+                    None => (None, hits),
+                },
+                lines => (lines.and_then(|l| l.text), hits),
+            };
             let mut found = TextMatch {
                 path: data.path.and_then(|p| p.text).unwrap_or_default(),
-                text: data.lines.and_then(|l| l.text),
+                text,
                 line_number: data.line_number,
-                // Offsets that don't fit are dropped, not guessed.
-                hits: data
-                    .submatches
-                    .iter()
-                    .filter_map(|h| Some((usize::try_from(h.start).ok()?, usize::try_from(h.end).ok()?)))
-                    .collect(),
+                first: hits.first().map(|&(start, end)| start..end),
+                hits,
                 label: None,
             };
             cut_long(&mut found);
@@ -323,6 +344,20 @@ fn rg_said(line: &str) -> Option<TextSaid> {
         }),
         _ => None,
     }
+}
+
+/// A line of a file in an older encoding, from its `bytes` in base64: its text, and where its `hits`, which ripgrep counts
+/// in those bytes, are in that. None when it isn't text.
+fn older_line(bytes: &str, hits: &[(usize, usize)]) -> Option<(String, Vec<(usize, usize)>)> {
+    let bytes = textenc::from_base64(bytes.as_bytes())?;
+    let line = textenc::decode(&bytes, false);
+    if line.binary {
+        return None;
+    }
+    let ends = hits.iter().flat_map(|&hit| <[usize; 2]>::from(hit));
+    let ends = textenc::places_in_text(&bytes, line.encoding, ends)?;
+    let hits = ends.as_chunks::<2>().0.iter().map(|&hit| hit.into());
+    Some((line.text, hits.collect()))
 }
 
 /// ripgrep 15 writes the summary's fields in another order than the rest (`{"data":…,"type":"summary"}`).
@@ -393,7 +428,7 @@ pub fn doc_search(
     ticket: u64,
 ) -> Result<String, SearchError> {
     let folder = text_folder(&request.path)?;
-    let roots = text_roots(&folder, &request.exclusions, request.everything)?;
+    let roots = text_roots(&folder, &request.exclusions, request.hidden, request.everything)?;
     let pattern = doctext::pattern(&request)?;
     if !text_current(ticket) {
         return Err(SearchError::Cancelled);
@@ -555,6 +590,7 @@ mod tests {
             path: FOLDER.into(),
             matching: MatchOptions::default(),
             exclusions: Vec::new(),
+            hidden: false,
             everything: false,
         }
     }
@@ -633,6 +669,18 @@ mod tests {
                 FOLDER
             )
         );
+        // Hidden files are read where hidden items are shown, and what is excluded still stays out.
+        let mut hidden = asked("needle");
+        hidden.exclusions = vec![".git".into()];
+        hidden.hidden = true;
+        assert_eq!(
+            args(&hidden),
+            expected(
+                &["--smart-case", "--fixed-strings", "--hidden", "--glob", "!.git"],
+                "needle",
+                FOLDER
+            )
+        );
         let mut all = asked("needle");
         all.exclusions = vec!["*.log".into()];
         all.everything = true;
@@ -648,7 +696,7 @@ mod tests {
 
     #[test]
     fn a_server_on_its_own_is_searched_through_what_it_shares() {
-        assert_eq!(text_roots(FOLDER, &[], false).unwrap(), [FOLDER]);
+        assert_eq!(text_roots(FOLDER, &[], false, false).unwrap(), [FOLDER]);
         let several = [r"\\nas\films", r"\\nas\music"].map(String::from);
         assert!(rg_args(&asked("needle"), &several).ends_with(&[
             "needle".into(),
@@ -658,17 +706,20 @@ mod tests {
         // One that isn't there says so when it's asked what it shares.
         let missing = r"\\no such server.invalid";
         assert_eq!(text_folder(missing).unwrap(), missing);
-        assert!(matches!(text_roots(missing, &[], false), Err(SearchError::Fsx(_))));
+        assert!(matches!(
+            text_roots(missing, &[], false, false),
+            Err(SearchError::Fsx(_))
+        ));
         // This PC's own shares (where its Server service runs): the administrative ones, which are hidden.
         let local = r"\\localhost";
-        let Ok(roots) = text_roots(local, &["C$".into()], true) else {
+        let Ok(roots) = text_roots(local, &["C$".into()], false, true) else {
             return;
         };
         assert!(
             roots.iter().any(|root| root == r"\\localhost\C$"),
             "nothing is left out: {roots:?}"
         );
-        let roots = text_roots(local, &[], false).unwrap();
+        let roots = text_roots(local, &[], false, false).unwrap();
         assert!(
             !roots.iter().any(|root| root.ends_with('$')) && !roots.is_empty(),
             "{roots:?}"
@@ -689,6 +740,7 @@ mod tests {
                 text: Some("    the needle is here\n".into()),
                 line_number: Some(1),
                 hits: vec![(8, 14)],
+                first: Some(8..14),
                 label: None
             }
         );
@@ -705,11 +757,33 @@ mod tests {
                 elapsed_ms: Some(2000.)
             })
         );
-        // A line given as bytes has no text, and still counts.
+        // A line that isn't text has none, and still counts.
         let bytes = one_match(rg_said(
-            r#"{"type":"match","data":{"path":{"text":"C:\\b.bin"},"lines":{"bytes":"/w=="},"line_number":3,"submatches":[]}}"#,
+            r#"{"type":"match","data":{"path":{"text":"C:\\b.bin"},"lines":{"bytes":"/wA="},"line_number":3,"submatches":[]}}"#,
         ));
         assert_eq!((bytes.text, bytes.line_number), (None, Some(3)));
+    }
+
+    /// Such a line was listed as its number alone.
+    #[test]
+    fn a_line_in_an_older_encoding_is_read_and_its_hits_are_where_they_were() {
+        // "Größe und Maß der Straße, TODO: prüfen, TODO" in Windows-1252, whose letters are a byte each.
+        let bytes = "R3L232UgdW5kIE1h3yBkZXIgU3RyYd9lLCBUT0RPOiBwcvxmZW4sIFRPRE8=";
+        let line = format!(
+            r#"{{"type":"match","data":{{"path":{{"text":"C:\\a.c"}},"lines":{{"bytes":"{bytes}"}},"line_number":7,"submatches":[{{"start":26,"end":30}},{{"start":40,"end":44}}]}}}}"#
+        );
+        let found = one_match(rg_said(&line));
+        let text = found.text.as_deref().unwrap();
+        assert!(text.starts_with("Gr") && text.ends_with("fen, TODO"), "{text}");
+        assert!(!text.contains(char::REPLACEMENT_CHARACTER), "{text}");
+        let hits = found.hits.iter().map(|&(start, end)| text.cut(start..end));
+        assert_eq!(hits.collect::<Vec<_>>(), ["TODO", "TODO"]);
+        assert_eq!(
+            text.cut(found.first.expect("a hit")),
+            "TODO",
+            "it is in the text, not in the bytes"
+        );
+        assert_eq!(found.line_number, Some(7));
     }
 
     #[test]
@@ -724,6 +798,11 @@ mod tests {
         assert_eq!(found.hits.len(), 1, "a hit outside what's kept is dropped");
         let (start, end) = found.hits[0];
         assert_eq!(shown.cut(start..end), "needle");
+        assert_eq!(
+            found.first,
+            Some(at..at + 6),
+            "where it is in the line, all of which isn't sent"
+        );
         assert_eq!(found.line_number, Some(1));
     }
 

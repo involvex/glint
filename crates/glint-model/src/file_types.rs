@@ -443,9 +443,20 @@ static KINDS: &[(&str, Kind)] = &[
             "text-amber-700 dark:text-amber-400",
         ),
     ),
-    // Keynote's presentations are .key files too. On Windows, which has no Keynote, a .key file is nearly always a key.
+    // Mostly text (BEGIN CERTIFICATE): the preview tells the ones that aren't. Keynote's presentations are .key files too.
+    // On Windows, which has no Keynote, a .key file is nearly always a key.
     (
-        "pem key crt cer pfx p12 gpg asc",
+        "pem key crt cer asc",
+        kind(
+            Icon::FileLock,
+            crate::english!("Certificate or key"),
+            Some(PreviewKind::Text),
+            &G.other,
+            "text-yellow-700 dark:text-yellow-500",
+        ),
+    ),
+    (
+        "pfx p12 gpg",
         kind(
             Icon::FileLock,
             crate::english!("Certificate or key"),
@@ -572,8 +583,7 @@ const CODEC_PICTURES: &str =
     "avif heic heif hif jxl jxr wdp raw dng cr2 cr3 nef nrw arw srf sr2 raf orf rw2 pef iiq srw eps";
 
 /// A picture that only Windows' codecs read (HEIC, AVIF, JPEG XL, a camera's RAW), or an EPS drawing
-/// ([`is_postscript`]). The preview shows the thumbnail there is of it; what reads a picture's pixels itself can't read
-/// this one.
+/// ([`is_postscript`]). The preview asks them for it; what reads a picture's pixels itself can't read this one.
 #[must_use]
 pub fn is_codec_picture(entry: &FileEntry) -> bool {
     !entry.dir && CODEC_PICTURES.split(' ').any(|ext| ext == entry.ext())
@@ -597,6 +607,8 @@ pub fn is_postscript(entry: &FileEntry) -> bool {
 
 /// The extensions of delimited text, whose rows the preview shows as a table.
 pub const DELIMITED: &[&str] = &["csv", "tsv"];
+/// Extensions of the plain text files that people write words in.
+pub const NOTES: &[&str] = &["txt", "text", "md", "markdown", "rst", "org", "adoc"];
 
 /// The extensions of JSON Lines, a value in each line, which the preview shows as a table or as a tree.
 pub const JSON_LINES: &[&str] = &["jsonl", "ndjson"];
@@ -632,6 +644,12 @@ pub fn is_known_type(entry: &FileEntry) -> bool {
     !std::ptr::eq(kind_of(entry), &raw const GENERIC)
 }
 
+/// [`is_known_type`] for a file called `name`.
+#[must_use]
+pub fn is_known_name(name: &str) -> bool {
+    !std::ptr::eq(kind_of_name(name), &raw const GENERIC)
+}
+
 /// A file's color group on the disk-usage map.
 #[must_use]
 pub fn type_group(entry: &FileEntry) -> &'static TypeGroup {
@@ -651,14 +669,19 @@ pub fn is_picture_or_video(entry: &FileEntry) -> bool {
 /// Programs and shortcuts, which can have an icon of their own: what tells them apart better than their type's.
 #[must_use]
 pub fn has_own_icon(entry: &FileEntry) -> bool {
-    !entry.dir && matches!(entry.ext(), "exe" | "scr" | "lnk" | "url")
+    !entry.dir && brings_an_icon(entry.ext())
 }
 
-/// What a row draws a picture of its own for, in place of its type's: pictures and videos, as they are, and programs and
-/// shortcuts, by their icon.
+/// [`has_own_icon`] for a file with this `extension`, in lower case and without its dot.
+pub(crate) fn brings_an_icon(extension: &str) -> bool {
+    matches!(extension, "exe" | "scr" | "lnk" | "url")
+}
+
+/// What a row draws another picture for than Glint's own of its type: pictures and videos, as they are, programs and
+/// shortcuts, by their icon, and files of a type we know nothing about, by the one Windows has for it.
 #[must_use]
 pub fn has_row_picture(entry: &FileEntry) -> bool {
-    has_own_icon(entry) || is_picture_or_video(entry)
+    has_own_icon(entry) || is_picture_or_video(entry) || (!is_known_type(entry) && !entry.ext().is_empty())
 }
 
 /// A video (by its type), whose tile can be scrubbed.
@@ -872,6 +895,18 @@ mod tests {
         assert!(is_known_type(&entry("LICENSE")));
         assert!(!is_known_type(&entry("a.xyz")));
         assert!(!is_known_type(&entry("noext")));
+        assert!(is_known_name("A.PNG") && is_known_name("LICENSE"));
+        assert!(!is_known_name("a.xyz") && !is_known_name("noext"));
+    }
+
+    #[test]
+    fn a_row_has_a_picture_where_it_tells_more_than_the_types() {
+        for name in ["a.png", "clip.mp4", "setup.exe", "Notes.lnk", "match.replay"] {
+            assert!(has_row_picture(&entry(name)), "{name}");
+        }
+        for name in ["a.txt", "report.pdf", "noext", "pics.png/", "folder.replay/"] {
+            assert!(!has_row_picture(&entry(name)), "{name}");
+        }
     }
 
     #[test]

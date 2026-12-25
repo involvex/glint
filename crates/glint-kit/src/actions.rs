@@ -51,6 +51,8 @@ mod commands {
             BackOrUp,
             Forward,
             Up,
+            // Alt+Down: back down to where Up came from, one folder at a time.
+            BackDown,
             Refresh,
             // View
             ToggleHidden,
@@ -62,6 +64,7 @@ mod commands {
             FlatView,
             AddToBasket,
             ToggleBasket,
+            SendToFolder,
             ColumnsView,
             GridLarger,
             GridSmaller,
@@ -78,29 +81,38 @@ mod commands {
             Delete,
             DeletePermanently,
             Undo,
+            Redo,
             SelectAll,
+            Reselect,
+            SelectNewest,
             Copy,
             Cut,
             Paste,
             CopyPath,
             NewFolder,
+            PutInNewFolder,
             ShowItemMenu,
             Properties,
+            ChooseColumns,
             // Marks: Alt+0 takes the label off, Alt+T and Alt+N edit the tags and the comment
             ClearLabel,
             EditTags,
             EditComment,
-            // The sidebar, edited where it stands
+            // The sidebar, edited where it stands, and given what is pinned in File Explorer
             EditSidebar,
+            AddExplorersPins,
             // Windows and dialogs
             OpenSettings,
+            OpenThemes,
+            OpenStudio,
             ShowShortcuts,
+            OpenPlugins,
+            MakePlugin,
             // The search box: how the words are matched inside files
             TextMatchCase,
             TextWholeWord,
             TextRegex,
             // Quick Look
-            CloseQuickLook,
             // Escape: out of a box or a view in it first, then closes it.
             QuickLookBack,
             // Left and Right: the item on that side, which is the next one or the one before as the language runs.
@@ -246,6 +258,12 @@ pub static BINDINGS: &[Binding] = &[
     bind!("alt-right", "Workspace", Forward, "Forward"),
     bind!("alt-up", "Workspace", Up, "Up"),
     bind!(
+        "alt-down",
+        "Workspace",
+        BackDown,
+        "Back down, toward the folder you came out of"
+    ),
+    bind!(
         "backspace",
         "FileList",
         BackOrUp,
@@ -263,12 +281,22 @@ pub static BINDINGS: &[Binding] = &[
     bind!("delete", "FileList", Delete, "To the Recycle Bin (Shift: for good)"),
     bind!("shift-delete", "FileList", DeletePermanently, "Delete for good"),
     bind!("ctrl-z", "FileList", Undo, "Undo"),
+    bind!("ctrl-y", "FileList", Redo, "Redo"),
+    bind!("ctrl-shift-z", "FileList", Redo, "Redo"),
     bind!("ctrl-a", "FileList", SelectAll, "Select all"),
+    bind!("ctrl-shift-a", "FileList", Reselect, "Select what was selected before"),
+    bind!(
+        "ctrl-j",
+        "FileList",
+        SelectNewest,
+        "The newest item (again: the one before it)"
+    ),
     bind!("ctrl-c", "FileList", Copy, "Copy"),
     bind!("ctrl-x", "FileList", Cut, "Cut"),
     bind!("ctrl-v", "FileList", Paste, "Paste"),
     bind!("ctrl-shift-c", "FileList", CopyPath, "Copy the path"),
     bind!("ctrl-shift-n", "Workspace", NewFolder, "New folder"),
+    bind!("f7", "FileList", PutInNewFolder, "Put the selection in a new folder"),
     bind!(
         "shift-f10",
         "FileList",
@@ -361,6 +389,7 @@ pub static BINDINGS: &[Binding] = &[
         AddToBasket,
         "Add the selection to the basket, to move, copy, zip or rename together from any folder"
     ),
+    bind!("ctrl-shift-s", "Workspace", SendToFolder, "Move or copy to a folder"),
     bind!(
         "alt-b",
         "Workspace",
@@ -507,7 +536,6 @@ pub static BINDINGS: &[Binding] = &[
         QuickLookBack,
         "Leave a box or a view in it, then close it"
     ),
-    bind!("space", "QuickLook", CloseQuickLook, "Close it"),
     bind!("enter", "QuickLook", OpenItem, "Open it"),
     bind!("left", "QuickLook", QuickLookLeft, "The item before or after it"),
     bind!("right", "QuickLook", QuickLookRight, "The item before or after it"),
@@ -543,7 +571,7 @@ pub static BINDINGS: &[Binding] = &[
         "The menu of what's previewed (or the menu key)"
     ),
     bind!("ctrl-f", "Preview", FindInPreview, "Find in what's previewed"),
-    bind!("ctrl-g", "Preview", GoToLine, "Go to a line of a text"),
+    bind!("ctrl-g", "Preview", GoToLine, "Go to a line, a page or an offset"),
     // Compare two files
     bind!("alt-up", "Compare", ComparePreviousChange, "The previous change"),
     bind!("alt-down", "Compare", CompareNextChange, "The next change"),
@@ -672,6 +700,7 @@ mod tests {
             ("ctrl-f", "Preview", "glint::FindInPreview"),
             ("ctrl-g", "Preview", "glint::GoToLine"),
             ("ctrl-backspace", "FileList", "glint::Up"),
+            ("ctrl-shift-z", "FileList", "glint::Redo"),
             // What was bound before stays.
             ("backspace", "FileList", "glint::BackOrUp"),
             ("ctrl-p", "Workspace", "glint::CommandPalette"),
@@ -701,6 +730,7 @@ mod tests {
             ("glint::ShowItemMenu", "shift-f10"),
             ("glint::CommandPalette", "ctrl-k"),
             ("glint::Up", "alt-up"),
+            ("glint::Redo", "ctrl-y"),
         ] {
             let found = BINDINGS.iter().find(|b| (b.action)().name() == action).map(|b| b.keys);
             assert_eq!(found, Some(first), "{action}");
@@ -709,13 +739,16 @@ mod tests {
 
     #[test]
     fn keys_with_text_editing_meaning_are_never_bound_outside_the_file_list() {
-        // Typing in an address bar or a rename box must keep its Ctrl+A/C/X/V/Z, Backspace, Ctrl+Backspace and Delete.
+        // Typing in an address bar or a rename box must keep its Ctrl+A/C/X/V/Z/Y, Ctrl+Shift+Z, Backspace,
+        // Ctrl+Backspace and Delete.
         let editing = [
             "ctrl-a",
             "ctrl-c",
             "ctrl-x",
             "ctrl-v",
             "ctrl-z",
+            "ctrl-y",
+            "ctrl-shift-z",
             "backspace",
             "ctrl-backspace",
             "delete",

@@ -27,6 +27,7 @@ mod chrome;
 mod list;
 mod model;
 mod rows;
+pub(crate) mod where_it_went;
 mod words;
 
 use list::Shown;
@@ -122,11 +123,16 @@ impl Render for HistoryDialog {
         self.refresh_shown(key, answer.clone(), now);
         let count = self.shown.count;
 
-        let body = if let Some(problem) = &problem {
+        // Instant search knows nothing of another computer's drives, on or off.
+        let is_unknown =
+            matches!(problem, Some(Problem::Off | Problem::TooOld)) && glint_core::fsx::on_other_computer(&query);
+        let body = if is_unknown {
+            Self::empty_view(&query, false, &t)
+        } else if let Some(problem) = &problem {
             Self::problem_view(problem, &t, cx)
-        } else if answer.is_some() {
+        } else if let Some(answer) = &answer {
             if count == 0 {
-                Self::empty_view(&query, &t)
+                Self::empty_view(&query, !answer.events.is_empty(), &t)
             } else {
                 self.day_list(loading, cx).into_any_element()
             }

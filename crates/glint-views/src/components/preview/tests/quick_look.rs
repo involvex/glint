@@ -1,9 +1,18 @@
-//! Quick Look: opening it, its keys and its buttons, and the previewer it takes from the pane.
+//! Quick Look: opening it, its keys and its buttons, the previewer it takes from the pane, and what is done to the item
+//! in it.
+
+mod place;
 
 use super::frame::at;
 use super::*;
+use crate::components::preview::player::fake::plays_all;
+use crate::components::preview::previewer::Previewer;
 use crate::components::preview::quick_look::{self, QuickLook};
+use crate::explorer::{Deleting, FileOp, Wider};
+use glint_model::aware::ClipboardMode;
+use glint_model::paths::RECYCLE_BIN;
 use gpui_kit::accesskit::Live;
+use gpui_kit::test::TestEventExt as _;
 use gpui_kit::{Bounds, size};
 
 impl Env {
@@ -12,6 +21,24 @@ impl Env {
         self.open_folder("texts", |dir| names.iter().map(|name| file(dir, name, 10, 1)).collect());
         self.select(on);
         self.look();
+    }
+
+    /// Selects these files, with the keyboard on the first.
+    fn pick(&mut self, names: &[&str]) {
+        let paths = Vec::from_iter(names.iter().map(|name| self.path(name)));
+        self.explorer.update(&mut self.visual, |e, cx| {
+            e.set_selection(&paths, None, Some(Path::new(&paths[0])), cx);
+        });
+        self.settle();
+    }
+
+    /// The names of the files selected, in the order of the list.
+    fn picked(&self) -> Vec<String> {
+        self.explorer.read_with(&self.visual, |e, _| {
+            let tab = e.active_tab().expect("a folder is open");
+            let chosen = tab.rows.chosen(&tab.selection);
+            chosen.iter().map(|entry| entry.name.clone()).collect()
+        })
     }
 
     /// Waits for what Quick Look shows after a step, and says its name and place as the header does.
@@ -24,6 +51,33 @@ impl Env {
 
     fn bounds(&mut self, id: &'static str) -> Bounds<Pixels> {
         testing::bounds_of(&mut self.visual, id)
+    }
+
+    /// Another program leaves these files in the folder.
+    fn leave(&mut self, names: &[&'static str]) {
+        let folder = self.folder.clone();
+        let files = names.iter().map(|name| file(&folder, name, 10, 1)).collect();
+        self.disk.folder(&folder, files);
+        self.explorer
+            .update(&mut self.visual, |e, cx| e.reload_folder(&folder, cx));
+        self.settle();
+    }
+
+    /// Presses a key in Quick Look, and says which item is in it then; none once it is closed.
+    fn after(&mut self, key: &str) -> Option<String> {
+        self.press(key);
+        self.settle();
+        self.looked_at()
+    }
+
+    /// Where `id` is in Quick Look, if it is there. The pane under it may show the same.
+    fn in_look(&mut self, id: &'static str) -> Option<Bounds<Pixels>> {
+        self.visual.update(|window, cx| {
+            window.render_frame(cx);
+            let found = window.find_all(id).into_iter();
+            let mut looked = found.filter(|element| element.path().contains(&"quick-look-entry".into()));
+            looked.next().map(|element| element.bounds())
+        })
     }
 }
 
@@ -57,6 +111,43 @@ fn space_opens_quick_look_on_the_focused_item_and_space_or_escape_closes_it(cx: 
     env.press("escape");
     assert!(!env.dialog_open(), "Escape closes it");
     assert!(!env.explorer.read_with(&env.visual, |e, _| e.quick_look()));
+}
+
+/// The arrows go through the list while Space is held. After a tap the next key may be down before Space is up, which
+/// closes nothing.
+#[gpui_kit::test]
+fn the_space_that_opened_quick_look_closes_it_only_if_it_was_held(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_folder("texts", |dir| {
+        ["a.txt", "b.txt"].map(|name| file(dir, name, 10, 1)).to_vec()
+    });
+    for (held_for, stays) in [(700, false), (80, true)] {
+        env.select("a.txt");
+        env.visual.update(quick_look::toggle);
+        env.visual.run_until_parked();
+        env.press("right");
+        env.executor.advance_clock(Duration::from_millis(held_for));
+        env.visual.update(|window, cx| window.key_up("space", cx));
+        env.settle();
+        assert_eq!(env.dialog_open(), stays, "after {held_for} ms");
+        let on = env.explorer.read_with(&env.visual, |e, _| quick_look::looked(e));
+        assert_eq!(on.expect("there is one").name, "b.txt");
+    }
+}
+
+#[gpui_kit::test]
+fn space_with_ctrl_shift_or_alt_doesnt_close_quick_look(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.select("notes.txt");
+    for key in ["ctrl-space", "shift-space", "ctrl-shift-space", "alt-space"] {
+        env.look();
+        // Letting go of the Space that opened it would close it by now.
+        env.executor.advance_clock(Duration::from_secs(1));
+        assert_eq!(env.after(key).as_deref(), Some("notes.txt"), "{key}");
+        assert_eq!(env.after("escape"), None);
+    }
 }
 
 #[gpui_kit::test]
@@ -232,6 +323,73 @@ fn the_next_item_in_a_maximized_quick_look_offers_to_restore_it(cx: &mut TestApp
     assert!(env.has("Restore size") && !env.has("Maximize preview"));
 }
 
+/// A recording has nothing to look at, and its list is what one goes on with: it plays on a card, with the list in
+/// sight around it (issue #100). The box is large again on the next item that isn't one.
+#[gpui_kit::test]
+fn a_recording_plays_on_a_card_over_the_list(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let _stop = env.visual.update(|_, cx| plays_all(cx));
+    env.look_in(&["a.mp3", "b.txt"], "a.mp3");
+    let resize = |env: &mut Env, width: f32, height: f32| {
+        env.visual.simulate_resize(size(px(width), px(height)));
+        testing::frames(&mut env.visual);
+    };
+    for (width, height) in [(1200., 800.), (640., 500.)] {
+        resize(&mut env, width, height);
+        let card = env.bounds("quick-look");
+        assert!(card.size.height < px(340.) && card.right() <= px(width), "{card:?}");
+        let parts = ["player-cover", "player-waveform", "player-controls", "quick-look-below"];
+        let [cover, wave, controls, strip] = parts.map(|part| env.in_look(part).expect(part));
+        assert!(cover.right() < wave.left() && cover.right() < controls.left());
+        assert!(wave.bottom() < controls.top());
+        assert!(
+            strip.bottom() <= card.bottom(),
+            "all of it is in the card: {strip:?} in {card:?}"
+        );
+    }
+
+    // The rows of the details open upwards: the button that opened them is where it was.
+    resize(&mut env, 1200., 800.);
+    let folded = env.bounds("quick-look");
+    assert!(
+        (folded.center().y - px(400.)).abs() < px(2.),
+        "in the middle: {folded:?}"
+    );
+    env.open_details();
+    testing::frames(&mut env.visual);
+    let open = env.bounds("quick-look");
+    assert!(open.top() < folded.top(), "{open:?} after {folded:?}");
+    assert!(
+        (open.bottom() - folded.bottom()).abs() < px(1.),
+        "{open:?} after {folded:?}"
+    );
+
+    env.press("down");
+    env.stands_at();
+    let large = env.bounds("quick-look");
+    assert!(
+        large.size.width > open.size.width && large.size.height > px(700.),
+        "{large:?}"
+    );
+}
+
+/// A card is as high as what is in it, and what there is to say of a recording that can't be played is little.
+#[gpui_kit::test]
+fn a_card_is_no_lower_for_a_recording_that_cannot_be_played(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let stop = env.visual.update(|_, cx| plays_all(cx));
+    env.look_in(&["a.mp3"], "a.mp3");
+    assert!(env.in_look("player").is_some());
+    let plays = env.bounds("quick-look");
+    stop();
+    env.settle();
+    assert!(env.in_look("player").is_none());
+    let told = env.bounds("quick-look");
+    assert!(told.size.height >= plays.size.height, "{told:?} after {plays:?}");
+}
+
 /// Ctrl and an arrow seek in what plays (issue #78): neither goes to another item, whatever is shown.
 #[gpui_kit::test]
 fn ctrl_and_the_arrows_stay_on_the_item(cx: &mut TestAppContext) {
@@ -344,12 +502,13 @@ fn the_keys_still_work_after_the_view_that_had_the_keyboard_is_gone(cx: &mut Tes
     let _guard = testing::lock();
     testing::set_rtl(false);
     let mut env = setup(cx);
-    env.open_files("data", &[("a.json", br#"{"name": "glint"}"#), ("b.txt", b"text")]);
-    env.select("a.json");
+    env.open_files("data", &[("a.txt", b"text"), ("b.txt", b"text")]);
+    env.select("a.txt");
+    env.show_as(View::Hex);
     env.look();
-    let tree = env.looked_as::<super::super::data::DataTree>();
-    env.focus(&tree);
-    env.show_as(View::Source);
+    let bytes = env.looked_as::<super::super::hex::HexPreview>();
+    env.focus(&bytes);
+    env.show_as(View::File);
     assert_eq!(env.looked().read_with(&env.visual, |view, _| view.body()), Body::Text);
     env.press("down");
     env.settle();
@@ -438,6 +597,45 @@ fn the_buttons_and_the_keys_go_through_the_list_and_the_header_says_where(cx: &m
     env.press("end");
     env.settle();
     assert_eq!(off(&mut env), [false, true]);
+}
+
+/// Several selected items are gone through by themselves, and they stay selected.
+#[gpui_kit::test]
+fn the_selected_items_are_gone_through_and_stay_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"], "a.txt");
+    env.press("escape");
+    env.pick(&["a.txt", "c.txt", "e.txt"]);
+    env.look();
+    let place = |name: &str, position: &str| (name.to_owned(), position.to_owned());
+    assert_eq!(env.stands_at(), place("a.txt", "1 of 3"));
+    for (key, name, position) in [
+        ("right", "c.txt", "2 of 3"),
+        ("end", "e.txt", "3 of 3"),
+        ("right", "e.txt", "3 of 3"),
+        ("home", "a.txt", "1 of 3"),
+        ("right", "c.txt", "2 of 3"),
+    ] {
+        env.press(key);
+        assert_eq!(env.stands_at(), place(name, position), "{key}");
+    }
+    env.press("escape");
+    assert_eq!(env.picked(), ["a.txt", "c.txt", "e.txt"]);
+    // One deleted leaves the others selected, and what comes after it is shown.
+    env.look();
+    env.press("delete");
+    assert_eq!(env.stands_at(), place("e.txt", "2 of 2"));
+    assert_eq!(env.disk.bin_names(), ["c.txt"]);
+    assert_eq!(env.picked(), ["a.txt", "e.txt"]);
+    // Taken back, each is selected with the others again, also when only one of them was left.
+    env.press("delete");
+    assert_eq!(env.stands_at(), place("a.txt", "1 of 3"));
+    env.press("ctrl-z");
+    assert_eq!(env.stands_at(), place("e.txt", "2 of 2"));
+    env.press("ctrl-z");
+    assert_eq!(env.stands_at(), place("c.txt", "2 of 3"));
+    assert_eq!(env.picked(), ["a.txt", "c.txt", "e.txt"]);
 }
 
 /// The place is the one in the list as it is now: what a filter leaves out isn't counted.
@@ -586,6 +784,9 @@ fn a_double_click_on_the_header_shows_it_larger(cx: &mut TestAppContext) {
         env.visual.run_until_parked();
     };
     env.select("notes.txt");
+    let name = env.bounds("preview-name").center();
+    testing::second_click_at(&mut env.visual, name);
+    assert_eq!(env.looked_at(), None, "the header had one click");
     double_click(&mut env, "preview-name");
     assert_eq!(env.looked_at().as_deref(), Some("notes.txt"));
     env.settle();
@@ -611,4 +812,269 @@ fn the_name_is_described_by_the_whole_path(cx: &mut TestAppContext) {
         let heading = testing::by_id(&mut env.visual, "preview-name");
         assert_eq!(heading.description(), Some(path.as_str()));
     }
+}
+
+/// What is selected in the preview is copied instead, for as long as something is.
+#[gpui_kit::test]
+fn ctrl_c_copies_the_file_shown_unless_something_in_it_is_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_files("texts", &[("a.txt", b"text"), ("b.txt", b"text")]);
+    env.select("a.txt");
+    env.look();
+    env.press("right");
+    env.settle();
+    env.press("ctrl-c");
+    env.settle();
+    let copied = env.disk.clipboard().expect("a file is on the clipboard");
+    assert_eq!(
+        (copied.paths, copied.mode),
+        (vec![PathBuf::from(env.path("b.txt"))], ClipboardMode::Copy)
+    );
+
+    env.press("left");
+    env.settle();
+    let text = env.looked_as::<TextProbe>();
+    text.update_in(&mut env.visual, Previewer::select_all);
+    env.press("ctrl-c");
+    env.settle();
+    assert_eq!(testing::clipboard_text(&mut env.visual).as_deref(), Some("text"));
+    let files = env.disk.clipboard().expect("it is as it was");
+    assert!(files.paths[0].ends_with("b.txt"), "no other file is copied");
+}
+
+/// Delete is the list's own, for the item shown alone. It goes on to the next item, from the last to the one before, and
+/// there is nothing to look at after the only one.
+#[gpui_kit::test]
+fn delete_sends_the_item_to_the_recycle_bin_and_goes_on_to_the_next(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt", "c.txt"], "b.txt");
+    env.press("delete");
+    assert_eq!(env.stands_at(), ("c.txt".to_owned(), "2 of 2".to_owned()));
+    assert_eq!(env.disk.bin_names(), ["b.txt"]);
+    assert_eq!(env.after("delete").as_deref(), Some("a.txt"));
+    assert_eq!(env.after("delete"), None);
+    assert_eq!(env.disk.bin_names(), ["a.txt", "b.txt", "c.txt"]);
+    let recycles =
+        |op: &FileOp| matches!(op, FileOp::Delete { paths, how: Deleting::ToRecycleBin, .. } if paths.len() == 1);
+    assert!(env.disk.ops().iter().all(recycles));
+}
+
+/// A key held goes on repeating when the next item is there, and one pressed twice may come before it: neither deletes an
+/// item that nobody chose.
+#[gpui_kit::test]
+fn a_press_of_delete_is_for_the_item_on_screen_alone(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let picture = bmp(4, 2, [1, 2, 3]);
+    env.open_files(
+        "pictures",
+        &["a.bmp", "b.bmp", "c.bmp"].map(|name| (name, picture.as_slice())),
+    );
+    env.select("a.bmp");
+    env.look();
+    let (release, gate) = async_channel::bounded(1);
+    *env.fake.media_gate.borrow_mut() = Some(gate);
+    env.press("delete");
+    assert_eq!(env.looked_at().as_deref(), Some("a.bmp"), "the next one isn't ready");
+    env.press("delete");
+    assert_eq!(env.disk.bin_names(), ["a.bmp"]);
+    release.try_send(()).expect("the gate opens");
+    env.settle();
+    assert_eq!(env.looked_at().as_deref(), Some("b.bmp"));
+    env.visual.update(|window, cx| window.key_down("delete", true, cx));
+    env.settle();
+    assert_eq!(env.looked_at().as_deref(), Some("b.bmp"), "the key is still held");
+    // While Windows is at work a second press has nothing to add, and there is nothing to take back yet.
+    let working = env.disk.hold_ops();
+    for key in ["delete", "delete", "ctrl-z"] {
+        env.press(key);
+    }
+    drop(working);
+    env.settle();
+    assert_eq!(env.looked_at().as_deref(), Some("c.bmp"));
+    assert_eq!(env.disk.ops().len(), 2);
+}
+
+#[gpui_kit::test]
+fn an_item_that_isnt_deleted_stays_in_quick_look(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt"], "a.txt");
+    // The answer to Windows' question was no.
+    env.disk.cancel_next();
+    assert_eq!(env.after("delete").as_deref(), Some("a.txt"));
+    env.disk.fail_next("The file is in use");
+    assert_eq!(env.after("delete").as_deref(), Some("a.txt"));
+    assert_eq!(env.disk.bin_names(), Vec::<String>::new());
+    assert_eq!(env.after("delete").as_deref(), Some("b.txt"), "it can be tried again");
+}
+
+/// Whoever closes it right after Delete finds the next item selected in the list, as after Delete there.
+#[gpui_kit::test]
+fn a_deletion_goes_on_when_quick_look_is_closed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt"], "a.txt");
+    let working = env.disk.hold_ops();
+    assert_eq!(env.after("delete").as_deref(), Some("a.txt"));
+    assert_eq!(env.after("escape"), None);
+    drop(working);
+    env.settle();
+    assert_eq!(env.disk.bin_names(), ["a.txt"]);
+    let selected = env.explorer.read_with(&env.visual, |e, _| quick_look::looked(e));
+    assert_eq!(selected.expect("there is one").name, "b.txt");
+}
+
+/// The folder changes on disk with each deletion, so it is read again, maybe before the deletion is over.
+#[gpui_kit::test]
+fn quick_look_goes_on_when_the_folder_is_read_again_during_a_deletion(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt", "c.txt"], "a.txt");
+    // The model would go on to the last one selected.
+    env.pick(&["a.txt", "b.txt", "c.txt"]);
+    let reading = env.disk.hold(&env.folder);
+    env.press("delete");
+    assert_eq!(env.disk.bin_names(), ["a.txt"]);
+    let folder = env.folder.clone();
+    env.explorer
+        .update(&mut env.visual, |e, cx| e.reload_folder(&folder, cx));
+    drop(reading);
+    assert_eq!(env.stands_at(), ("b.txt".to_owned(), "1 of 2".to_owned()));
+}
+
+#[gpui_kit::test]
+fn delete_goes_on_among_the_results_of_a_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_folder("texts", |dir| {
+        ["a.txt", "b.md", "c.txt"].map(|name| file(dir, name, 10, 1)).to_vec()
+    });
+    env.explorer.update(&mut env.visual, |e, cx| {
+        e.run_find("txt", &Wider::default(), cx).detach();
+    });
+    env.select("a.txt");
+    env.look();
+    assert_eq!(env.after("delete").as_deref(), Some("c.txt"));
+}
+
+/// Windows can take its time. Whoever goes on meanwhile stays where they went.
+#[gpui_kit::test]
+fn quick_look_isnt_taken_back_from_the_item_gone_on_to(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let while_at_work = |env: &mut Env, keys: &[&str]| {
+        let working = env.disk.hold_ops();
+        for key in keys {
+            env.after(key);
+        }
+        drop(working);
+        env.stands_at()
+    };
+    let place = |name: &str, position: &str| (name.to_owned(), position.to_owned());
+    env.look_in(&["a.txt", "b.txt", "c.txt", "d.txt"], "a.txt");
+    assert_eq!(
+        while_at_work(&mut env, &["delete", "right", "right"]),
+        place("c.txt", "2 of 3")
+    );
+    assert_eq!(while_at_work(&mut env, &["ctrl-z", "left"]), place("b.txt", "2 of 4"));
+    // Among the results of a search too.
+    env.press("escape");
+    env.explorer.update(&mut env.visual, |e, cx| {
+        e.run_find("txt", &Wider::default(), cx).detach();
+    });
+    env.select("a.txt");
+    env.look();
+    assert_eq!(
+        while_at_work(&mut env, &["delete", "right", "right"]),
+        place("c.txt", "2 of 3")
+    );
+}
+
+/// It goes on by itself after its own Delete alone. When another program takes the item away, the box closes.
+#[gpui_kit::test]
+fn quick_look_closes_when_its_item_goes_by_itself(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt", "c.txt"], "a.txt");
+    assert_eq!(env.after("delete").as_deref(), Some("b.txt"));
+    assert_eq!(env.after("right").as_deref(), Some("c.txt"));
+    env.leave(&["b.txt"]);
+    assert_eq!(env.looked_at(), None);
+}
+
+/// Shift+Delete deletes for good in the list, and never here. On a button of the header the keys aren't the box's.
+#[gpui_kit::test]
+fn the_item_is_changed_by_the_boxs_own_keys_alone(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt", "c.txt"], "a.txt");
+    env.press("delete");
+    for key in ["shift-delete", "ctrl-delete", "ctrl-shift-z", "tab", "delete", "ctrl-z"] {
+        assert_eq!(env.after(key).as_deref(), Some("b.txt"), "{key}");
+    }
+    assert_eq!(env.disk.bin_names(), ["a.txt"]);
+}
+
+/// Ctrl+Z goes back through what was done in the box and no further: what was deleted before it opened may be long
+/// forgotten.
+#[gpui_kit::test]
+fn ctrl_z_brings_back_what_was_deleted_in_quick_look_and_shows_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt", "c.txt", "d.txt"], "a.txt");
+    assert_eq!(env.after("delete").as_deref(), Some("b.txt"));
+    env.press("escape");
+    env.look();
+    assert_eq!(env.after("delete").as_deref(), Some("c.txt"));
+    assert_eq!(env.after("delete").as_deref(), Some("d.txt"));
+    let place = |name: &str, position: &str| (name.to_owned(), position.to_owned());
+    env.press("ctrl-z");
+    assert_eq!(env.stands_at(), place("c.txt", "1 of 2"));
+    env.press("ctrl-z");
+    assert_eq!(env.stands_at(), place("b.txt", "1 of 3"));
+    env.press("ctrl-z");
+    assert_eq!(env.stands_at(), place("b.txt", "1 of 3"));
+    assert_eq!(env.disk.bin_names(), ["a.txt"]);
+}
+
+#[gpui_kit::test]
+fn an_item_that_couldnt_be_brought_back_isnt_waited_for(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt"], "a.txt");
+    env.after("delete");
+    env.disk.fail_next("The file is in use");
+    assert_eq!(env.after("ctrl-z").as_deref(), Some("b.txt"));
+    env.leave(&["a.txt", "b.txt"]);
+    assert_eq!(env.looked_at().as_deref(), Some("b.txt"), "that is another file");
+}
+
+/// There Delete in the list deletes for good, after a question. In Quick Look the key only ever moves things to where these
+/// are already.
+#[gpui_kit::test]
+fn delete_in_quick_look_does_nothing_in_the_recycle_bin(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.look_in(&["a.txt", "b.txt"], "a.txt");
+    env.press("delete");
+    env.settle();
+    env.press("escape");
+    env.explorer.update(&mut env.visual, |e, cx| {
+        e.navigate(Location::parse(RECYCLE_BIN), NavOptions::default(), cx);
+    });
+    env.settle();
+    let deleted = env.explorer.read_with(&env.visual, |e, _| {
+        e.active_tab()
+            .and_then(|tab| tab.rows.get(0))
+            .map(|row| row.path.clone())
+    });
+    env.explorer
+        .update(&mut env.visual, |e, cx| e.select_only(deleted.as_deref(), cx));
+    env.look();
+    assert_eq!(env.after("delete").as_deref(), Some("a.txt"));
+    assert_eq!(env.disk.ops().len(), 1);
+    assert_eq!(env.disk.bin_names(), ["a.txt"]);
 }

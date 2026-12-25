@@ -5,10 +5,13 @@ use super::{
     Column, HEAD_WANTS, LEVEL_STEP, MenuRow, MenuView, MenuViewEvent, OVERLAP, Spot, Stop, Strip, TIP_AFTER, fit,
     forward_chevron,
 };
-use crate::components::menus::spec::{Badge, Entry, Head, HeadPicture, Node, Run, Tone};
+use crate::components::file_grid::labeled_folder;
+use crate::components::file_grid::thumbnail::Face;
+use crate::components::menus::spec::{Badge, Entry, Glyph, Head, HeadPicture, Node, Run, Tone};
 use crate::components::mosaic::miniature;
 use crate::kit::prelude::*;
 use crate::kit::rtl_line;
+use crate::plugins::{OwnIcon, own_icon};
 use crate::{art, i18n, t, theme};
 use glint_model::num::nearest_f32;
 use gpui_kit::base::actions::{Cancel, Confirm};
@@ -59,6 +62,18 @@ impl MenuView {
         }
     }
 
+    /// `row` of column `lv` as a screen reader is told of it while the keyboard is on it (`lit`). A flyout is drawn in a
+    /// layer of its own, outside of what has the keyboard, so its row is read out.
+    fn told<E: StatefulInteractiveElement>(&self, row: E, lv: usize, lit: bool) -> E {
+        if lv > 0 {
+            row.read_out(lit && lv == self.active && self.by_keys)
+        } else if lit {
+            row.aria_active_descendant()
+        } else {
+            row
+        }
+    }
+
     /// The words of a row, cut where they don't fit.
     fn words(label: &SharedString) -> Div {
         div()
@@ -103,11 +118,10 @@ impl MenuView {
         if entry.disabled && entry.why_not.is_some() {
             return entry.why_not.clone();
         }
-        let column = if let Spot::Row(lv, _) = spot { lv } else { 0 };
         let before = path.map_or(px(0.), |path| {
             fit::text_width(&path_words(path), theme::size::SM, FontWeight::NORMAL, window)
         });
-        let cut = before + fit::entry_width(entry, window) > self.room(column, window);
+        let cut = before + fit::entry_width(entry, window) > self.room(spot.column(), window);
         (cut || entry.whole.is_some()).then(|| isolate(name.clone()))
     }
 
@@ -167,8 +181,7 @@ impl MenuView {
             .when_some(entry.level, |d, level| {
                 // A row the filter found stands by itself.
                 let depth = if let Spot::Row(..) = spot { level } else { 0 };
-                d.ps(fit::ROW_PAD + fit::INDENT * nearest_f32(depth))
-                    .aria_level(level + 1)
+                d.ps(fit::ROW_PAD + fit::INDENT * nearest_f32(depth)).aria_level(level)
             })
             .rounded(theme::size::RADIUS)
             .text_size(theme::size::SM)
@@ -181,9 +194,7 @@ impl MenuView {
         if let Some(checked) = entry.check {
             row = row.aria_toggled(if checked { Toggled::True } else { Toggled::False });
         }
-        if lit {
-            row = row.aria_active_descendant();
-        }
+        row = self.told(row, spot.column(), lit);
         if let Some(note) = note {
             row = row.aria_description(note);
         }
@@ -289,7 +300,7 @@ impl MenuView {
     ) -> AnyElement {
         let (fg, bg) = match badge.tone {
             Tone::Plain => (t.foreground, t.accent),
-            Tone::Warn => (t.warning, t.warning.opacity(0.13)),
+            Tone::Warn => (theme::Tone::Amber.bar_text(t.dark), t.warning.opacity(0.13)),
             Tone::Good => (t.success, t.success.opacity(0.13)),
         };
         let pressable = badge.run != Run::Nothing;
@@ -416,8 +427,8 @@ impl MenuView {
         let rem = window.rem_size();
         let room = room - space(2. * fit::ROW_PAD).to_pixels(rem);
         let picture = match &head.picture {
-            HeadPicture::Kind(kind) => art::kind(kind, fit::PICTURE, cx),
-            HeadPicture::Folder => art::folder(fit::PICTURE, theme::folder_tone(cx), None, cx),
+            HeadPicture::File => Face::named(&head.title, fit::PICTURE, cx).drawn(fit::PICTURE, false, cx),
+            HeadPicture::Folder(label) => labeled_folder(*label, &[], fit::PICTURE, cx),
             HeadPicture::Several => art::page(fit::PICTURE, t.muted_foreground, Some(IconName::Files), cx),
         };
         let beside = room - fit::PICTURE - space(fit::HEAD_GAP).to_pixels(rem);
@@ -550,9 +561,7 @@ impl MenuView {
                 d.hover(move |style| style.bg(accent))
             })
             .when(disabled, |d| d.opacity(0.4).cursor_default());
-        if lit {
-            row = row.aria_active_descendant();
-        }
+        row = self.told(row, lv, lit);
         if fit::submenu_width(label, glyph.is_some(), window) > self.room(lv, window) {
             let whole = isolate(label.clone());
             row = row.tooltip(move |window, cx| tooltip(whole.clone(), window, cx));
@@ -561,11 +570,25 @@ impl MenuView {
             row = Self::heeding(row, Spot::Row(lv, ix), cx)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pressed_row(lv, ix, cx)));
         }
-        row.children(glyph.map(|g| icon(g).size_4().flex_none().text_color(t.muted_foreground)))
+        row.children(glyph.map(|glyph| Self::glyph(glyph, t, window, cx)))
             .child(Self::words(label))
             .child(Self::arrow(false, t))
             .child(self.row_note(lv, ix))
             .into_any_element()
+    }
+
+    /// What stands before the name of a submenu. There is nothing in its place for the moment that a plugin's icon is
+    /// made in, and a sign for all plugins where one has none.
+    fn glyph(glyph: &Glyph, t: &theme::Tokens, window: &Window, cx: &mut App) -> AnyElement {
+        let sign = |name| icon(name).size_4().flex_none().text_color(t.muted_foreground);
+        match glyph {
+            Glyph::Icon(name) => sign(*name).into_any_element(),
+            Glyph::Plugin(id) => match own_icon(id, rems(1.), window, cx) {
+                OwnIcon::There(icon) => img(icon).size_4().flex_none().into_any_element(),
+                OwnIcon::Coming => div().size_4().flex_none().into_any_element(),
+                OwnIcon::Missing => sign(IconName::Puzzle).into_any_element(),
+            },
+        }
     }
 
     /// A strip of icon buttons, or with `dots` the row of the labels' dots: the same stops for the keyboard and the
@@ -635,9 +658,7 @@ impl MenuView {
                     .when(selected, |d| d.bg(fill).border_color(t.ring))
                     .when(!selected && !entry.disabled, |d| d.hover(move |style| style.bg(fill)))
                     .when(entry.disabled, |d| d.opacity(0.35).cursor_default());
-                if lit {
-                    button = button.aria_active_descendant();
-                }
+                button = self.told(button, lv, lit);
                 if !entry.disabled {
                     button = button
                         .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
@@ -767,7 +788,7 @@ impl MenuView {
                             lv,
                             ix: i,
                             label,
-                            glyph: *icon,
+                            glyph: icon.as_ref(),
                             disabled: *disabled,
                         },
                         t,
@@ -831,13 +852,20 @@ impl MenuView {
             .absolute()
             .inset_0()
         };
+        // The rows' keys are at the bar's side: it is beside them, in the frame's padding.
+        let out = -space(fit::FRAME_PAD);
+        let bar = div()
+            .absolute()
+            .inset_0()
+            .map(|bar| if i18n::is_rtl() { bar.left(out) } else { bar.right(out) })
+            .vertical_scrollbar(&handle);
         col()
             .relative()
             .w_full()
             .min_h_0()
             .child(list)
             .child(fade)
-            .vertical_scrollbar(&handle)
+            .child(bar)
             .into_any_element()
     }
 
@@ -984,7 +1012,7 @@ impl MenuView {
         let note = self.frame_note(lv, typing);
 
         let column = self
-            .column_frame(lv, cap, kept_height, t, cx)
+            .column_frame(lv, cap, kept_height, cx)
             .children(head)
             .children(filter)
             .children(strips)
@@ -1006,7 +1034,6 @@ impl MenuView {
         lv: usize,
         cap: Pixels,
         kept_height: Option<f32>,
-        t: &theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + ParentElement + Styled + 'static {
         let (id, name): (ElementId, SharedString) = match &self.levels[lv].title {
@@ -1024,13 +1051,9 @@ impl MenuView {
             .w(self.width(lv))
             .max_h(cap)
             .p(space(fit::FRAME_PAD))
-            .rounded(theme::size::RADIUS_SHEET)
-            .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .text_color(t.popover_foreground)
-            .shadow(theme::elevation::floating(cx))
+            .rounded(theme::size::RADIUS_FLOAT)
             .text_start()
+            .floats(cx)
             .when_some(kept_height, |menu, height| menu.min_h(px(height)))
             // The menu itself holds the keyboard; its flyouts are drawn inside it, in layers of their own.
             .when(lv == 0, |menu| {

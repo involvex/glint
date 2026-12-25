@@ -7,8 +7,8 @@ use std::{
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
-    PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
+    FontFallbacks, FontFeatures, FontStyle, FontWeight, GlassMaterial, GridLocation, Hsla, Length,
+    Pixels, Point, PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
     point, px, quad, rems, size,
 };
 use collections::HashSet;
@@ -359,6 +359,9 @@ pub struct Style {
     /// (see [`PaintZoom`]). Paint only: its layout and its hitbox stay as they are.
     pub paint_zoom: Option<PaintZoom>,
 
+    /// Glint: what this element is made of if it is glass ([`crate::Styled::glass`]).
+    pub glass: Option<Box<GlassMaterial>>,
+
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
     pub grid_cols: Option<GridTemplate>,
@@ -538,6 +541,10 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// Glint: whether the text is part of one that reads from the right (`true`) or from the left. Text
+    /// that is all there is says that itself, with its first letter.
+    pub reads_from_right: Option<bool>,
 }
 
 impl Default for TextStyle {
@@ -559,6 +566,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            reads_from_right: None,
         }
     }
 }
@@ -717,6 +725,15 @@ impl Style {
                     max.y -= self.border_widths.bottom.to_pixels(rem_size);
                 }
 
+                // Text that is cut short is cut at its sides. The letters of some scripts, such as Arabic, and of some
+                // fonts reach out of a low line at its foot: the further, the larger they are.
+                if self.text.text_overflow.is_some() || self.text.line_clamp.is_some() {
+                    let letters = self.text.font_size.map_or(px(0.), |size| size.to_pixels(rem_size));
+                    let room = (rem_size * 0.25).max(letters * 0.3);
+                    min.y -= room;
+                    max.y += room;
+                }
+
                 let bounds = match (
                     self.overflow.x == Overflow::Visible,
                     self.overflow.y == Overflow::Visible,
@@ -766,7 +783,11 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        // Glass has a shadow of its own.
+        match &self.glass {
+            Some(glass) => window.paint_glass(bounds, corner_radii, glass),
+            None => window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow),
+        }
 
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
@@ -868,6 +889,7 @@ impl Default for Style {
             mouse_cursor: None,
             opacity: None,
             paint_zoom: None,
+            glass: None,
             grid_rows: None,
             grid_cols: None,
             grid_location: None,

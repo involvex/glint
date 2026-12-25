@@ -2,7 +2,7 @@
 //! what the end notices about the folder, and the bar drawing both. A fake disk stands behind the explorer, a
 //! fake probe behind Aware, and a fake index behind the bar.
 
-use super::chips::{Insight, insight};
+use super::chips::{Insight, insight, since_words};
 use super::index::{Index, IndexError, IndexState, Source};
 use super::sentence::{Deep, MOST, counts_deep, deep, deep_with, length, pieces_in, words};
 use super::summary::{Summary, count_parts, counts};
@@ -10,14 +10,17 @@ use super::{StatusBar, StatusBarEvent};
 use crate::aware::{self, Sources};
 use crate::core_bridge::{self, CoreEvent};
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{self, Drive, DriveKind, Explorer, NavOptions};
+use crate::explorer::{self, Drive, DriveKind, Explorer, Memory, NavOptions};
 use crate::kit::prelude::*;
 use crate::testing;
 use glint_core::aware::Answer;
 use glint_model::aware::{Inside, Media, Part, Probed, Text};
 use glint_model::entries::FileEntry;
-use glint_model::format::format_size;
+use glint_model::format::{Dated, dated, format_size, now_ms};
+use glint_model::i18n::{Language, speaking};
 use glint_model::location::Location;
+use glint_model::since::ChangedSince;
+use glint_model::store::AppState;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use std::cell::{Cell, RefCell};
@@ -73,6 +76,12 @@ fn inside(files: u64, bytes: u64, done: bool) -> Probed {
     }
 }
 
+/// What the bar says of two files with these names, sizes and dates (in ms).
+fn differ(one: (&str, u64, i64), other: (&str, u64, i64)) -> Option<SharedString> {
+    let entry = |(name, size, modified)| file("C:\\x", name, size, modified);
+    deep_of(&[entry(one), entry(other)], &[None, None]).detail
+}
+
 /// What `deep` makes of `selected`, with `answers` given to them in order (None: not answered).
 fn deep_of(selected: &[FileEntry], answers: &[Option<Probed>]) -> Deep {
     deep(selected, &|entry| {
@@ -103,6 +112,57 @@ fn drive(path: &str, kind: DriveKind, total: u64, free: u64) -> Drive {
 }
 
 const GB: u64 = 1 << 30;
+
+#[test]
+fn the_newer_of_two_files_is_said_to_be_so_much_newer_and_bigger_or_smaller() {
+    let _guard = testing::lock();
+    let day = 86_400_000;
+    let (then, size) = (20_000 * day, format_size(14_336));
+    let old = ("report.docx", 40_960, then);
+    let new = ("report (2).docx", 55_296, then + 3 * day);
+    let words = format!("“report (2).docx” is 3 days newer and {size} bigger");
+    assert_eq!(differ(old, new).as_deref(), Some(&*words));
+    assert_eq!(differ(new, old).as_deref(), Some(&*words), "in either order");
+    let smaller = ("report (2).docx", 26_624, then + 5_400_000);
+    let words = format!("“report (2).docx” is 1 h 30 min newer and {size} smaller");
+    assert_eq!(differ(old, smaller).as_deref(), Some(&*words));
+    let edited = ("report (2).docx", 40_960, then + day);
+    let words = "“report (2).docx” is 1 day newer and the same size";
+    assert_eq!(differ(old, edited).as_deref(), Some(words));
+}
+
+#[test]
+fn of_two_files_whose_dates_dont_tell_only_the_sizes_are_said() {
+    let _guard = testing::lock();
+    let words = format!("“b.bin” is {} bigger", format_size(1_024));
+    // The same date, one that a FAT drive rounded, and one that isn't known.
+    for (one, other) in [(5_000_000, 5_000_000), (5_000_000, 5_002_000), (0, 5_000_000)] {
+        let said = differ(("a.bin", 1_024, one), ("b.bin", 2_048, other));
+        assert_eq!(said.as_deref(), Some(&*words), "{one} and {other}");
+        assert_eq!(differ(("a.bin", 1_024, one), ("b.bin", 1_024, other)), None, "as big");
+    }
+}
+
+#[test]
+fn of_two_deleted_files_no_difference_is_said() {
+    let _guard = testing::lock();
+    let deleted = |name, size, modified| {
+        let mut entry = file("C:\\x", name, size, modified);
+        entry.attrs |= glint_model::entries::attr::RECYCLED;
+        entry
+    };
+    let both = [deleted("a.txt", 10, 5_000_000), deleted("b.txt", 20, 9_000_000)];
+    assert_eq!(deep_of(&both, &[None, None]), Deep::default());
+}
+
+#[test]
+fn how_two_files_differ_comes_after_what_they_hold_together() {
+    let _guard = testing::lock();
+    let two = [a_file("a.txt"), file("C:\\x", "b.txt", 2_024, 0)];
+    let found = deep_of(&two, &[Some(lines(10, false)), Some(lines(20, false))]);
+    let words = format!("30 lines · “b.txt” is {} bigger", format_size(1_024));
+    assert_eq!(found.detail.as_deref(), Some(&*words));
+}
 
 #[test]
 fn one_file_is_said_to_match_a_copied_checksum_after_what_else_is_known_of_it_and_never_to_differ() {
@@ -184,6 +244,17 @@ fn a_folder_with_a_finished_inside_adds_its_bytes_and_files_to_the_files_beside_
     assert_eq!(found.inside, Some(1204));
     assert!(found.done);
     assert_eq!(found.detail, None);
+}
+
+/// Bug: "0 B" stood under a selected junction, beside the "3 files · 24 B" of the folder that it leads to.
+#[test]
+fn what_a_link_leads_to_is_no_part_of_what_is_selected() {
+    let mut link = a_folder("way");
+    link.attrs |= glint_model::entries::attr::LINK;
+    let nothing = inside(0, 0, true);
+    assert_eq!(deep_of(&[link.clone()], &[Some(nothing.clone())]), Deep::default());
+    let found = deep_of(&[link, a_folder("src")], &[None, Some(inside(40, 5000, true))]);
+    assert_eq!((found.bytes, found.inside, found.done), (Some(5000), Some(40), true));
 }
 
 #[test]
@@ -421,6 +492,8 @@ fn the_selections_size_is_said_once_in_every_language() {
         Language::Ru,
         Language::Es,
         Language::Pl,
+        Language::PtBr,
+        Language::He,
         Language::Pseudo,
     ] {
         for brief in [false, true] {
@@ -440,38 +513,114 @@ fn the_selections_size_is_said_once_in_every_language() {
 fn the_end_notices_a_changing_folder_before_a_nearly_full_drive_and_otherwise_nothing() {
     let full = drive("C:\\", DriveKind::Fixed, 200 * GB, 10 * GB);
     let pulse = [1u8; 30];
+    let changed = ChangedSince {
+        last: 7,
+        files: vec!["C:\\a\\one.txt".into(), "C:\\a\\two.txt".into()],
+    };
     assert_eq!(
-        insight("C:\\a", true, Some(pulse), std::slice::from_ref(&full)),
+        insight("C:\\a", Some(pulse), Some(&changed), std::slice::from_ref(&full)),
         Some(Insight::Changing(pulse))
     );
     assert_eq!(
-        insight("c:\\A\\b", false, Some(pulse), std::slice::from_ref(&full)),
-        Some(Insight::NearlyFull("C:".into()))
+        insight("C:\\a", None, Some(&changed), std::slice::from_ref(&full)),
+        Some(Insight::Since { files: 2, last: 7 })
     );
-    // Changing, but with no pulse to draw: not changing, so the drive is what is said.
     assert_eq!(
-        insight("C:\\a", true, None, std::slice::from_ref(&full)),
+        insight("c:\\A\\b", None, None, std::slice::from_ref(&full)),
         Some(Insight::NearlyFull("C:".into()))
     );
-    assert_eq!(insight("", true, Some(pulse), std::slice::from_ref(&full)), None);
+    assert_eq!(
+        insight("", Some(pulse), Some(&changed), std::slice::from_ref(&full)),
+        None
+    );
+}
+
+#[test]
+fn the_chip_says_how_many_files_changed_and_since_when() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let now = 1_700_000_000_000;
+    let time = |ms| match dated(ms, now).expect("it is a date") {
+        Dated::Today(time) | Dated::Yesterday(time) | Dated::Other(time) => time,
+    };
+    let (today, yesterday, before) = (now - 60_000, now - DAY, now - 3 * DAY);
+    let said = |files, last| speaking(Language::En, || since_words(files, last, now));
+    assert_eq!(said(1, today), format!("1 file changed since {}", time(today)));
+    assert_eq!(said(3, today), format!("3 files changed since {}", time(today)));
+    let words = format!("3 files changed since yesterday {}", time(yesterday));
+    assert_eq!(said(3, yesterday), words);
+    assert_eq!(said(3, before), format!("3 files changed since {}", time(before)));
+}
+
+#[gpui_kit::test]
+fn the_chip_tells_of_the_files_that_changed_since_the_folder_was_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut win = window(cx);
+    let hour = 60 * 60 * 1000;
+    let last = now_ms() - hour;
+    let files = [("older.txt", last - hour), ("new.txt", last + hour / 2)];
+    let files = files.map(|(name, written)| file("C:\\back", name, 1, written));
+    win.disk.folder("C:\\back", files.to_vec());
+    with_explorer(&mut win, |explorer, cx| {
+        let mut app = AppState::default();
+        app.record_visit(&Location::parse("C:\\back"), last);
+        explorer.set_memory(Memory::from_app_state(app), cx);
+    });
+    go(&mut win, "C:\\a");
+    assert!(!testing::has_id(&mut win.visual, "status-insight"), "it was never open");
+    go(&mut win, "C:\\back");
+    let explorer = win.explorer.clone();
+    let changed = explorer.read_with(&win.visual, |explorer, _| {
+        let tab = explorer.active_tab().expect("a tab is open");
+        tab.changed_since().map(|changed| changed.files.len())
+    });
+    assert_eq!(changed, Some(1));
+    let words = since_words(1, last, now_ms());
+    assert!(has(&mut win, &words), "{words}");
+    testing::click(&mut win.visual, "status-insight");
+    let events = win.events.borrow().clone();
+    assert!(
+        matches!(events.as_slice(), [StatusBarEvent::Insight(Insight::Since { .. })]),
+        "{events:?}"
+    );
+    with_explorer(&mut win, Explorer::select_changed);
+    assert!(!has(&mut win, &words), "they were pointed at");
+}
+
+/// The window opens the map of the drive at one press of it, and closes it at the next.
+#[gpui_kit::test]
+fn a_key_on_the_nearly_full_chip_presses_it_once(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut win = window(cx);
+    win.disk
+        .set_drives(vec![drive("C:\\", DriveKind::Fixed, 200 * GB, 10 * GB)]);
+    with_explorer(&mut win, |e, cx| e.refresh_drives(cx).detach());
+    go(&mut win, "C:\\a");
+    assert!(has(&mut win, "C: is nearly full"));
+    let chip = win.bar.read_with(&win.visual, |bar, _| bar.insight_focus.clone());
+    win.visual.update(|window, cx| window.focus(&chip, cx));
+    for (at, key) in ["enter", "space"].into_iter().enumerate() {
+        testing::press(&mut win.visual, key);
+        let pressed = vec![StatusBarEvent::Insight(Insight::NearlyFull("C:".into())); at + 1];
+        assert_eq!(*win.events.borrow(), pressed, "{key}");
+    }
 }
 
 #[test]
 fn a_drive_is_nearly_full_only_when_both_the_share_and_the_room_are_small() {
     let big_room = drive("C:\\", DriveKind::Fixed, 2000 * GB, 100 * GB);
-    assert_eq!(insight("C:\\a", false, None, &[big_room]), None, "5% but 100 GB free");
+    assert_eq!(insight("C:\\a", None, None, &[big_room]), None, "5% but 100 GB free");
     let roomy = drive("C:\\", DriveKind::Fixed, 100 * GB, 20 * GB);
-    assert_eq!(insight("C:\\a", false, None, &[roomy]), None, "20% free");
+    assert_eq!(insight("C:\\a", None, None, &[roomy]), None, "20% free");
     let network = drive("Z:\\", DriveKind::Network, 100 * GB, GB);
-    assert_eq!(insight("Z:\\a", false, None, &[network]), None, "never a network drive");
+    assert_eq!(insight("Z:\\a", None, None, &[network]), None, "never a network drive");
     let other = drive("D:\\", DriveKind::Fixed, 100 * GB, GB);
     assert_eq!(
-        insight("C:\\a", false, None, &[other]),
+        insight("C:\\a", None, None, &[other]),
         None,
         "another drive's space says nothing"
     );
     let unknown_size = drive("C:\\", DriveKind::Fixed, 0, 0);
-    assert_eq!(insight("C:\\a", false, None, &[unknown_size]), None);
+    assert_eq!(insight("C:\\a", None, None, &[unknown_size]), None);
 }
 
 /// Every probe Aware starts, and how to answer it.
@@ -531,7 +680,7 @@ fn window(cx: &mut TestAppContext) -> Win {
     );
     disk.folder("C:\\a\\sub", vec![file("C:\\a\\sub", "deep.txt", 1, 1)]);
     // A folder with files written just now (`old.txt` a minute ago) and one written a moment ago.
-    let now = glint_model::format::now_ms();
+    let now = now_ms();
     disk.folder(
         "C:\\busy",
         vec![
@@ -698,12 +847,14 @@ fn the_chip_says_changing_now_when_the_folder_is_written_to_and_pressing_it_tell
         }),
         Some(Role::Button)
     );
-    win.visual.update(|window, cx| {
-        window.render_frame(cx);
-        window.click("status-insight", cx);
-    });
-    win.visual.run_until_parked();
+    let chip = bounds(&mut win, "status-insight").expect("the chip").center();
+    let expanded = |win: &mut Win| testing::by_id(&mut win.visual, "status-insight").expanded();
+    assert!(testing::has_a_tip(&mut win.visual, chip));
+    assert_eq!(expanded(&mut win), Some(false));
+    press_chip(&mut win);
     assert!(has(&mut win, "Files being written") || has(&mut win, "Nothing is being written right now"));
+    assert!(!testing::has_a_tip(&mut win.visual, chip), "it would lie over the list");
+    assert_eq!(expanded(&mut win), Some(true));
     assert!(
         win.events.borrow().is_empty(),
         "pressing the chip opens the list, it doesn't leave the folder"
@@ -864,6 +1015,10 @@ fn beside_the_island_the_words_fold_to_two_lines_then_to_none_and_the_chip_to_it
     let one_line = bounds(&mut win, "status-counts").expect("the words").size.height;
     let whole = bounds(&mut win, "status-insight").expect("the chip").size.width;
 
+    // Bug: with less room than the sentence takes in German, it was cut at the size of what is selected.
+    beside(&mut win, 300.);
+    assert!(has(&mut win, "1 selected item · 100 B"));
+
     // Tight ends: the words start at the selection, on two lines no wider than the end; the chip says less.
     beside(&mut win, 100.);
     assert!(
@@ -888,6 +1043,56 @@ fn beside_the_island_the_words_fold_to_two_lines_then_to_none_and_the_chip_to_it
     let counts = bounds(&mut win, "status-counts");
     assert!(counts.is_none_or(|counts| counts.size.width == px(0.)), "{counts:?}");
     assert!(bounds(&mut win, "status-insight").is_none(), "no chip without room");
+}
+
+/// Bug: "3.0 GB · 1,204 files inside" ended in "1,2…" where there was no room for all of it, which is another number.
+#[gpui_kit::test]
+fn beside_the_island_no_number_of_the_words_is_cut(cx: &mut TestAppContext) {
+    use crate::components::shortened::drawn_instead;
+    let _guard = testing::lock();
+    let mut win = window(cx);
+    go(&mut win, "C:\\a");
+    with_explorer(&mut win, |e, cx| e.select_only(Some(Path::new("C:\\a\\sub")), cx));
+    wait(&mut win, 200);
+    // Of a folder that takes a while the numbers come more than once, and roll from one to the next.
+    answer(&mut win, 0, "C:\\a\\sub", Part::Inside(ins(400, GB, false)));
+    answer(&mut win, 0, "C:\\a\\sub", Part::Inside(ins(1204, 3 * GB, true)));
+    let size = format_size(3 * GB);
+    let few = format!("{size}…");
+    let mut drawn = |side, id: &'static str| {
+        beside(&mut win, side);
+        drawn_instead(&mut win.visual, id)
+    };
+    // Two lines: what is known of what is selected is the second.
+    assert_eq!(drawn(300., "status-known"), None, "all of it is there");
+    assert_eq!(drawn(140., "status-known").as_ref(), Some(&few));
+    // One line.
+    assert_eq!(drawn(600., "status-facts"), None);
+    let some = format!("3 items · 1 selected item · {few}");
+    assert_eq!(drawn(384., "status-facts"), Some(some));
+}
+
+/// What the end says of how the folder was read is whole in any room: where a part of it has none, it isn't there.
+#[gpui_kit::test]
+fn beside_the_island_no_part_of_how_the_folder_was_read_is_cut(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut win = window(cx);
+    go(&mut win, "C:\\a");
+    let mut widest = px(0.);
+    for side in (4_u8..30).map(|step| f32::from(step) * 16.) {
+        beside(&mut win, side);
+        let Some(button) = bounds(&mut win, "status-bar-details") else {
+            continue;
+        };
+        let bar = bounds(&mut win, "status-bar").expect("the bar");
+        assert!(
+            button.left() >= bar.right() - px(16. + side + 1.),
+            "side {side}: {button:?} in {bar:?}"
+        );
+        assert!(button.size.width >= widest, "with more room it says no less");
+        widest = button.size.width;
+    }
+    assert!(widest > px(100.), "it says something at last: {widest:?}");
 }
 
 /// Beside the island what is selected has a line of its own, and a folder's size comes under it a moment after
@@ -1035,7 +1240,7 @@ fn the_popover_looks_again_while_it_is_open_and_shows_what_windows_says_of_a_gro
     go(&mut win, "C:\\busy");
     change(&mut win, "C:\\busy");
     // Windows says the log has grown since the folder was read.
-    let now = glint_model::format::now_ms();
+    let now = now_ms();
     win.bar.update(&mut win.visual, |bar, _| {
         bar.stat_with(Arc::new(move |path| path.ends_with("log.txt").then_some((8_000, now))));
     });

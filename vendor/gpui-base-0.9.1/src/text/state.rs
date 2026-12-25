@@ -1239,7 +1239,8 @@ impl Render for TextViewState {
         // Built every frame, so everything in it is shared, not copied.
         let node_cx = NodeContext {
             offset: self.parsed_content.node_cx.offset,
-            link_refs: self.parsed_content.node_cx.link_refs.clone(),
+            // Glint: links by reference have their addresses already.
+            link_refs: Default::default(),
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
@@ -1255,6 +1256,7 @@ impl Render for TextViewState {
             reveal,
             body_font_size,
             base_rtl,
+            open_elements: Default::default(),
         };
 
         let content = v_flex()
@@ -1469,6 +1471,11 @@ fn parse_content(
         markdown_extensions: options.markdown_extensions.clone(),
         ..NodeContext::default()
     };
+    if options.append {
+        node_cx.open_elements = content.node_cx.open_elements.clone();
+        // Glint: appended text may refer to what was defined before it.
+        node_cx.link_refs = content.node_cx.link_refs.clone();
+    }
 
     // Re-parse the last block together with the appended text, so a block the
     // new text continues (an unclosed list, a fenced code block) is not split
@@ -1504,6 +1511,8 @@ fn parse_content(
         TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 
+    content.node_cx.open_elements = node_cx.open_elements;
+    content.node_cx.link_refs = node_cx.link_refs;
     if options.append {
         content.document.source =
             format!("{}{}", content.document.source, options.pending_text).into();

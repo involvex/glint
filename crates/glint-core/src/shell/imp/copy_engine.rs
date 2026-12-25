@@ -8,18 +8,18 @@ use crate::marks::carry::Uncarried;
 use crate::recycle::in_bin;
 use crate::shell::file_op::carry_to_copies;
 use glint_model::marks::Marks;
-use glint_model::paths::{into_text, share_name};
+use glint_model::paths::{into_text, name_there, path_key, same_path, share_name};
 use glint_win::shell::ShellItem;
 use glint_win::shell::copy_engine::{self, CopyEngine, Flags};
 use glint_win::shell::recycle_bin;
 use glint_win::text::is_misread;
 use glint_win::window::{self, Hwnd};
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
-use windows::Win32::Foundation::ERROR_INVALID_NAME;
 
 /// Visible top-level windows of this process.
 fn visible_windows() -> HashSet<Hwnd> {
@@ -78,19 +78,25 @@ impl Drop for Raising {
 ///
 /// # Errors
 ///
-/// `Error::Item` when Windows can't make an item of `path` (it isn't there, say), or would make one of another item: it
-/// drops the dots and spaces that end a name.
+/// `Error::Item` when Windows can't make an item of `path` (it isn't there, say), and `Error::LooseEnding` when it would
+/// make one of another item: it drops the dots and spaces that end a name.
 fn item(path: &Path) -> Result<ShellItem, Error> {
     if is_misread(path) {
-        return Err(Error::Item {
-            path: into_text(path),
-            error: windows::core::Error::from_hresult(ERROR_INVALID_NAME.to_hresult()).into(),
-        });
+        return Err(Error::LooseEnding(loose_name(path)));
     }
     ShellItem::from_path(path).map_err(|e| Error::Item {
         path: into_text(path),
         error: e.into(),
     })
+}
+
+/// The name for which Windows reads `path` as another's ([`is_misread`]): its own when that ends in a dot or a space, else
+/// that of a folder in it, which only a single dot at its end makes so.
+pub(in crate::shell) fn loose_name(path: &Path) -> String {
+    let mut names = path.iter().rev().map(into_text);
+    let own = names.next().filter(|name| name.ends_with(['.', ' ']));
+    own.or_else(|| names.find(|name| name.ends_with('.') && !name.ends_with("..")))
+        .unwrap_or_default()
 }
 
 /// A path's bytes without its trailing backslashes, to compare paths in memory.
@@ -102,22 +108,42 @@ fn trimmed(path: &Path) -> &[u8] {
     bytes
 }
 
-/// Whether `path` is in `dir`, with the folder's name in any ASCII case.
-fn parent_is(path: &Path, dir: &Path) -> bool {
-    path.parent()
-        .is_some_and(|parent| trimmed(parent).eq_ignore_ascii_case(trimmed(dir)))
+/// Whether `path` is in `dir`, with the folder's name in any case.
+pub(in crate::shell) fn parent_is(path: &Path, dir: &Path) -> bool {
+    path.parent().is_some_and(|parent| is_the_path(parent, dir))
+}
+
+/// Whether `path` and `other` are one path, in any case.
+pub(in crate::shell) fn is_the_path(path: &Path, other: &Path) -> bool {
+    match (path.to_str(), other.to_str()) {
+        (Some(path), Some(other)) => same_path(path, other),
+        _ => path == other,
+    }
 }
 
 /// The items an operation asks for, each by the path the shell has for it and as the caller gave it. The engine reports
 /// an item by the shell's path, which has each folder's long name where the caller's may have an 8.3 one
 /// (`C:\PROGRA~1`), and it reports every item inside the folders too.
 #[derive(Debug, Default)]
-struct Asked(HashMap<Vec<u8>, PathBuf>);
+struct Asked {
+    items: HashMap<Vec<u8>, PathBuf>,
+    /// The folders that go into one of their name, each with that one, by the paths the shell has for them: those asked for,
+    /// and those inside them. When that one isn't there yet, one of the folders before it in `going` brings it, and here is how
+    /// many those are; else 0.
+    merging: HashMap<(Vec<u8>, String), usize>,
+    /// The folders that a move has, in its order, by where they go.
+    going: HashMap<String, Vec<PathBuf>>,
+}
 
 impl Asked {
     /// A path's key: the same path in any ASCII case, with or without a trailing backslash, is one key.
     fn key(path: &Path) -> Vec<u8> {
         trimmed(path).to_ascii_lowercase()
+    }
+
+    /// The key of the item at `from` that goes to `to`, which has the name that was there in any case.
+    fn pair(from: &Path, to: &Path) -> (Vec<u8>, String) {
+        (Self::key(from), path_key(&into_text(to)))
     }
 
     /// The shell item for `path`, which the operation asks for.
@@ -131,9 +157,57 @@ impl Asked {
         Ok(made)
     }
 
+    /// The shell item for `path`, which is copied or moved into `folder` as `name`.
+    ///
+    /// # Errors
+    ///
+    /// `Error::Item` when Windows can't make an item of `path`.
+    fn item_into(
+        &mut self,
+        path: &Path,
+        folder: &ShellItem,
+        name: Option<&OsStr>,
+        kind: Transfer,
+    ) -> Result<ShellItem, Error> {
+        let made = self.item(path)?;
+        if let (Some(from), Some(folder), Some(name)) = (made.file_system_path(), folder.file_system_path(), name)
+            && is_folder(&from)
+        {
+            self.note_merging(from, folder.join(name), kind);
+        }
+        Ok(made)
+    }
+
+    /// Notes the folder `from` if there is a folder at `to`, where it goes, or an earlier one of a move brings one there, and
+    /// each folder inside it for which there is one too: Windows makes one of the two, without asking. The copies of folders
+    /// of one name are one folder, which Undo takes away whole, but what was moved goes back to where each was.
+    fn note_merging(&mut self, from: PathBuf, to: PathBuf, kind: Transfer) {
+        let mut left = vec![(from, to)];
+        while let Some((from, to)) = left.pop() {
+            let is_there = to.is_dir();
+            let pair = Self::pair(&from, &to);
+            let going = self.going.entry(pair.1.clone()).or_default();
+            let before = going.len();
+            if kind == Transfer::Move {
+                going.push(from.clone());
+            }
+            if !is_there && before == 0 {
+                continue;
+            }
+            let mut look_into =
+                |folder: &Path| left.extend(folders_in(folder).map(|name| (folder.join(&name), to.join(&name))));
+            look_into(&from);
+            if !is_there && before == 1 {
+                // The first one hasn't been looked into yet. What is in it goes before what is in this one.
+                look_into(&going[0]);
+            }
+            self.merging.insert(pair, if is_there { 0 } else { before });
+        }
+    }
+
     /// Notes `path` as asked for, by `shell`, the path the shell has for it, or by `path` itself when it has none.
     fn note(&mut self, path: &Path, shell: Option<&Path>) {
-        self.0
+        self.items
             .entry(Self::key(shell.unwrap_or(path)))
             .or_insert_with(|| path.to_path_buf());
     }
@@ -144,11 +218,63 @@ impl Asked {
         done.into_iter()
             .filter_map(|d| {
                 let along = || d.to.as_deref().is_some_and(in_bin).then_some(&d.from);
-                let from = self.0.get(&Self::key(&d.from)).or_else(along)?.clone();
+                let from = self.items.get(&Self::key(&d.from)).or_else(along)?.clone();
                 Some(Done { from, to: d.to })
             })
             .collect()
     }
+
+    /// What the engine `did`, in its order, as [`Asked::reported`] has it, but with what went into a folder that was there
+    /// already, one by one, in place of the folder that it came in. `None` when there was no such folder.
+    fn one_by_one(&self, did: &[copy_engine::Done]) -> Option<Vec<Done>> {
+        if self.merging.is_empty() {
+            return None;
+        }
+        let mut items = Vec::new();
+        let folders: HashSet<&Vec<u8>> = self.merging.keys().map(|(folder, _)| folder).collect();
+        // What has gone with all that is in it.
+        let mut whole: HashSet<Vec<u8>> = HashSet::new();
+        for done in did {
+            let has_gone = |folder: &PathBuf| folder.ancestors().any(|above| whole.contains(&Self::key(above)));
+            // One folder can go into several, and only some have one of its name. A skipped one went nowhere.
+            let merged = |from: &Path, to: Option<&Path>| {
+                let Some(to) = to else {
+                    return folders.contains(&Self::key(from));
+                };
+                let pair = Self::pair(from, to);
+                let going = || self.going.get(&pair.1).into_iter().flatten();
+                (self.merging.get(&pair)).is_some_and(|&before| before == 0 || going().take(before).any(has_gone))
+            };
+            if merged(&done.from, done.to.as_deref()) {
+                continue;
+            }
+            let folder = done.to.as_deref().and_then(Path::parent);
+            if done.from.parent().is_some_and(|from| merged(from, folder)) {
+                items.push(Done {
+                    from: done.from.clone(),
+                    to: done.to.clone(),
+                });
+            } else {
+                items.extend(self.reported(vec![done.clone()]));
+            }
+            if done.to.is_some() {
+                whole.insert(Self::key(&done.from));
+            }
+        }
+        Some(items)
+    }
+}
+
+/// Whether `path` is a folder itself. A link to one goes as the link.
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|item| item.is_dir())
+}
+
+/// The names of the folders in the folder `path`, without the links to one.
+fn folders_in(path: &Path) -> impl Iterator<Item = OsString> {
+    let items = std::fs::read_dir(path).into_iter().flatten().flatten();
+    let folders = items.filter(|item| item.file_type().is_ok_and(|kind| kind.is_dir()));
+    folders.map(|folder| folder.file_name())
 }
 
 /// Does the operation `op` with Windows' copy engine on a thread of its own, and carries the marks kept apart from the
@@ -161,7 +287,7 @@ pub(crate) fn file_op(owner: isize, op: FileOp) -> Result<Performed, Error> {
     // Marks kept beside the files or on this PC, and not in them, go where the items went (marks::carry). An
     // item in the Recycle Bin keeps its line where it was, for when it comes back.
     let transfer = match &op {
-        FileOp::Copy { .. } | FileOp::CopyInto { .. } => Some(Transfer::Copy),
+        FileOp::Copy { .. } | FileOp::CopyInto { .. } | FileOp::Sync { .. } => Some(Transfer::Copy),
         FileOp::Move { .. } | FileOp::Rename { .. } | FileOp::MoveBack { .. } => Some(Transfer::Move),
         FileOp::Delete { .. } | FileOp::Restore { .. } | FileOp::Purge { .. } => None,
     };
@@ -194,7 +320,7 @@ pub(crate) fn file_op(owner: isize, op: FileOp) -> Result<Performed, Error> {
         _ => Vec::new(),
     };
     let inside = inner::read_before_move(&going, &inner::same_volume, &crate::marks::carry::taken);
-    let mut performed = in_sta(move || perform(owner, op))??;
+    let (mut performed, one_by_one) = in_sta(move || perform(owner, op))??;
     if transfer == Some(Transfer::Copy) {
         // The folders inside the originals, still there, give theirs to the copies' folders.
         performed.uncarried = carry_to_copies(&performed.items);
@@ -218,6 +344,9 @@ pub(crate) fn file_op(owner: isize, op: FileOp) -> Result<Performed, Error> {
             &crate::marks::carry::taken,
             &crate::marks::carry::given,
         ));
+    }
+    if let Some(items) = one_by_one {
+        performed.items = items;
     }
     Ok(performed)
 }
@@ -266,15 +395,19 @@ fn records_to_forget<'a>(items: &'a [Done], exists: &dyn Fn(&Path) -> bool) -> V
     items.filter(|item| !exists(item)).collect()
 }
 
-/// The engine's flags for a delete. Windows always asks before it deletes for good. A recycle that doesn't ask, as in
-/// Explorer, still warns about an item that can't be recycled.
+/// The engine's flags for a delete. A recycle that doesn't ask, as in Explorer, still warns about an item that can't be
+/// recycled.
 fn delete_flags(how: Deleting, confirm: Confirmation) -> Flags {
-    match (how, confirm) {
-        (Deleting::ForGood, _) => Flags::NONE,
-        (Deleting::ToRecycleBin, Confirmation::Ask) => Flags::ALLOW_UNDO | Flags::RECYCLE_ON_DELETE,
-        (Deleting::ToRecycleBin, Confirmation::Skip) => {
-            Flags::ALLOW_UNDO | Flags::RECYCLE_ON_DELETE | Flags::NO_CONFIRMATION | Flags::WANT_NUKE_WARNING
-        }
+    let recycle = Flags::ALLOW_UNDO | Flags::RECYCLE_ON_DELETE;
+    let how = match (how, confirm) {
+        (Deleting::ForGood, Confirmation::Ask) => return Flags::NONE,
+        (Deleting::ForGood, Confirmation::Skip) => return Flags::NO_CONFIRMATION,
+        (Deleting::ToRecycleBin, _) => recycle,
+        (Deleting::ToRecycleBinAlone, _) => recycle | Flags::NO_CONNECTED_ELEMENTS,
+    };
+    match confirm {
+        Confirmation::Ask => how,
+        Confirmation::Skip => how | Flags::NO_CONFIRMATION | Flags::WANT_NUKE_WARNING,
     }
 }
 
@@ -285,19 +418,23 @@ fn delete_flags(how: Deleting, confirm: Confirmation) -> Flags {
 ///
 /// When an item can't be found, a folder can't be made, or the copy engine refuses an item.
 fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Error> {
-    let restoring = matches!(op, FileOp::Restore { .. });
     match op {
         FileOp::MoveBack { items } | FileOp::Restore { items, .. } => {
             engine.set_flags(Flags::ALLOW_UNDO | Flags::NO_CONFIRM_MKDIR)?;
-            for back in &items {
-                // As File Explorer restores: into the folder it was deleted from, made again if it's gone.
-                if restoring && !back.folder.exists() {
+            // Each item is looked up first: when one isn't there, no folder is made for the others.
+            let found: Vec<ShellItem> = items
+                .iter()
+                .map(|back| asked.item(&back.path))
+                .collect::<Result<_, _>>()?;
+            for (back, found) in items.iter().zip(&found) {
+                // As File Explorer restores: into the folder it was in, made again if it's gone.
+                if !back.folder.exists() {
                     std::fs::create_dir_all(&back.folder).map_err(|error| Error::Folder {
                         path: into_text(&back.folder),
                         error,
                     })?;
                 }
-                engine.move_item(&asked.item(&back.path)?, &item(&back.folder)?, Some(&back.name))?;
+                engine.move_item(found, &item(&back.folder)?, Some(&back.name))?;
             }
         }
         FileOp::Purge { paths } => {
@@ -306,10 +443,12 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
                 engine.delete_item(&asked.item(path)?)?;
             }
         }
-        FileOp::CopyInto { items } => {
+        FileOp::CopyInto { items } | FileOp::Sync { items } => {
             engine.set_flags(Flags::ALLOW_UNDO | Flags::NO_CONFIRM_MKDIR)?;
             for each in &items {
-                engine.copy_item(&asked.item(&each.path)?, &item(&each.folder)?, Some(&each.name))?;
+                let folder = item(&each.folder)?;
+                let found = asked.item_into(&each.path, &folder, Some(&each.name), Transfer::Copy)?;
+                engine.copy_item(&found, &folder, Some(&each.name))?;
             }
         }
         FileOp::Copy { sources, dest } => {
@@ -323,8 +462,13 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
             engine.set_flags(Flags::ALLOW_UNDO | Flags::NO_CONFIRM_MKDIR | rename)?;
             let folder = item(&dest)?;
             for source in &sources {
+                let found = if duplicate {
+                    asked.item(source)?
+                } else {
+                    asked.item_into(source, &folder, name_there(source), Transfer::Copy)?
+                };
                 // By itself, Windows would call a share's copy "photos (nas)".
-                engine.copy_item(&asked.item(source)?, &folder, share_name(source))?;
+                engine.copy_item(&found, &folder, share_name(source))?;
             }
         }
         FileOp::Move { sources, dest } => {
@@ -335,7 +479,8 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
             engine.set_flags(Flags::ALLOW_UNDO | Flags::NO_CONFIRM_MKDIR)?;
             let folder = item(&dest)?;
             for source in &sources {
-                engine.move_item(&asked.item(source)?, &folder, None)?;
+                let found = asked.item_into(source, &folder, name_there(source), Transfer::Move)?;
+                engine.move_item(&found, &folder, None)?;
             }
         }
         FileOp::Delete { paths, how, confirm } => {
@@ -353,31 +498,33 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
 }
 
 /// Does one file operation with the shell's own copy engine, its progress and its questions, on a thread in a
-/// single-threaded apartment (`in_sta`).
+/// single-threaded apartment (`in_sta`). Gives what became of the items asked for, which their marks go by, and
+/// [`Asked::one_by_one`] of it.
 ///
 /// # Errors
 ///
 /// When an item can't be found, a folder can't be made, or the copy engine fails or refuses an item. Declining a
 /// question isn't an error: the result says it wasn't completed.
-fn perform(owner: isize, op: FileOp) -> Result<Performed, Error> {
+fn perform(owner: isize, op: FileOp) -> Result<(Performed, Option<Vec<Done>>), Error> {
     // Either way, what's left of an item in the Recycle Bin is its `$I` record, which goes too.
     let restoring = matches!(op, FileOp::Restore { .. });
     let purging = matches!(op, FileOp::Purge { .. });
     let recycling = matches!(
         op,
         FileOp::Delete {
-            how: Deleting::ToRecycleBin,
+            how: Deleting::ToRecycleBin | Deleting::ToRecycleBinAlone,
             ..
         }
     );
     let engine = CopyEngine::new((owner != 0).then_some(Hwnd::from_raw(owner)))?;
     let mut asked = Asked::default();
     if !queue(&engine, op, &mut asked)? {
-        return Ok(Performed {
+        let nothing = Performed {
             completed: true,
             items: Vec::new(),
             uncarried: Vec::new(),
-        });
+        };
+        return Ok((nothing, None));
     }
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let raiser = raise_new_dialogs(done.clone());
@@ -388,6 +535,7 @@ fn perform(owner: isize, op: FileOp) -> Result<Performed, Error> {
     // It only brings the dialogs to the front: if it panicked, the operation's own result still stands.
     let _ = raiser.join();
     let outcome = performed?;
+    let one_by_one = asked.one_by_one(&outcome.done);
     let items = asked.reported(outcome.done);
     if restoring || purging {
         let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();
@@ -398,16 +546,55 @@ fn perform(owner: isize, op: FileOp) -> Result<Performed, Error> {
     if restoring || purging || recycling {
         recycle_bin::update_icon();
     }
-    Ok(Performed {
+    let performed = Performed {
         completed: outcome.completed,
         items,
         uncarried: Vec::new(),
-    })
+    };
+    Ok((performed, one_by_one))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_that_windows_would_misread_is_told() {
+        for (path, name) in [
+            (r"C:\a\foo ", "foo "),
+            (r"C:\a.\foo.", "foo."),
+            // Of a folder inside a path Windows takes off a single dot, but no space and no three dots.
+            (r"C:\etc.\more...\foo \b", "etc."),
+        ] {
+            assert!(is_misread(Path::new(path)), "{path}");
+            assert_eq!(loose_name(Path::new(path)), name);
+        }
+    }
+
+    /// Of the folders before it, only one that has a folder of the name in it brings that one: when it stays, the folder in
+    /// this one goes whole.
+    #[test]
+    fn a_folder_goes_into_one_that_an_earlier_folder_brings() {
+        let scratch = crate::testing::Scratch::new("brought");
+        let at = |name: &str| scratch.path().join(name);
+        for folder in ["a\\sub", "b\\sub\\Über", "c\\sub\\über", "to"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        let mut asked = Asked::default();
+        for from in ["a", "b", "c"] {
+            asked.note_merging(at(from).join("sub"), at("to\\sub"), Transfer::Move);
+        }
+        let expected = [
+            ("b\\sub", "sub", 1),
+            ("c\\sub", "sub", 2),
+            ("c\\sub\\über", "sub\\über", 1),
+        ];
+        let expected = expected.map(|(from, to, before)| (Asked::pair(&at(from), &at("to").join(to)), before));
+        assert_eq!(asked.merging, HashMap::from(expected));
+        // Each by its own name on the disk, as Windows tells of it.
+        let deep = path_key(&into_text(at("to\\sub\\über")));
+        assert_eq!(asked.going[&deep], [at("b\\sub\\Über"), at("c\\sub\\über")]);
+    }
 
     /// The engine's report that an item went to `D:\copies`.
     fn copied(from: &str) -> copy_engine::Done {
@@ -549,16 +736,21 @@ mod tests {
     }
 
     #[test]
-    fn windows_asks_before_a_delete_for_good_and_before_a_recycle_only_when_told_to() {
-        for confirm in [Confirmation::Ask, Confirmation::Skip] {
-            assert_eq!(delete_flags(Deleting::ForGood, confirm), Flags::NONE);
-        }
-        let recycle = Flags::ALLOW_UNDO | Flags::RECYCLE_ON_DELETE;
-        assert_eq!(delete_flags(Deleting::ToRecycleBin, Confirmation::Ask), recycle);
+    fn windows_asks_before_a_delete_only_when_told_to_and_warns_of_what_it_cant_recycle() {
+        assert_eq!(delete_flags(Deleting::ForGood, Confirmation::Ask), Flags::NONE);
         assert_eq!(
-            delete_flags(Deleting::ToRecycleBin, Confirmation::Skip),
-            recycle | Flags::NO_CONFIRMATION | Flags::WANT_NUKE_WARNING
+            delete_flags(Deleting::ForGood, Confirmation::Skip),
+            Flags::NO_CONFIRMATION
         );
+        let recycle = Flags::ALLOW_UNDO | Flags::RECYCLE_ON_DELETE;
+        let alone = recycle | Flags::NO_CONNECTED_ELEMENTS;
+        for (how, flags) in [(Deleting::ToRecycleBin, recycle), (Deleting::ToRecycleBinAlone, alone)] {
+            assert_eq!(delete_flags(how, Confirmation::Ask), flags);
+            assert_eq!(
+                delete_flags(how, Confirmation::Skip),
+                flags | Flags::NO_CONFIRMATION | Flags::WANT_NUKE_WARNING
+            );
+        }
     }
 
     #[test]

@@ -2,23 +2,31 @@
 //! screen.
 
 use super::layout::Dates;
-use super::{FileList, Frame, InsideInfo, Track};
-use crate::components::file_grid::thumbnail::thumbnail_square;
-use crate::components::menus::{on_disk, tooltip_under};
+use super::name_line::name_line;
+use super::{Added, FileList, Frame, InsideInfo, NameClick, Track};
+use crate::components::file_grid::labeled_folder;
+use crate::components::file_grid::thumbnail::{Face, picture_of, thumbnail_square};
+use crate::components::held_files::spring_bar;
+use crate::components::menus::{on_disk, tooltip_if_cut, tooltip_under};
+use crate::components::preview::Found;
 use crate::components::row_facts::{Media, MediaCells, media_cells};
-use crate::dialogs::tags::{tag_color, tag_dots};
+use crate::dialogs::tags::{label_color, tag_color, tag_dots};
 use crate::explorer::{HitLine, Line};
+use crate::kit::label_and_value;
 use crate::kit::prelude::*;
-use crate::theme::{self, Tailwind, Tokens};
+use crate::plugins::draw::{sign, sign_words};
+use crate::theme::{self, Region, Tailwind, Tokens, region};
 use crate::{i18n, t};
 use glint_model::columns::ColumnId;
-use glint_model::entries::{CloudState, FileEntry, attr, cloud_state, is_hidden, is_locked};
+use glint_model::entries::{CloudState, FileEntry, attr, cloud_state, is_hidden, is_link, is_locked};
 use glint_model::file_types::{kind_of, push_type_label, type_label};
 use glint_model::format::{format_date_shared, format_day_shared, format_full_date, format_size, plural};
 use glint_model::groups::GroupHeader;
 use glint_model::marks::{Label, Marks, comment_brief, shown};
 use glint_model::num::{nearest_f32, nearest_f64, saturating_u32};
 use glint_model::paths::{into_text, parent_path};
+use glint_model::plugins::value::Value;
+use glint_model::style;
 use gpui_kit::{HighlightStyle, StyledText};
 use std::collections::HashMap;
 use std::path::Path;
@@ -32,16 +40,22 @@ use marks::{RowMarks, comment_cell, label_cell, note_mark, tags_cell};
 #[cfg(test)]
 pub(super) use marks::{chips_fit, first_line};
 pub(super) use marks::{describe_marked, row_marks};
-use values::{date_cell, group_header, header_count, hit_parts, said_cell, size_cell, taken_cell, text_cell};
+pub(super) use values::header_count;
+use values::{added_cell, date_cell, found_at, hit_parts, place_of, said_cell, size_cell, taken_cell, text_cell};
 
-/// The height of a line, 1.875 rem (30 px at the usual size): a 28 px highlight with a pixel of air above and
-/// below, so rows selected together read as rows, not as one slab.
-pub const ROW_HEIGHT: Rems = rems(2.);
+/// The height of a line, 2 rem (32 px at the usual size): a 30 px highlight with a pixel of air above and below, so rows
+/// selected together read as rows, not as one slab. A line that is a card is higher, by the gap to the next.
+pub const ROW_HEIGHT: theme::size::Row = theme::size::Row::of_file(2.);
 /// The air between a line's edge and its highlight, at the sides.
 const INSET: Pixels = px(6.);
 /// [`INSET`] for the list's tests, which measure the label's wash against it.
 #[cfg(test)]
 pub(super) const ROW_INSET: Pixels = INSET;
+/// The air above a line's highlight, and under it: what sets rows apart that are selected together, or each on a card.
+fn air(apart: style::Rows) -> Pixels {
+    if apart == style::Rows::Cards { px(2.) } else { px(1.) }
+}
+
 /// How far into its line a row's picture starts: past the inset, the highlight's border and its padding.
 pub(super) const PICTURE_AT: Pixels = px(12.);
 /// An item modified within the last hour gets a dot in its date.
@@ -88,6 +102,15 @@ pub(super) fn lock_reason(entry: &FileEntry) -> SharedString {
         t!("Password-protected")
     } else {
         t!("Compressed in a way Glint can't read")
+    }
+}
+
+/// What the mark of a symbolic link, a junction or a drive mounted in a folder says.
+pub(crate) fn link_words(entry: &FileEntry) -> SharedString {
+    if entry.dir {
+        t!("A link to another folder or drive")
+    } else {
+        t!("A link to another file")
     }
 }
 
@@ -158,7 +181,7 @@ impl FileList {
             Line::Header(index, header) => match frame.rows.sections() {
                 // A search's two parts: what it found by name, and inside files.
                 Some(sections) => Self::section_header(frame, header, index, index == sections.inside, t, cx),
-                None => group_header(header, index, t),
+                None => Self::group_title(header, index, t, cx),
             },
             Line::Hit(at) => Self::hit_element(frame, t, line, at, cx),
             Line::Blank => div().h(ROW_HEIGHT).into_any_element(),
@@ -179,14 +202,18 @@ impl FileList {
         // Pressed, the line is what the preview of its file shows; double-pressed, it is where the editor opens.
         // A "more" line is for opening the rest of the lines instead. The search inside files names files by
         // their paths as text, and so do these.
-        let spot = hit
-            .line
-            .filter(|_| at.more == 0)
-            .map(|line| (into_text(entry.path.clone()), line));
+        let found = (at.more == 0).then_some(hit).and_then(found_at);
+        let spot = found.map(|at| Found {
+            path: into_text(entry.path.clone()),
+            at,
+        });
         let expands = (at.more > 0).then(|| into_text(entry.path.clone()));
         // Under the name: past the row's inset, its padding, the icon and the gap after it.
         let indent = INSET + px(6.) + rems(1.).to_pixels(px(frame.box_px)) + px(8.);
         let (place, body, said) = hit_parts(hit, at.more, &mono, t);
+        // The place that takes the most room is most often the last one's. With it in each of them, the lines of a file
+        // all begin under each other.
+        let last = frame.rows.hits(row).last().map(place_of).unwrap_or_default();
         let fill = row_start()
             .id(("file-hit-fill", line))
             .size_full()
@@ -204,14 +231,17 @@ impl FileList {
                 }
             })
             .child(
-                div()
-                    .w(rems(2.75))
+                col()
+                    .id(("file-hit-place", line))
                     .flex_none()
-                    .truncate()
+                    .min_w(rems(2.75))
+                    .max_w(relative(0.5))
                     .text_end()
                     .when(hit.label.is_none(), |d| d.font_family(mono))
                     .text_color(t.muted_foreground.opacity(0.6))
-                    .child(place),
+                    .test_support()
+                    .child(div().truncate().child(place))
+                    .child(div().h_0().truncate().child(last)),
             )
             .child(body);
         // The line that ties a file's lines to its row, under the middle of its icon.
@@ -297,7 +327,10 @@ impl FileList {
                     .child(name),
             )
             .child(div().text_color(t.muted_foreground).child(counted))
-            .children((inside && info.limited).then(|| div().text_color(t.warning).child(t!("stopped at the limit"))))
+            .children((inside && info.limited).then(|| {
+                let ink = theme::Tone::Amber.bar_text(t.dark);
+                div().text_color(ink).child(t!("stopped at the limit"))
+            }))
             .children(running.then(|| {
                 row_start()
                     .gap(space(1.5))
@@ -325,11 +358,40 @@ impl FileList {
             .into_any_element()
     }
 
-    /// An item's row: its icon and name, then a cell for every column the list is wide enough for.
+    /// An item's row. One that is marked with a whole color is made in the colors that go with that.
     fn row_element(&self, frame: &Frame, t: &Tokens, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(entry) = frame.rows.get(i) else {
             return div().h(ROW_HEIGHT).into_any_element();
         };
+        let on_mark = theme::marks_are_solid(cx)
+            && !frame.inactive
+            && frame.selected.contains(&entry.path)
+            && frame.drop_row.as_deref() != Some(entry.path.as_path());
+        if on_mark {
+            return region::on(Region::Mark, || {
+                let t = theme::tokens(cx).clone();
+                self.item_row(frame, &t, (i, entry), cx)
+            })
+            .into_any_element();
+        }
+        if frame.apart == style::Rows::Cards && theme::on_card(cx) == Region::Card {
+            return region::on(Region::Card, || {
+                let t = theme::tokens(cx).clone();
+                self.item_row(frame, &t, (i, entry), cx)
+            })
+            .into_any_element();
+        }
+        self.item_row(frame, t, (i, entry), cx)
+    }
+
+    /// An item's row: its icon and name, then a cell for every column the list is wide enough for.
+    fn item_row(
+        &self,
+        frame: &Frame,
+        t: &Tokens,
+        (i, entry): (usize, &FileEntry),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = frame.selected.contains(&entry.path);
         let focused = frame.focus_path.as_deref() == Some(entry.path.as_path());
         let flashed = frame.flashed.contains(&entry.path);
@@ -396,12 +458,12 @@ impl FileList {
             .when(row.fill == Fill::Easing, |fill| {
                 fill.child(super::calm::easing_fill(
                     ("file-row-select", (frame.fresh_turn << 24) | i),
-                    theme::selected_fill(cx, false),
-                    theme::size::RADIUS_ROW,
+                    theme::selected_mark(false, cx).fill,
+                    theme::size::RADIUS_ROW.now(),
                 ))
             })
             .child(name_cell);
-        let fill = track_cells(fill, &row, &read, &text);
+        let fill = track_cells(fill, &row, &read, &text, cx);
         let fill = Self::lego_badge(fill, &row, cx);
         let fill = row_state(fill, &row, cx);
         let fill =
@@ -440,27 +502,33 @@ impl FileList {
         // over (see `drop_path`) is tinted and outlined.
         let dim = is_dim(entry, frame.cut.contains(&entry.path));
         let dragged = frame.dragging.contains(&entry.path);
+        let air = air(frame.apart);
         let mut line = div()
             .id(("file-row", i))
             .role(Role::ListBoxOption)
             .aria_label(entry.name.clone())
             .when(frame.a11y_active, |line| {
-                line.aria_description(describe_marked(
-                    entry,
-                    &text.size_text,
-                    &format_date_shared(entry.modified, frame.now, i18n::language()),
-                    &read.media,
-                    read.marked.as_ref(),
-                ))
+                line.aria_description(described(row, read, text))
             })
             .aria_selected(selected)
-            .aria_position_in_set(i + 1)
-            .aria_size_of_set(frame.rows.len())
+            .aria_position_in_set(i)
             .w_full()
             .h(ROW_HEIGHT)
             .flex_none()
             .px(INSET)
-            .py(px(1.))
+            .py(air)
+            // Ruled, as a ledger is: a hairline under each.
+            .when(frame.apart == style::Rows::Ruled, |line| {
+                line.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(INSET)
+                        .right(INSET)
+                        .h(px(1.))
+                        .bg(theme::ruling(row.t)),
+                )
+            })
             // The label's wash: a rounded fill inside the line, as the highlight is, and drawn before it, so the
             // pointer's fill lies over it. A selected row and the folder dropped on show their one fill alone:
             // their tints are fainter than a wash, which would read as the state (a label is not a state).
@@ -473,8 +541,8 @@ impl FileList {
                         div()
                             .id(("file-row-wash", i))
                             .absolute()
-                            .top(px(1.))
-                            .bottom(px(1.))
+                            .top(air)
+                            .bottom(air)
                             .left(INSET)
                             .right(INSET)
                             .rounded(theme::size::RADIUS_ROW)
@@ -521,10 +589,16 @@ impl FileList {
         } else {
             media_cells(entry, facts.media_of(&frame.facts_key, entry))
         };
+        let columns = self.columns.read(cx);
+        let value = |added: &Added| {
+            let value = columns.value(&frame.facts_key, added.of, &entry.path);
+            value.cloned().unwrap_or(Value::Nothing)
+        };
         RowRead {
             marked,
             tag_dots,
             media,
+            added: frame.added.iter().map(value).collect(),
         }
     }
 
@@ -532,19 +606,26 @@ impl FileList {
     /// then the name, or the box it is renamed in, and what is said of the item after it.
     fn name_cell(&self, row: &RowCtx, read: &mut RowRead, cx: &mut Context<Self>) -> Stateful<Div> {
         let RowCtx { frame, entry, i, t, .. } = *row;
-        let kind = kind_of(entry);
         let renaming = frame.renaming.as_deref() == Some(entry.path.as_path());
-        let mark = match self.look_of(frame, entry, cx) {
-            Some(look) => thumbnail_square(&look, kind, frame.box_px, frame.box_px, false, cx).into_any_element(),
-            None => match entry
-                .dir
-                .then(|| self.explorer.read(cx).known_id_of(&entry.path))
-                .flatten()
-            {
-                Some(known) => crate::art::known_folder(known, px(frame.box_px), cx).into_any_element(),
-                None => crate::art::kind(kind, px(frame.box_px), cx).into_any_element(),
-            },
-        };
+        let known = entry
+            .dir
+            .then(|| self.explorer.read(cx).known_id_of(&entry.path))
+            .flatten();
+        let across = px(frame.box_px);
+        let mark = match (self.look_of(frame, entry, cx), known) {
+            (Some(look), _) => {
+                let face = Face::of(entry, across, cx);
+                thumbnail_square(&look, &face, frame.box_px, frame.box_px, false, cx)
+            }
+            (None, Some(known)) => crate::art::known_folder(known, across, cx),
+            // A folder is in the color of its label.
+            (None, None) if entry.dir => {
+                let label = read.marked.as_ref().and_then(|marked| marked.label.as_ref());
+                labeled_folder(label.map(|label| label.tone), &[], across, cx)
+            }
+            (None, None) => picture_of(entry, across, cx),
+        }
+        .into_any_element();
         // The grid has just given way to the list: the picture is on its way from its tile.
         let flying = frame
             .morph
@@ -554,19 +635,19 @@ impl FileList {
             Some((from, along)) => crate::stage::flown(mark, from, None, along).into_any_element(),
             None => mark,
         };
-        // The name as drawn, which is also its tooltip's text (so one string serves both).
-        let name_text = isolate(entry.name.clone());
-        let name_tip = name_text.clone();
-        let mut name_cell = row_start()
-            .id(("file-list-name", i))
-            .gap(space(2.))
-            .flex_1()
-            .min_w_0()
-            .child(mark)
-            .tooltip(move |window, cx| tooltip_under(name_tip.clone(), window, cx));
-        name_cell = match self.rename.as_ref().filter(|_| renaming) {
-            Some(rename) => name_cell.child(Self::rename_input(rename, cx)),
-            None => name_cell.child(div().min_w_0().truncate().child(name_text)),
+        let list = cx.entity();
+        let mut name_cell = row_start().id(("file-list-name", i)).gap(space(2.)).flex_1().min_w_0();
+        name_cell = if let Some(rename) = self.rename.as_ref().filter(|_| renaming) {
+            name_cell.child(mark).child(Self::rename_input(rename, cx))
+        } else {
+            let (name, tip) = name_line(entry.name.clone().into(), move |cx, away| {
+                let rows = &list.read(cx).frame.rows;
+                Some(rows.get(i.checked_add_signed(away)?)?.name.as_str())
+            });
+            let name = name
+                .when_some(theme::name_tone(kind_of(entry), cx), Styled::text_color)
+                .when(row.alone(), |name| NameClick::on(&self.name_click, &entry.path, name));
+            name_cell.tooltip(tip).child(Self::held_by(mark, name, cx))
         };
         // A comment: a small note mark after the name, which gives way before the name does.
         if let Some(comment) = read.marked.as_ref().and_then(|marked| marked.comment.clone()) {
@@ -582,6 +663,11 @@ impl FileList {
                 cx,
             ));
         }
+        let signs = frame.signs.on(&entry.name).into_iter().enumerate();
+        name_cell = name_cell.children(signs.map(|(nth, mark)| {
+            let id = SharedString::from(format!("file-list-sign-{i}-{nth}"));
+            sign(id.into(), mark, rems(0.625), t)
+        }));
         if let Some(dots) = read.tag_dots.take() {
             name_cell = name_cell.child(dots);
         }
@@ -600,6 +686,21 @@ impl FileList {
             name_cell = name_cell.child(div().flex_1().min_w_0()).child(peek_cell(i, peek, t));
         }
         name_cell
+    }
+
+    /// The icon and the name, by which an unselected item is dragged. That is the name itself with a few pixels around it,
+    /// which take no room of the cell's, and not the rest of its column. The press comes here before the row hears of it.
+    fn held_by(mark: AnyElement, name: Div, cx: &mut Context<Self>) -> Div {
+        row_start()
+            .gap(space(2.))
+            .min_w_0()
+            .py(space(1.))
+            .my(-space(1.))
+            .pe(1.)
+            .me(-1.)
+            .child(mark)
+            .child(name)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.on_name = true))
     }
 
     /// File Lego: the ring filling while the pointer dwells on this file, then the pill saying what the drop does.
@@ -634,7 +735,7 @@ impl FileList {
         let line = line
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.row_down(i, event, window, cx)),
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.row_pressed(i, event, window, cx)),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -659,6 +760,7 @@ impl FileList {
         }));
         crate::components::hop::mark(line, || {
             let (list, path) = (cx.entity().downgrade(), entry.path.clone());
+            let (picking, picked, item) = (list.clone(), path.clone(), path.clone());
             crate::components::hop::Mark::new(
                 crate::components::hop::Kind::Row,
                 cx.entity_id().as_u64(),
@@ -671,6 +773,9 @@ impl FileList {
                     .ok();
                 },
             )
+            .picks(item, move |window, cx| {
+                picking.update(cx, |this, cx| this.pick(&picked, window, cx)).ok();
+            })
         })
     }
 }
@@ -688,6 +793,13 @@ struct RowCtx<'a> {
     fill: Fill,
 }
 
+impl RowCtx<'_> {
+    /// Whether its item is all that is selected, in the pane the keyboard is in.
+    fn alone(&self) -> bool {
+        self.selected && self.focused && self.frame.selected.len() == 1 && !self.frame.inactive
+    }
+}
+
 /// How the row's fill starts: a row selected just now eases its in, and the folder files are dropped on is tinted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fill {
@@ -701,6 +813,8 @@ struct RowRead {
     marked: Option<RowMarks>,
     tag_dots: Option<AnyElement>,
     media: MediaCells,
+    /// What each of the frame's columns of plugins has for it.
+    added: Vec<Value>,
 }
 
 /// The words a row's cells say.
@@ -714,46 +828,64 @@ struct RowText {
     hot: bool,
 }
 
-/// What follows an item's name when it says more: a cloud state, or why it can't be read.
-fn status_marks(mut name_cell: Stateful<Div>, row: &RowCtx) -> Stateful<Div> {
+/// What follows an item's name when it says more: a cloud state, why it can't be read, or that it is a link.
+fn status_marks(name_cell: Stateful<Div>, row: &RowCtx) -> Stateful<Div> {
     let RowCtx { entry, i, t, .. } = *row;
-    if let Some(state) = cloud_state(entry) {
-        let (name, label, color) = cloud_mark(state, t);
-        name_cell = name_cell.child(
-            div()
-                .id(("file-list-cloud", i))
-                .role(Role::Image)
-                .aria_label(label)
-                .flex_none()
-                .child(icon(name).size(rems(0.875)).text_color(color))
-                .test_support(),
-        );
-    }
-    if is_locked(entry) {
+    let mark = |id: &'static str, (sign, label, color): (IconName, SharedString, Hsla)| {
+        div()
+            .id((id, i))
+            .role(Role::Image)
+            .aria_label(label.clone())
+            .flex_none()
+            .tooltip(move |window, cx| tooltip_under(label.clone(), window, cx))
+            .child(icon(sign).size(rems(0.875)).text_color(color))
+            .test_support()
+    };
+    let lock = is_locked(entry).then(|| {
         // A key for a password, a crossed-out file for what Glint can't read.
-        let mark = if entry.attrs & attr::ENCRYPTED != 0 {
+        let sign = if entry.attrs & attr::ENCRYPTED != 0 {
             IconName::KeyRound
         } else {
             IconName::FileX
         };
-        let label = lock_reason(entry);
-        name_cell = name_cell.child(
-            div()
-                .id(("file-list-lock", i))
-                .role(Role::Image)
-                .aria_label(label)
-                .flex_none()
-                .child(icon(mark).size(rems(0.875)).text_color(t.warning))
-                .test_support(),
-        );
-    }
+        (sign, lock_reason(entry), t.warning)
+    });
+    let link = is_link(entry).then(|| (IconName::Link, link_words(entry), t.muted_foreground));
     name_cell
+        .children(cloud_state(entry).map(|state| mark("file-list-cloud", cloud_mark(state, t))))
+        .children(lock.map(|lock| mark("file-list-lock", lock)))
+        .children(link.map(|link| mark("file-list-link", link)))
+}
+
+/// What a row says besides its name, for a screen reader.
+fn described(row: &RowCtx, read: &RowRead, text: &RowText) -> SharedString {
+    let RowCtx { frame, entry, .. } = *row;
+    let date = format_date_shared(entry.modified, frame.now, i18n::language());
+    let own = describe_marked(entry, &text.size_text, &date, &read.media, read.marked.as_ref());
+    let signs = frame.signs.on(&entry.name);
+    if frame.added.is_empty() && signs.is_empty() {
+        return own;
+    }
+    let added = frame.added.iter().zip(&read.added);
+    let added = added
+        .filter(|(_, value)| !value.is_nothing())
+        .map(|(added, value)| label_and_value(&added.name, &value.words()));
+    let signs = signs.into_iter().map(sign_words);
+    let parts: Vec<SharedString> = std::iter::once(own).chain(signs).chain(added).collect();
+    i18n::join(&parts, i18n::Separator::Comma).into()
+}
+
+/// What stands between numbers and the words after them, in the header and in every row: nothing, with the row's gap on both
+/// of its sides.
+pub(super) fn apart() -> Div {
+    div().flex_none()
 }
 
 /// A cell for every column the list is wide enough for, after the name's.
-fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &RowText) -> Stateful<Div> {
+fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &RowText, cx: &App) -> Stateful<Div> {
     let RowCtx { frame, entry, i, t, .. } = *row;
     let (media, marked) = (&read.media, read.marked.as_ref());
+    let mut added = frame.added.iter().zip(&read.added);
     for track in &frame.tracks {
         fill = match *track {
             Track::Name => fill,
@@ -782,7 +914,11 @@ fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &Row
                         .tooltip(move |window, cx| tooltip_under(title.clone(), window, cx)),
                 )
             }
-            Track::Column { id, width } => fill.child(match id {
+            Track::Column {
+                id,
+                width,
+                apart: is_apart,
+            } => fill.children(is_apart.then(apart)).child(match id {
                 ColumnId::Modified => date_cell(
                     i,
                     width,
@@ -791,7 +927,7 @@ fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &Row
                     text.hot,
                     t,
                 ),
-                ColumnId::Type => text_cell(width, type_label(entry), false, t),
+                ColumnId::Type => said_cell(("file-list-type", i), width, type_label(entry), t),
                 // What photos, videos and songs say about themselves, empty until read.
                 ColumnId::Taken => taken_cell(i, width, media, t),
                 ColumnId::Dimensions => text_cell(width, media.dimensions.clone(), false, t),
@@ -804,15 +940,20 @@ fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &Row
                 // `box_px` is 1.25 rem: the text size's rem, for the chips' estimated widths.
                 ColumnId::Tags => tags_cell(i, width, marked, frame.box_px / 1.25, t),
                 ColumnId::Comment => comment_cell(i, width, marked, t),
+                // They come in the order of the tracks.
+                ColumnId::Plugin(_) => match added.next() {
+                    Some((added, value)) => added_cell(i, width, (added, value), frame.now, t, cx),
+                    None => text_cell(width, String::new(), false, t),
+                },
             }),
         };
     }
     fill
 }
 
-/// The row's state: the folder files will go into is tinted and outlined, a selected row takes the selection's fill
+/// The row's state: the folder files will go into is tinted and outlined, a selected row takes the selection's mark
 /// (a quiet gray in the pane the keyboard isn't in), and the keyboard's place is ringed when the selection doesn't
-/// say it.
+/// say it. A row that is a card has the card's ground under all that.
 fn row_state(fill: Stateful<Div>, row: &RowCtx, cx: &App) -> Stateful<Div> {
     let RowCtx {
         frame,
@@ -825,24 +966,32 @@ fn row_state(fill: Stateful<Div>, row: &RowCtx, cx: &App) -> Stateful<Div> {
     let current = focused && !frame.inactive;
     let mut fill = if row.fill == Fill::Dropping {
         // The folder the files will go into: tinted and outlined.
-        fill.bg(t.primary.opacity(0.20)).border_color(t.primary)
+        fill.bg(t.primary.opacity(0.20))
+            .border_color(t.primary)
+            .when(frame.opening.is_some(), |fill| {
+                fill.child(spring_bar("file-row-spring", t.primary))
+            })
     } else if selected {
-        if frame.inactive {
-            // The pane the keyboard isn't in: a quiet gray, as an unfocused window shows it.
-            fill.bg(t.selected_inactive)
-        } else {
-            let over = theme::selected_fill(cx, true);
-            if row.fill == Fill::Easing {
-                // Just selected: its fill (drawn first, under the text) fades in rather than switching on.
-                fill.hover(move |style| style.bg(over))
-            } else {
-                fill.bg(theme::selected_fill(cx, false))
-                    .hover(move |style| style.bg(over))
-            }
-        }
+        let mark = theme::selected_mark(frame.inactive, cx);
+        // What marks a card lies on the card.
+        let card = (frame.apart == style::Rows::Cards).then_some(t.card);
+        let on_card = |ground: theme::Ground| card.map_or(ground, |card| ground.map(|color| card.blend(color)));
+        let (marked, over) = (on_card(mark.fill), on_card(mark.over));
+        // Just selected: its fill (drawn first, under the text) fades in rather than switching on.
+        let eases = row.fill == Fill::Easing;
+        fill.border_color(mark.edge)
+            .when(!eases, |fill| fill.bg(marked))
+            .when_some(card.filter(|_| eases), Styled::bg)
+            .hover(move |style| style.bg(over))
+            .children(mark.line.map(|line| edge_line(line, LineAt::Start)))
     } else {
         let over = t.accent;
-        fill.when_some(frame.stripe.filter(|_| row.i % 2 == 1), Styled::bg)
+        let ground = match frame.apart {
+            style::Rows::Cards => Some(t.card),
+            style::Rows::Plain | style::Rows::Ruled => frame.stripe.filter(|_| row.i % 2 == 1),
+        };
+        fill.when_some(ground, Styled::bg)
+            .when(frame.apart == style::Rows::Cards, |fill| fill.border_color(t.stroke))
             .hover(move |style| style.bg(over))
     };
     // The keyboard's place when it isn't plain from the selection: on an item that isn't selected, or on
@@ -860,10 +1009,12 @@ pub(super) fn shows_peek(frame: &Frame, entry: &FileEntry, focused: bool) -> boo
 }
 
 /// What a folder holds, said in its row ([`super::Peek`]): its words, then its make-up as a small band. Built only
-/// for a row that shows it ([`shows_peek`]); it gives way before the name does when the column is narrow.
+/// for a row that shows it ([`shows_peek`]); it gives way before the name does when the column is narrow, the band first.
 fn peek_cell(i: usize, peek: &super::Peek, t: &Tokens) -> impl IntoElement {
     let band = row_start()
-        .flex_none()
+        .id(("file-list-peek-band", i))
+        .min_w_0()
+        .flex_shrink(1000.)
         .w(rems(2.5))
         .h(px(3.))
         .gap(px(1.))
@@ -874,23 +1025,19 @@ fn peek_cell(i: usize, peek: &super::Peek, t: &Tokens) -> impl IntoElement {
                 .w(relative(*share))
                 .rounded_full()
                 .bg(*color)
-        }));
+        }))
+        .test_support();
     row_start()
         .id(("file-list-peek", i))
         .role(Role::Note)
-        .aria_label(peek.words.clone())
+        .aria_label(peek.facts.words.clone())
         .min_w_0()
         .flex_shrink(1000.)
         .overflow_hidden()
         .gap(space(2.))
         .text_size(theme::size::XS)
         .text_color(t.muted_foreground)
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(crate::kit::rtl_line(peek.words.clone())),
-        )
+        .child(div().min_w_0().truncate().child(peek.facts.line()))
         .child(band)
         .test_support()
 }

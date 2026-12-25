@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::components::menus::Entry;
+use crate::components::shown::{Shown, shown_in};
+use crate::components::time_machine::{self, Source};
 use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::explorer::{NavOptions, TabId};
 use crate::testing;
@@ -11,6 +13,7 @@ use facts::SEARCHES;
 use glint_model::location::Location;
 use glint_model::num::saturating_i32;
 use glint_model::paths::into_text;
+use glint_model::style::BarFill;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::path::PathBuf;
@@ -111,8 +114,16 @@ fn open(cx: &mut TestAppContext, rtl: bool, width: f32) -> Rig {
 
 fn open_with(cx: &mut TestAppContext, rtl: bool, width: f32, sources: Sources) -> Rig {
     cx.update(testing::init);
+    open_app(cx, rtl, width, sources)
+}
+
+/// [`open_with`], where the test has started the app.
+fn open_app(cx: &mut TestAppContext, rtl: bool, width: f32, sources: Sources) -> Rig {
     let disk = disk();
-    cx.update(|cx| explorer::init_with(cx, disk.source()));
+    cx.update(|cx| {
+        explorer::init_with(cx, disk.source());
+        time_machine::init_with(cx, Source::none());
+    });
     testing::set_rtl(rtl);
     let (visual, host) = testing::open_window(cx, |window, cx| {
         let bar = cx.new(|cx| CommandBar::with_sources(window, cx, sources));
@@ -202,7 +213,7 @@ impl Rig {
         widths.push((Fold::Edits, 200.));
         let (more, sizes) = self.bar.read_with(&self.cx, |bar, _| {
             let more = menus::edits_menu(&bar.facts, Fold::More, bar.copied.path.is_some());
-            (!more.is_empty(), bar.facts.view == ViewMode::Grid)
+            (!more.is_empty(), bar.facts.view == Some(ViewMode::Grid))
         });
         let every = Fold::ALL
             .into_iter()
@@ -645,17 +656,17 @@ fn the_view_buttons_choose_the_tabs_view_and_the_pressed_one_follows_it(cx: &mut
     let mut rig = open(cx, false, WIDE);
     rig.go("C:\\Work");
     let view = |rig: &Rig| rig.facts().view;
-    assert_eq!(view(&rig), ViewMode::List);
+    assert_eq!(view(&rig), Some(ViewMode::List));
     let pressed = |rig: &mut Rig, label: &str| rig.find(label).and_then(|(_, _, on)| on);
     assert_eq!(pressed(&mut rig, "List (Ctrl+Shift+6)"), Some(true));
     assert_eq!(pressed(&mut rig, "Grid, with thumbnails (Ctrl+Shift+2)"), Some(false));
     rig.click("view-grid");
-    assert_eq!(view(&rig), ViewMode::Grid);
+    assert_eq!(view(&rig), Some(ViewMode::Grid));
     assert_eq!(pressed(&mut rig, "Grid, with thumbnails (Ctrl+Shift+2)"), Some(true));
     rig.click("view-columns");
-    assert_eq!(view(&rig), ViewMode::Columns);
+    assert_eq!(view(&rig), Some(ViewMode::Columns));
     rig.click("view-list");
-    assert_eq!(view(&rig), ViewMode::List);
+    assert_eq!(view(&rig), Some(ViewMode::List));
     testing::set_rtl(false);
 }
 
@@ -681,6 +692,27 @@ fn the_disk_usage_map_unpresses_both_views_and_a_view_button_takes_it_off(cx: &m
     testing::set_rtl(false);
 }
 
+#[gpui_kit::test]
+fn the_view_buttons_lead_from_time_machine_to_the_files(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    rig.go("C:\\Work");
+    for (button, view) in [("view-list", Shown::List), ("view-grid", Shown::Grid)] {
+        rig.cx.update(|_, cx| {
+            let tab = explorer::explorer(cx).read(cx).active_tab_id();
+            time_machine::set(cx, tab, true);
+        });
+        rig.settle();
+        assert_eq!(rig.cx.update(|_, cx| shown_in(0, cx)), Some(Shown::TimeMachine));
+        for label in ["List (Ctrl+Shift+6)", "Grid, with thumbnails (Ctrl+Shift+2)"] {
+            assert_eq!(rig.find(label).and_then(|(_, _, on)| on), Some(false), "{label}");
+        }
+        assert!(!rig.present("Tile size"), "the grid isn't on screen");
+        rig.click(button);
+        assert_eq!(rig.cx.update(|_, cx| shown_in(0, cx)), Some(view));
+    }
+}
+
 /// The bar, the preview pane and Quick Look all read the facts at each change. However big the other pane's folder is, it
 /// is gone through once.
 #[gpui_kit::test]
@@ -696,7 +728,7 @@ fn the_other_panes_folder_is_gone_through_once_for_a_files_namesake(cx: &mut Tes
         let before = searches();
         let found = rig.cx.update(|_, cx| {
             let (explorer, settings) = (explorer::explorer(cx), state::settings(cx).clone());
-            [(); 3].map(|()| Facts::read(explorer.read(cx), false, &settings).pair.is_some())
+            [(); 3].map(|()| Facts::read(explorer.read(cx), None, &settings).pair.is_some())
         });
         (found, searches() - before)
     };
@@ -828,7 +860,7 @@ fn the_tile_size_menu_sets_the_size_and_shows_the_grid(cx: &mut TestAppContext) 
     rig.settle();
     let f = rig.facts();
     assert_eq!(f.tile_size, TileSize::Large);
-    assert_eq!(f.view, ViewMode::Grid);
+    assert_eq!(f.view, Some(ViewMode::Grid));
     testing::set_rtl(false);
 }
 
@@ -910,6 +942,7 @@ fn folder_facts() -> Facts {
     f.folder.in_folder = true;
     f.folder.can_flat = true;
     f.folder.has_folders = true;
+    f.view = Some(ViewMode::List);
     f
 }
 
@@ -1137,7 +1170,7 @@ fn the_view_menu_has_the_toggles_and_the_views_only_when_the_bar_is_that_narrow(
             .iter()
             .any(|row| row == "List")
     );
-    f.shows.mapped = true;
+    f.view = None;
     assert_eq!(entry(&menus::view_menu(&f, Fold::Views), "List").check, Some(false));
 }
 
@@ -1999,6 +2032,34 @@ fn pressing_the_pill_opens_a_drawer_with_a_named_row_for_each_item_and_escape_cl
     assert!(!rig.drawer_open(), "a second press closes it again");
 }
 
+/// Issue #115: a toolbar that Settings hides has nothing to press, but for the basket while something is in it.
+#[gpui_kit::test]
+fn a_hidden_toolbar_leaves_only_the_basket_that_holds_something(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    rig.go("C:\\Work");
+    let usual = rig.buttons();
+    let hide = |rig: &mut Rig, hides: bool| {
+        rig.cx.update(|_, cx| state::update(cx, |s| s.hides.toolbar = hides));
+        rig.cx.run_until_parked();
+        rig.settle();
+    };
+    let island = |rig: &Rig| rig.bar.read_with(&rig.cx, |bar, _| bar.widths(16.).1);
+    hide(&mut rig, true);
+    assert_eq!(rig.buttons(), Vec::<String>::new());
+    assert_eq!(island(&rig), 0., "the words have the whole dock");
+    rig.act(|e, cx| e.add_to_basket(vec!["C:\\Work\\notes.txt".into()], cx));
+    assert_eq!(rig.buttons(), ["Basket 1 · 120 B"]);
+    assert!(island(&rig) > 0., "the words keep off it");
+    rig.click("basket");
+    assert!(rig.drawer_open());
+    rig.press("escape");
+    rig.act(Explorer::empty_basket);
+    assert_eq!(rig.buttons(), Vec::<String>::new());
+    hide(&mut rig, false);
+    assert_eq!(rig.buttons(), usual);
+}
+
 #[gpui_kit::test]
 fn the_command_opens_and_closes_the_drawer_and_an_empty_basket_has_none(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -2028,6 +2089,102 @@ fn an_item_is_taken_out_by_its_button_and_clear_empties_the_basket_and_closes_th
     assert_eq!(rig.held(), Vec::<String>::new());
     assert!(!rig.drawer_open(), "an empty basket has no drawer");
     assert!(!rig.present("In the basket (1)"));
+}
+
+// Bug: "Hierher verschieben" and "Hierher kopieren" pushed the last button out of the drawer.
+#[gpui_kit::test]
+fn the_baskets_buttons_stay_in_its_drawer_in_german(cx: &mut TestAppContext) {
+    use glint_model::i18n::{Language, speaking};
+    let _guard = testing::lock();
+    speaking(Language::De, || {
+        let mut rig = Rig::with_open_drawer(cx, false);
+        let [drawer, copy, zip] =
+            ["basket-drawer", "basket-copy", "basket-zip"].map(|id| testing::bounds_of(&mut rig.cx, id));
+        assert!(copy.right() < drawer.right(), "{copy:?} {drawer:?}");
+        assert!(zip.right() < drawer.right(), "{zip:?} {drawer:?}");
+        assert!(zip.bottom() < drawer.bottom(), "{zip:?} {drawer:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_the_basket_item_that_the_arrows_are_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = Rig::with_open_drawer(cx, false);
+    assert_eq!(
+        testing::heard(&mut rig.cx),
+        "notes.txt, 120 B, ListBoxOption, selected, 1 of 2"
+    );
+    rig.press("down");
+    assert_eq!(
+        testing::heard(&mut rig.cx),
+        format!("{ARABIC}, 5 B, ListBoxOption, selected, 2 of 2")
+    );
+}
+
+/// Bug: two files of one name could only be told apart by their folders, which the drawer cuts, and nothing led there.
+#[gpui_kit::test]
+fn enter_and_a_double_click_show_an_item_in_its_folder(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = Rig::with_open_drawer(cx, false);
+    let shown = |rig: &mut Rig| {
+        rig.settle();
+        assert!(!rig.drawer_open(), "it would be over the item");
+        rig.cx.update(|_, cx| {
+            let tab = explorer::explorer(cx).read(cx).active_tab().expect("a tab");
+            (tab.location.text().into_owned(), tab.selected_paths())
+        })
+    };
+    let away = |rig: &mut Rig| {
+        rig.go("C:\\Other");
+        rig.click("basket");
+        assert!(rig.drawer_open());
+    };
+    let arabic = PathBuf::from(format!("C:\\Work\\{ARABIC}"));
+
+    rig.press("down");
+    rig.press("enter");
+    assert_eq!(shown(&mut rig), ("C:\\Work".into(), vec![arabic]));
+    assert_eq!(rig.held().len(), 2, "the basket keeps it");
+
+    away(&mut rig);
+    let row = rig
+        .cx
+        .update(|window, _| window.find(("basket-item", 0_usize)).bounds().center());
+    testing::press_at(&mut rig.cx, row, 1);
+    assert!(rig.drawer_open(), "one click only goes to the row");
+    testing::press_at(&mut rig.cx, row, 2);
+    assert_eq!(
+        shown(&mut rig),
+        ("C:\\Work".into(), vec![PathBuf::from("C:\\Work\\notes.txt")])
+    );
+
+    // On a button Enter presses it, and goes nowhere.
+    away(&mut rig);
+    rig.press("tab");
+    rig.press("enter");
+    let here = rig.cx.update(|_, cx| {
+        explorer::explorer(cx)
+            .read(cx)
+            .active_tab()
+            .map(|tab| tab.location.clone())
+    });
+    assert_eq!(here, Some(Location::parse("C:\\Other")));
+}
+
+/// Bug: the drawer is narrow, and nothing had the whole of a name that it cuts.
+#[gpui_kit::test]
+fn a_name_that_the_drawer_cuts_is_whole_at_the_pointer(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let long = format!("{} (2).docx", "offer for the new office ".repeat(4).trim_end());
+    let mut rig = open(cx, false, WIDE);
+    rig.disk.folder("C:\\Offers", vec![file("C:\\Offers", &long, 1, 0)]);
+    rig.act(|e, cx| e.add_to_basket(vec!["C:\\Work\\notes.txt".into(), format!("C:\\Offers\\{long}")], cx));
+    rig.click("basket");
+    for (row, cut) in [(0_usize, false), (1, true)] {
+        let row = rig.cx.update(|window, _| window.find(("basket-item", row)).bounds());
+        let name = point(row.origin.x + px(70.), row.center().y - px(8.));
+        assert_eq!(testing::has_a_tip(&mut rig.cx, name), cut);
+    }
 }
 
 #[gpui_kit::test]
@@ -2110,6 +2267,71 @@ fn compare_needs_two_files_and_move_and_copy_need_a_folder_that_can_take_them(cx
     rig.clear();
     rig.click_id("basket-move");
     assert_eq!(rig.jobs(), Vec::<MenuEvent>::new());
+}
+
+/// Bug: where the newer file's name comes first, what was added in it showed as taken out.
+#[gpui_kit::test]
+fn the_older_of_two_files_is_on_the_left_when_they_are_compared(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = Rig::with_open_drawer(cx, false);
+    let (new, old) = ("C:\\Letters\\letter new.txt", "C:\\Letters\\letter old.txt");
+    let letters = [("letter new.txt", 2000), ("letter old.txt", 1000)];
+    let letters = letters.map(|(name, modified)| file("C:\\Letters", name, 7, modified));
+    rig.disk.folder("C:\\Letters", letters.to_vec());
+    rig.go("C:\\Letters");
+    rig.select(&[new, old]);
+    let pair = rig.facts().pair.map(|pair| (pair.left, pair.right));
+    assert_eq!(pair, Some((old.to_owned(), new.to_owned())));
+    // And from the basket.
+    rig.act(|e, cx| {
+        e.add_to_basket(vec![new.into(), old.into()], cx);
+        e.remove_from_basket("C:\\Work\\notes.txt", cx);
+        e.remove_from_basket(&format!("C:\\Work\\{ARABIC}"), cx);
+    });
+    rig.clear();
+    rig.click_id("basket-compare");
+    let compare = |left: &str, right: &str| MenuEvent::Compare {
+        left: left.into(),
+        right: right.into(),
+    };
+    assert_eq!(rig.jobs(), [compare(old, new)]);
+    // Bug: it went by the dates they had when they were added.
+    let letters = [("letter new.txt", 2000), ("letter old.txt", 3000)];
+    let letters = letters.map(|(name, modified)| file("C:\\Letters", name, 7, modified));
+    rig.disk.folder("C:\\Letters", letters.to_vec());
+    rig.click("basket");
+    rig.settle();
+    rig.click("basket");
+    rig.settle();
+    rig.click_id("basket-compare");
+    assert_eq!(rig.jobs(), [compare(old, new), compare(new, old)]);
+}
+
+/// Bug: a labeled folder was an ordinary one in the basket, though it has its color everywhere else.
+#[gpui_kit::test]
+fn a_folder_with_a_label_has_its_color_in_the_basket(cx: &mut TestAppContext) {
+    use crate::components::file_grid::labeled_in;
+    use crate::components::row_facts::fake::{MarksBackend, Media};
+    use glint_model::marks::Marks;
+    let _guard = testing::lock();
+    let red = Marks {
+        label: Some("Red".into()),
+        ..Marks::default()
+    };
+    let backend = MarksBackend::with(&[("C:\\Work\\src", red)]);
+    cx.update(|cx| {
+        testing::init(cx);
+        explorer::tags::init_with(cx, backend.clone());
+        crate::components::row_facts::init_with(cx, Media::with(vec![]));
+    });
+    let mut rig = open_app(cx, false, WIDE, Sources::empty());
+    rig.act(|e, cx| e.add_to_basket(vec!["C:\\Work\\src".into()], cx));
+    rig.click("basket");
+    let is_red = |cx: &mut VisualTestContext| testing::has_id(cx, labeled_in(theme::label_tone(0x00ef_4444)));
+    testing::settle(&mut rig.cx, "a red folder", is_red);
+    rig.cx
+        .update(|_, cx| backend.change("c:\\work\\src", Marks::default(), cx));
+    testing::settle(&mut rig.cx, "an ordinary folder", |cx| !is_red(cx));
 }
 
 #[gpui_kit::test]
@@ -2266,7 +2488,7 @@ fn the_view_menu_holds_the_tile_sizes_once_the_arrow_has_folded_away() {
         !labels(&menus::view_menu(&f, Fold::Views)).contains(&"Tile size>".to_string()),
         "a list has none"
     );
-    f.view = ViewMode::Grid;
+    f.view = Some(ViewMode::Grid);
     for fold in [Fold::Sizes, Fold::Views] {
         assert!(labels(&menus::view_menu(&f, fold)).contains(&"Tile size>".to_string()));
     }
@@ -2346,4 +2568,145 @@ fn the_dock_draws_with_motion_on_while_buttons_come_and_go(cx: &mut TestAppConte
     assert!(!rig.present("Cut (Ctrl+X)"));
     rig.cx.update(|_, cx| cx.set_reduce_motion(true));
     testing::set_rtl(false);
+}
+
+/// Settings the bar with `change`.
+fn restyle(rig: &mut Rig, change: impl FnOnce(&mut Bar)) {
+    rig.cx.update(|_, cx| state::update(cx, |s| change(&mut s.style.bar)));
+    rig.settle();
+}
+
+fn style(rig: &mut Rig) -> Bar {
+    rig.cx.update(|_, cx| state::settings(cx).style.bar)
+}
+
+#[gpui_kit::test]
+fn a_part_left_out_of_the_bar_is_in_its_menus(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    rig.go("C:\\Work");
+    let whole = rig.buttons();
+    assert!(
+        !whole.contains(&"View".to_string()),
+        "nothing is folded into it: {whole:?}"
+    );
+    restyle(&mut rig, |bar| {
+        for part in [
+            BarPart::Paste,
+            BarPart::Views,
+            BarPart::Disk,
+            BarPart::Palette,
+            BarPart::Switches,
+        ] {
+            bar.hides = bar.hides.with(part, true);
+        }
+    });
+    let left = rig.buttons();
+    assert!(left.len() < whole.len(), "{left:?}");
+    for gone in [
+        "command-bar-paste",
+        "command-bar-list",
+        "command-bar-palette",
+        "command-bar-hidden",
+    ] {
+        let there = rig.cx.update(|window, _| window.try_find(gone).is_some());
+        assert!(!there, "{gone}");
+    }
+    // The views and the switches, and what the tools have.
+    let (view, tools) = rig.bar.read_with(&rig.cx, |bar, _| {
+        (
+            labels(&menus::view_menu(&bar.facts, bar.view_fold(bar.fold()))),
+            labels(&menus::tools_menu(&bar.facts, &[], bar.tools_fold(bar.fold()), false)),
+        )
+    });
+    assert!(view.contains(&"List".to_string()), "{view:?}");
+    assert!(view.contains(&"Show hidden items".to_string()), "{view:?}");
+    assert!(tools.contains(&"Command palette".to_string()), "{tools:?}");
+    assert!(tools.contains(&"Disk usage".to_string()), "{tools:?}");
+    // All of them out: the island is still there, with the View menu.
+    restyle(&mut rig, |bar| {
+        for part in BarPart::ALL {
+            bar.hides = bar.hides.with(*part, true);
+        }
+    });
+    let left = rig.buttons();
+    assert_eq!(left.len(), 1, "{left:?}");
+    // It is as wide as that one, and the words of the status bar keep out of its way.
+    settle_bar(&mut rig.cx, &rig.bar);
+    let ((_, taken), drawn) = (
+        rig.bar.read_with(&rig.cx, |bar, _| bar.widths(16.)),
+        rig.cx
+            .update(|window, _| window.find("command-bar").bounds().size.width),
+    );
+    assert!(drawn < px(140.) && taken >= f32::from(drawn), "{drawn:?} of {taken}");
+}
+
+#[gpui_kit::test]
+fn a_right_click_on_the_bar_moves_it_and_takes_buttons_off_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    rig.go("C:\\Work");
+    let nodes = menus::place_menu(style(&mut rig));
+    assert_eq!(
+        labels(&nodes),
+        ["Position>", "Look>", "Buttons>", "-", "Icons only", "-", "Customize…"]
+    );
+    let at = rig.cx.update(|window, _| window.find("command-bar").bounds());
+    let at = point(at.left() + px(3.), at.center().y);
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    rig.settle();
+    assert!(rig.bar.read_with(&rig.cx, |bar, _| bar.menu_open()));
+    rig.press("escape");
+    for (pick, says) in [
+        (Pick::BarEdge(BarEdge::Top), "edge"),
+        (Pick::BarAlign(BarAlign::End), "align"),
+        (Pick::BarPart(BarPart::Tools), "part"),
+        (Pick::BarShape(BarShape::Strip), "shape"),
+        (Pick::BarFill(BarFill::Accent), "fill"),
+        (Pick::BarIcons, "words"),
+    ] {
+        let before = style(&mut rig);
+        rig.cx.update(|window, cx| CommandBar::pick_place(&pick, window, cx));
+        assert_ne!(style(&mut rig), before, "{says}");
+    }
+    let now = style(&mut rig);
+    assert_eq!((now.edge, now.align), (BarEdge::Top, BarAlign::End));
+    assert_eq!(
+        (now.shape, now.fill, now.words),
+        (BarShape::Strip, BarFill::Accent, BarWords::Icons)
+    );
+    assert!(now.hides.has(BarPart::Tools));
+}
+
+#[gpui_kit::test]
+fn the_grip_carries_the_bar_to_another_place_and_lets_go(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    rig.go("C:\\Work");
+    let grip = rig.cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("command-bar-grip").bounds().center()
+    });
+    rig.cx
+        .simulate_mouse_down(grip, MouseButton::Left, Modifiers::default());
+    rig.settle();
+    // Held where it is, the bar stays.
+    rig.cx.simulate_mouse_move(
+        grip + point(px(4.), px(1.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    assert_eq!(style(&mut rig), Bar::default());
+    rig.cx
+        .simulate_mouse_move(point(px(40.), px(90.)), Some(MouseButton::Left), Modifiers::default());
+    let carried = style(&mut rig);
+    assert_eq!((carried.edge, carried.align), (BarEdge::Top, BarAlign::Start));
+    rig.settle();
+    rig.cx
+        .simulate_mouse_up(point(px(40.), px(90.)), MouseButton::Left, Modifiers::default());
+    rig.settle();
+    rig.cx
+        .simulate_mouse_move(point(px(WIDE), px(690.)), None, Modifiers::default());
+    assert_eq!(style(&mut rig), carried, "let go");
 }

@@ -7,6 +7,7 @@
 
 use super::miniature::as_icon;
 use super::{MosaicHand, VISITOR, mosaic, rect_of};
+use crate::components::slim;
 use crate::components::tab_strip::{Glyph, glyph_of, name_of};
 use crate::explorer;
 use crate::kit::prelude::*;
@@ -144,14 +145,14 @@ impl Seen {
     fn dragged_over(&self, hand: &MosaicHand, event: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App) {
         let pointer = event.event.position;
         drops::cover(Some(event.bounds), cx);
-        let is_near = event.bounds.dilate(px(NEAR)).contains(&pointer);
+        let is_near = slim::is_at(None, event.bounds.dilate(px(NEAR)), pointer, cx);
         self.near.update(cx, |near, cx| {
             if *near != is_near {
                 *near = is_near;
                 cx.notify();
             }
         });
-        let inside = event.bounds.contains(&pointer);
+        let inside = slim::is_at(None, event.bounds, pointer, cx);
         if inside {
             let words = t!("Open side by side").to_string();
             let under = Under {
@@ -218,13 +219,10 @@ impl RenderOnce for TileIsland {
             .occlude()
             .items_center()
             .px(px(MARGIN + 4. * (1. - unfolded)))
-            .rounded(theme::size::RADIUS_SHEET)
-            .border_1()
-            .border_color(if open { t.primary } else { t.stroke })
-            .bg(t.popover)
+            .rounded(theme::size::RADIUS_FLOAT)
             .text_size(theme::size::SM)
-            .text_color(t.foreground)
-            .shadow(theme::elevation::floating(cx))
+            .floats(cx)
+            .when(open, |card| card.border_color(t.primary))
             .overflow_hidden()
             .children((unfolded > 0.).then_some(map))
             .child(label)

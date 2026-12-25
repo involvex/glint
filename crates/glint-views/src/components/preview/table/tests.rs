@@ -5,9 +5,11 @@ use super::*;
 use crate::testing::{self, by_id, clipboard_text, frames, press, table_of};
 use glint_core::data_lens::ColumnKind;
 use glint_model::store::FontSize;
+use gpui_kit::base::ScrollbarMode;
+use gpui_kit::component::Theme;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::time::Duration;
 
 /// A selection: its rows and its columns.
@@ -151,6 +153,21 @@ impl Opened {
         self.grid().read_with(&self.visual, TableState::selected_range)
     }
 
+    /// Shows what a search found in row `row` of the sheet: `words` at `first` in its line.
+    fn show_found(&mut self, row: u32, first: Range<usize>, words: &str) {
+        let found = SheetRow {
+            sheet: "Sales".into(),
+            row,
+            first: Some(first),
+            words: words.into(),
+        };
+        let table = self.table.clone();
+        self.visual.update(|window, cx| {
+            table.update(cx, |table, cx| table.show_found(Some(&found), window, cx));
+        });
+        frames(&mut self.visual);
+    }
+
     /// What is on the clipboard after Ctrl+C.
     fn copied(&mut self) -> Option<String> {
         press(&mut self.visual, "ctrl-c");
@@ -196,6 +213,96 @@ fn cells_rows_and_columns_are_copied_as_a_spreadsheet_reads_them(cx: &mut TestAp
     fruit.shift_click(last);
     assert_eq!(fruit.selected(), Some((2..=3, 1..=2)));
     assert_eq!(fruit.copied().as_deref(), Some("300\t\r\n4\t\"a\tb\""));
+}
+
+/// A sheet of a hundred rows under its names, which are in its fourth row.
+fn sheet() -> TablePreview {
+    TablePreview {
+        first: 5,
+        ..numbered(100)
+    }
+}
+
+#[gpui_kit::test]
+fn what_a_search_found_is_selected_in_the_row_that_has_its_number(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut table = open(cx, sheet());
+    let numbers = table.visual.update(|window, _| {
+        let heads = window.find_all_by_role(Role::RowHeader);
+        let numbers = heads.iter().filter_map(|head| head.label().map(str::to_owned));
+        numbers.take(2).collect::<Vec<_>>()
+    });
+    assert_eq!(numbers, ["5", "6"]);
+
+    // Row 65 is the sixty-first one: "60  row 60".
+    table.show_found(65, 8..10, "60");
+    assert_eq!(table.selected(), Some((60..=60, 1..=1)));
+    assert!(table.shows_whole(60) && table.shows_whole(56) && table.shows_whole(64));
+    let stands = table.row(60);
+    table.show_found(67, 0..2, "62");
+    assert_eq!(table.selected(), Some((62..=62, 0..=0)));
+    assert_eq!(table.row(60), stands, "nothing moves for a row that is in view");
+
+    // What is there has changed since.
+    table.show_found(65, 8..10, "61");
+    assert_eq!(table.selected(), Some((60..=60, 0..=1)));
+    // A column's name, over the first row.
+    table.show_found(4, 4..8, "name");
+    assert_eq!(table.selected(), Some((0..=99, 1..=1)));
+    // Of a row that isn't read nothing is selected, nor what was found before.
+    for row in [1, 3, 105, 9000] {
+        table.show_found(67, 0..2, "62");
+        table.show_found(row, 0..1, "9");
+        assert_eq!(table.selected(), None, "{row}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_filter_that_hides_what_a_search_found_is_taken_away(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut table = open(cx, sheet());
+    let view = table.table.clone();
+    table.visual.update(|window, cx| {
+        view.update(cx, |table, cx| {
+            table
+                .filter
+                .update(cx, |filter, cx| filter.change_value("9", window, cx));
+            table.apply_filter(cx);
+        });
+    });
+    frames(&mut table.visual);
+    let filter = |table: &Opened| {
+        table
+            .table
+            .read_with(&table.visual, |table, cx| table.filter().read(cx).value().to_string())
+    };
+    // Of the rows with a 9 in them this is the second one, "19  row 19".
+    table.show_found(24, 0..2, "19");
+    assert_eq!((table.selected(), filter(&table)), (Some((1..=1, 0..=0)), "9".into()));
+    table.show_found(85, 0..2, "80");
+    assert_eq!(
+        (table.selected(), filter(&table)),
+        (Some((80..=80, 0..=0)), String::new())
+    );
+    assert!(table.shows_whole(80));
+}
+
+/// Only its beginning is drawn, and said.
+#[gpui_kit::test]
+fn a_long_cell_is_copied_whole(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let long = "long ".repeat(1000);
+    let mut table = open(cx, table_of("CSV", &[("text", ColumnKind::Text)], &[&[&long]]));
+    let cell = by_id(&mut table.visual, "table-cell-0:0");
+    assert!(
+        cell.label()
+            .is_some_and(|label| label.len() < long.len() && label.ends_with('…'))
+    );
+    table.click(cell.bounds().center());
+    assert_eq!(table.copied(), Some(long));
 }
 
 /// A file that names no columns has letters over them, which aren't its own.
@@ -692,6 +799,46 @@ fn a_column_begins_with_room_for_its_name(cx: &mut TestAppContext) {
     }
 }
 
+/// Bug: a long text was cut after 40 letters, with half of the window empty beside it.
+#[gpui_kit::test]
+fn a_column_that_cuts_its_cells_takes_the_room_that_the_others_leave(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let columns = [
+        ("id", ColumnKind::Number),
+        ("title", ColumnKind::Text),
+        ("note", ColumnKind::Text),
+    ];
+    let long = "a note that goes on and on ".repeat(6);
+    let mut table = open(cx, table_of("CSV", &columns, &[&["1", "short", &long]]));
+    let widths = |table: &mut Opened, window: f32| {
+        table.visual.simulate_resize(size(px(window), px(400.)));
+        frames(&mut table.visual);
+        table.grid().read_with(&table.visual, |grid, _| {
+            [0, 1, 2].map(|column| grid.col_width(column).expect("there are three"))
+        })
+    };
+    let narrow = widths(&mut table, 300.);
+    assert_eq!(narrow[2], px(256.), "the rows can be scrolled there");
+    for window in [700., 900.] {
+        let now = widths(&mut table, window);
+        assert_eq!(now[..2], narrow[..2], "nothing is cut in these");
+        // The numbers of the rows are before them, and an empty strip is behind them.
+        let end = now.into_iter().sum::<Pixels>() + px(44. + 12.);
+        assert!(end <= px(window) && end > px(window - 2.), "{now:?} in {window}");
+    }
+    // It takes no more than it needs.
+    let whole = widths(&mut table, 4000.);
+    assert!(whole[2] > px(1000.) && whole[2] < px(1200.), "{whole:?}");
+    // Once somebody has made one wider or narrower, they stay as they are.
+    table.grid().update_in(&mut table.visual, |grid, window, cx| {
+        assert!(grid.fit_col(1, window, cx), "it can be resized");
+    });
+    let chosen = widths(&mut table, 900.);
+    assert_eq!(chosen[2], whole[2]);
+    assert_eq!(widths(&mut table, 300.), chosen);
+}
+
 /// A double-click on a column's end makes it as wide as it has to be, and no wider.
 #[gpui_kit::test]
 fn a_column_is_fitted_to_its_widest_cell(cx: &mut TestAppContext) {
@@ -703,6 +850,9 @@ fn a_column_is_fitted_to_its_widest_cell(cx: &mut TestAppContext) {
         ("a name longer than its cells", ColumnKind::Number),
     ];
     let mut table = open(cx, table_of("CSV", &columns, &[&["short", "1"], &[long, "2"]]));
+    // With no room to spare, the columns are as wide as they begin.
+    table.visual.simulate_resize(size(px(500.), px(400.)));
+    frames(&mut table.visual);
     let width = |table: &Opened, column: usize| {
         let grid = table.grid();
         grid.read_with(&table.visual, |grid, _| grid.col_width(column).expect("it is there"))
@@ -713,6 +863,8 @@ fn a_column_is_fitted_to_its_widest_cell(cx: &mut TestAppContext) {
             assert!(grid.fit_col(column, window, cx), "it can be resized");
         });
     }
+    // Fitted, they stay as they are, with room beside them too.
+    table.visual.simulate_resize(size(px(1000.), px(400.)));
     frames(&mut table.visual);
     let after = [width(&table, 0), width(&table, 1)];
     assert!(after[0] > before[0] + px(100.), "{before:?} and then {after:?}");
@@ -727,6 +879,113 @@ fn a_column_is_fitted_to_its_widest_cell(cx: &mut TestAppContext) {
     });
     let shaped = px(12. * 0.6 * 68.);
     assert!(whole > shaped && whole < shaped + px(40.), "{whole} for {shaped}");
+}
+
+/// The strip for the scrollbar is before the numbers of the rows in Arabic, for the names of the columns as well.
+#[gpui_kit::test]
+fn a_table_makes_room_for_a_scrollbar_at_the_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut table = open(cx, numbered(400));
+    table
+        .visual
+        .update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    table.visual.simulate_resize(size(px(320.), px(400.)));
+    frames(&mut table.visual);
+    let places = |table: &mut Opened| {
+        let area = by_id(&mut table.visual, "table-inner").bounds();
+        let mut left = |id: ElementId| by_id(&mut table.visual, id).bounds().left() - area.left();
+        let number = left(("row-header", 0_usize).into());
+        let name = left(("col-header", 1_usize).into());
+        (area, number, name, left("table-cell-0:1".into()))
+    };
+    let (_, number, name, cell) = places(&mut table);
+    assert_eq!((number, name), (px(0.), cell));
+    testing::mirror(&mut table.visual, true);
+    frames(&mut table.visual);
+    let (area, number, name_beside, cell_beside) = places(&mut table);
+    assert_eq!(
+        (number, name_beside, cell_beside),
+        (px(12.), name + px(12.), cell + px(12.))
+    );
+    testing::press_at(&mut table.visual, testing::on_scrollbar(area, area.size.height / 2.), 1);
+    let offset = |table: &Opened| {
+        table.grid().read_with(&table.visual, |grid, _| {
+            (
+                grid.horizontal_scroll_handle.offset().x,
+                grid.vertical_scroll_handle.offset().y,
+            )
+        })
+    };
+    let down = offset(&table);
+    assert!(down.1 < px(-1000.), "{down:?}");
+    testing::set_rtl(false);
+}
+
+/// Bug: the numbers of the rows counted as room for the columns, so that the last of them stayed out of reach.
+#[gpui_kit::test]
+fn the_bar_below_a_table_goes_to_the_end_of_its_columns(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let columns = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|name| (name, ColumnKind::Text));
+    let row: &[&str] = &["one", "two", "three", "four", "five", "six", "seven", "eight"];
+    let mut table = open(cx, table_of("CSV", &columns, &[row; 400]));
+    table
+        .visual
+        .update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    table.visual.simulate_resize(size(px(320.), px(400.)));
+    for rtl in [false, true] {
+        testing::mirror(&mut table.visual, rtl);
+        table.grid().update(&mut table.visual, |grid, cx| {
+            grid.horizontal_scroll_handle.set_offset(Point::default());
+            cx.notify();
+        });
+        frames(&mut table.visual);
+        let area = by_id(&mut table.visual, "table-inner").bounds();
+        // On its track, before the corner that is the other bar's in English.
+        let end = area.bottom_right() - point(px(18.), px(5.));
+        testing::press_at(&mut table.visual, end, 1);
+        frames(&mut table.visual);
+        let (at, most) = table.grid().read_with(&table.visual, |grid, _| {
+            let handle = &grid.horizontal_scroll_handle;
+            (-handle.offset().x, handle.max_offset().x)
+        });
+        // The names of the columns are set on whole pixels, and the cells under them are not.
+        assert!(
+            most > px(100.) && most - at < px(2.),
+            "mirrored: {rtl}, {at:?} of {most:?}"
+        );
+        let last = by_id(&mut table.visual, "table-cell-0:7").bounds();
+        assert!(
+            last.right() <= area.right() + px(1.),
+            "mirrored: {rtl}, {last:?} in {area:?}"
+        );
+    }
+    testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn a_column_is_fitted_when_both_clicks_were_on_its_end(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let columns = ["a", "b"].map(|name| (name, ColumnKind::Text));
+    let long = "a text that is a good deal longer than a column begins with room for";
+    let mut table = open(cx, table_of("CSV", &columns, &[&[long, "2"]]));
+    table.visual.simulate_resize(size(px(320.), px(400.)));
+    frames(&mut table.visual);
+    let width = |table: &Opened| {
+        let grid = table.grid();
+        grid.read_with(&table.visual, |grid, _| grid.col_width(0).expect("it is there"))
+    };
+    let began = width(&table);
+    let name = by_id(&mut table.visual, ("col-header", 0_usize)).bounds();
+    let end = point(name.right() - px(1.), name.center().y);
+    testing::second_click_at(&mut table.visual, end);
+    frames(&mut table.visual);
+    assert_eq!(width(&table), began, "its end had one click");
+    for count in 1..=2 {
+        testing::press_at(&mut table.visual, end, count);
+    }
+    frames(&mut table.visual);
+    assert!(width(&table) > began + px(100.), "{began} and then {}", width(&table));
 }
 
 /// The lines of a cell are under one another, so they need no more than the widest of them does alone.

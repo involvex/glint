@@ -10,10 +10,12 @@ use glint_model::marks::{Label, MAX_LABELS};
 use glint_model::rank::Visit;
 use glint_model::sidebar::SidebarSection;
 use glint_model::store::{
-    CleanupSettings, FolderViewPatch, HistoryItem, RemoteConnection, SavedSearch, Settings, Theme, ViewMode,
-    parse_persisted,
+    Backdrop, CleanupSettings, FolderViewPatch, HistoryItem, PinKind, RemoteConnection, SavedSearch, Settings, Theme,
+    ViewMode, parse_persisted,
 };
+use glint_model::style::{Corners, ThemeFile};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, Instant};
@@ -136,6 +138,20 @@ fn loading_a_heavy_state_costs_one_parse() {
         "state.json of {} KB: read as plain JSON in {plain:?}, as the state in {state:?}",
         json.len() / 1024
     );
+}
+
+/// Run with `cargo test -p glint-explorer --release --lib a_rename_of_what -- --ignored --nocapture`.
+#[test]
+#[ignore = "a speed measurement, not a check"]
+fn a_rename_of_what_is_not_in_a_heavy_state_costs_this_much() {
+    let moves = Moves::from_iter([(r"C:\Work\Report.txt", r"C:\Work\Report 2.txt")]);
+    let mut state = heavy();
+    let costs = (0..30).map(|_| {
+        let start = Instant::now();
+        assert!(!state.follow(&moves));
+        start.elapsed()
+    });
+    println!("{:?}", costs.min().expect("runs"));
 }
 
 #[test]
@@ -816,6 +832,39 @@ fn the_right_click_commands_of_a_file_join_the_pcs_or_replace_them() {
     }
 }
 
+/// The themes saved on a PC are a list too: adding a file's keeps those of the PC, which could be nowhere else.
+#[test]
+fn the_themes_of_a_file_join_the_pcs_or_replace_them() {
+    let theme = |name: &str, author: &str| ThemeFile {
+        name: name.into(),
+        author: author.into(),
+        ..ThemeFile::default()
+    };
+    let with = |themes: &[ThemeFile]| {
+        let mut state = sample();
+        state.settings.themes = themes.to_vec();
+        state
+    };
+    let (mine, theirs) = (
+        [theme("Harbor", "me"), theme("Dusk", "me")],
+        [theme("harbor", "them"), theme("Pebble", "them")],
+    );
+    let file = file_of(&export_settings(&with(&theirs), &[Part::Settings], 0).expect("exports"));
+    let mut pc = with(&mine);
+    for _ in 0..2 {
+        import_settings(&mut pc, &file, &[Part::Settings], false);
+        let joined = [mine[0].clone(), mine[1].clone(), theirs[1].clone()];
+        assert_eq!(pc.settings.themes, joined);
+    }
+    import_settings(&mut pc, &file, &[Part::Settings], true);
+    assert_eq!(pc.settings.themes, theirs);
+    // One without any leaves those here.
+    let file = file_of(r#"{"glint":"settings","version":1,"settings":{"theme":"light"}}"#);
+    let mut pc = with(&mine);
+    import_settings(&mut pc, &file, &[Part::Settings], false);
+    assert_eq!(pc.settings.themes, mine);
+}
+
 /// Clean up's settings are settings like the rest: they go out with the Settings part and come in field by field.
 #[test]
 fn clean_up_settings_go_with_the_settings_part() {
@@ -1159,6 +1208,34 @@ fn pinned_places_names_go_with_them_to_another_pc() {
 }
 
 #[test]
+fn pinned_files_go_to_another_pc_with_the_pinned_folders() {
+    let [work, paint, plan] = [r"D:\Work", r"D:\paint.exe", r"D:\plan.docx"].map(Location::parse);
+    let mut here = AppState::default();
+    here.pin(&paint, PinKind::File);
+    here.name_pin(&paint, "Paint");
+    let text = export_settings(&here, &[Part::Pinned], 0).expect("exports");
+    let file = SettingsFile::parse(&text).expect("parses");
+    assert_eq!(
+        file.count_of(Part::Pinned),
+        1,
+        "a file with no folder has something to take"
+    );
+
+    let mut there = AppState::default();
+    there.pin(&work, PinKind::Folder);
+    there.pin(&plan, PinKind::File);
+    let did = import_settings(&mut there, &file, &[Part::Pinned], false);
+    assert_eq!(did, [took(Part::Pinned, 1, 0)]);
+    assert_eq!(
+        (&there.pinned, &there.pinned_files),
+        (&vec![work], &vec![plan, paint.clone()])
+    );
+    assert_eq!(there.pin_name(&paint), Some("Paint"));
+    import_settings(&mut there, &file, &[Part::Pinned], true);
+    assert!(there.pinned.is_empty() && there.pinned_files == [paint]);
+}
+
+#[test]
 fn a_pin_that_is_in_quick_access_is_there_on_another_pc_too() {
     let [work, plans] = [r"D:\Work", r"D:\Plans"].map(Location::parse);
     let mut here = AppState::default();
@@ -1194,6 +1271,29 @@ fn the_exported_file_never_holds_a_secret_field() {
         .to_lowercase();
     for secret in ["password", "secret", "token", "passphrase"] {
         assert!(!text.contains(secret), "{secret}");
+    }
+}
+
+/// What was agreed to with a plugin that starts programs, when these were its files.
+fn agreed(files: &str) -> Agreed {
+    Agreed {
+        files: Some(files.to_owned()),
+        ..Agreed::default()
+    }
+}
+
+/// A file from somebody else would allow a plugin that this person was never asked about.
+#[test]
+fn a_settings_file_neither_holds_nor_brings_the_allowed_plugins() {
+    let mut state = sample();
+    state.allowed_plugins.insert("picture-tools".into(), agreed("a1"));
+    let text = export_settings(&state, &ALL_PARTS, 0).expect("exports");
+    assert!(!text.contains("picture-tools"), "{text}");
+    let brings = r#"{"glint":"settings","version":1,"pinned":["D:\\a"],"allowedPlugins":{"other":{"files":"b2"}}}"#;
+    let file = SettingsFile::parse(brings).expect("parses");
+    for merge in [true, false] {
+        import_settings(&mut state, &file, &ALL_PARTS, merge);
+        assert_eq!(state.allowed_plugins.keys().collect::<Vec<_>>(), ["picture-tools"]);
     }
 }
 
@@ -1308,6 +1408,7 @@ fn with_session() -> AppState {
             tiles: None,
             sets: None,
         }],
+        closed: Vec::new(),
     });
     state
 }
@@ -1456,12 +1557,17 @@ fn a_secondary_window_refuses_changes_to_what_the_main_window_keeps(cx: &mut gpu
         );
         assert_eq!(try_update_app(cx, |a| a.options.ocr = true), Ok(()));
         assert!(app(cx).is_some_and(|a| a.options.ocr && a.pinned == started.pinned));
+        // What was allowed here isn't asked about again as long as the window is open.
+        let allowed = BTreeMap::from([("picture-tools".to_string(), agreed("a1"))]);
+        assert_eq!(try_update_app(cx, |a| a.allowed_plugins.clone_from(&allowed)), Ok(()));
+        assert!(app(cx).is_some_and(|a| a.allowed_plugins == allowed));
     });
     end_secondary_run(cx, &dir);
 }
 
 #[gpui_kit::test]
 fn without_a_saved_state_a_change_is_refused_and_a_notice_still_shows(cx: &mut gpui_kit::TestAppContext) {
+    let _guard = crate::testing::lock();
     cx.update(|cx| {
         crate::testing::init(cx);
         assert!(app(cx).is_none());
@@ -1490,12 +1596,16 @@ fn a_secondary_windows_own_changes_stay_until_the_main_window_makes_the_same_one
             s.show_hidden = true;
             s.tile_size = TileSize::Large;
         });
-        update_app(cx, |a| a.options.matching.case_sensitive = true);
+        update_app(cx, |a| {
+            a.options.matching.case_sensitive = true;
+            a.allowed_plugins.insert("mine".into(), agreed("a1"));
+        });
     });
-    // The main window saves a light theme and another pin.
+    // The main window saves a light theme, another pin and another plugin.
     let mut newer = sample();
     newer.settings.theme = Theme::Light;
     newer.pinned.push(Location::from_path("C:\\Newly"));
+    newer.allowed_plugins.insert("theirs".into(), agreed("b1"));
     cx.update(|cx| {
         apply_reloaded(cx, newer.clone());
         let live = crate::state::settings(cx);
@@ -1507,6 +1617,7 @@ fn a_secondary_windows_own_changes_stay_until_the_main_window_makes_the_same_one
         let saved = app(cx).expect("a saved state");
         assert!(saved.options.matching.case_sensitive);
         assert_eq!(saved.pinned, newer.pinned);
+        assert_eq!(saved.allowed_plugins.keys().collect::<Vec<_>>(), ["mine", "theirs"]);
         assert!(saved.settings.show_hidden, "and are what the window keeps");
     });
     // Then it changes the tiles too.
@@ -1518,6 +1629,37 @@ fn a_secondary_windows_own_changes_stay_until_the_main_window_makes_the_same_one
         assert!(live.show_hidden);
     });
     end_secondary_run(cx, &dir);
+}
+
+#[test]
+fn a_plugin_is_allowed_as_the_window_that_was_asked_last_has_it() {
+    let plugins = |of: &[(&str, &str)]| -> BTreeMap<String, Agreed> {
+        of.iter()
+            .map(|(plugin, files)| ((*plugin).to_owned(), agreed(files)))
+            .collect()
+    };
+    let base = plugins(&[("both", "1"), ("mine", "1"), ("neither", "1"), ("theirs", "1")]);
+    let mine = plugins(&[
+        ("both", "2"),
+        ("mine", "2"),
+        ("mine new", "1"),
+        ("neither", "1"),
+        ("theirs", "1"),
+    ]);
+    let theirs = plugins(&[("both", "3"), ("mine", "1"), ("theirs", "2"), ("theirs new", "1")]);
+    let followed = followed_plugins(&base, mine, theirs);
+    let kept = [
+        ("both", "3"),
+        ("mine", "2"),
+        ("mine new", "1"),
+        ("theirs", "2"),
+        ("theirs new", "1"),
+    ];
+    assert_eq!(
+        followed,
+        plugins(&kept),
+        "one that the main window no longer has is gone"
+    );
 }
 
 /// The main window's new visits and folder views reach a secondary window's explorer, which keeps its own tabs, and
@@ -1649,6 +1791,58 @@ fn recent_tags_are_saved_and_loaded(cx: &mut gpui_kit::TestAppContext) {
     a_run(cx, &path, |cx| {
         assert_eq!(recent_tags(cx), ["Work", "Blue"]);
     });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn what_is_remembered_of_the_themes_is_saved_and_loaded(cx: &mut gpui_kit::TestAppContext) {
+    let _guard = crate::testing::lock();
+    let dir = temp_dir("theme-memory");
+    let path = dir.join(STATE_FILE);
+    a_run(cx, &path, |cx| {
+        assert_eq!(theme_memory(cx), ThemeMemory::default());
+        change_theme_memory(cx, |memory| memory.toggle_favorite("metro.json"));
+    });
+    a_run(cx, &path, |cx| assert!(theme_memory(cx).is_favorite("metro.json")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Should Glint end while a theme is tried on, it starts with the look from before: with every part of it, and with
+/// what else was changed meanwhile.
+#[gpui_kit::test]
+fn a_look_that_is_only_tried_on_is_never_saved(cx: &mut gpui_kit::TestAppContext) {
+    let _guard = crate::testing::lock();
+    let dir = temp_dir("held-look");
+    let path = dir.join(STATE_FILE);
+    let mut before = sample();
+    before.settings.font = "Georgia".into();
+    before.settings.list.stripes = true;
+    before.settings.style.corners = Corners::Full;
+    let tried = ThemeFile {
+        mode: Some(Theme::Light),
+        backdrop: Some(Backdrop::Solid),
+        ..ThemeFile::default()
+    };
+    save_to(&path, &before);
+    a_run(cx, &path, |cx| {
+        assert_eq!(held_look(cx), None);
+        let look = ThemeFile::of(crate::state::settings(cx), "");
+        hold_look(cx, Some(look));
+        crate::state::update(cx, |s| tried.put_on(s));
+        crate::state::update(cx, |s| s.show_hidden = true);
+        sync(cx);
+        assert!(tried.is_on(crate::state::settings(cx)));
+    });
+    before.settings.show_hidden = true;
+    assert_eq!(load_from(&path).state, before);
+    // One that is kept is saved from then on.
+    a_run(cx, &path, |cx| {
+        let look = ThemeFile::of(crate::state::settings(cx), "");
+        hold_look(cx, Some(look));
+        crate::state::update(cx, |s| tried.put_on(s));
+        hold_look(cx, None);
+    });
+    assert!(tried.is_on(&load_from(&path).state.settings));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

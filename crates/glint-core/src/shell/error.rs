@@ -56,7 +56,10 @@ pub enum Error {
         /// What Windows answered.
         error: WindowsError,
     },
-    /// The folder of an item to restore couldn't be made again.
+    /// Windows reads the path as another item's, as it drops the dots and spaces that end a name. Holds that name.
+    #[error("{}", said(english!("The name “{name}” ends in a dot or a space. Windows can't copy, move or delete such an item: rename it first."), &[("name", .0.as_str())]))]
+    LooseEnding(String),
+    /// The folder an item goes back to was gone and couldn't be made again.
     #[error("{path}: {error}")]
     Folder {
         /// The folder's path.
@@ -103,7 +106,7 @@ pub enum Error {
     #[error("{}", said(english!("Windows can't find the program {name}"), &[("name", .0.as_str())]))]
     NoProgram(String),
     /// The program of a command from the right-click menu couldn't be started.
-    #[error("{}", said(english!("Couldn't start {name}: {error}"), &[("name", name.as_str()), ("error", &error.to_string())]))]
+    #[error("{}", said(english!("Couldn't start {name}: {error}"), &[("name", name.as_str()), ("error", &crate::fsx::words(error))]))]
     Program {
         /// The program, as the command names it.
         name: String,
@@ -164,7 +167,7 @@ pub enum Error {
     /// An item couldn't be copied out of a shadow copy.
     #[error(
         "{}",
-        said(english!("Couldn't copy {name}: {error}"), &[("name", name.as_str()), ("error", &error.to_string())])
+        said(english!("Couldn't copy {name}: {error}"), &[("name", name.as_str()), ("error", &crate::fsx::words(error))])
     )]
     CopyOut {
         /// The item's name.
@@ -178,6 +181,9 @@ pub enum Error {
     /// The names of these items are taken where they go back to, and they are still in the Recycle Bin.
     #[error("{}", said(english!("“{name}” is there already."), &[("name", &first_name(.0))]))]
     Taken(Vec<Back>),
+    /// Another item in the folder has the name that one was to be renamed to.
+    #[error("{}", said(english!("“{name}” is there already."), &[("name", .0.as_str())]))]
+    NameTaken(String),
     /// An operation on several items stopped after some were done. What was done is kept.
     #[error("{error}")]
     Incomplete {
@@ -210,14 +216,18 @@ impl Error {
     }
 
     /// `error`, keeping the items an operation did before it failed: as it is when none were done.
-    pub(crate) fn incomplete(done: Vec<super::Done>, error: Error) -> Self {
-        if done.is_empty() {
-            error
-        } else {
-            Self::Incomplete {
+    pub(crate) fn incomplete(mut done: Vec<super::Done>, error: Error) -> Self {
+        match error {
+            error if done.is_empty() => error,
+            // A part of the operation had done some of its items too.
+            Self::Incomplete { done: more, error } => {
+                done.extend(more);
+                Self::Incomplete { done, error }
+            }
+            error => Self::Incomplete {
                 done,
                 error: Box::new(error),
-            }
+            },
         }
     }
 }

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// A press that closed the menu is the press of the button that opened it if it comes this soon after.
-const SAME_PRESS: Duration = Duration::from_millis(300);
+pub(crate) const SAME_PRESS: Duration = Duration::from_millis(300);
 
 /// A button's menu.
 #[derive(Default)]
@@ -28,6 +28,11 @@ impl Dropdown {
     pub(crate) fn close(&mut self) {
         self.menu = None;
         self.dismissed = None;
+    }
+
+    /// Whether the menu is there.
+    pub(crate) fn is_open(&self) -> bool {
+        self.menu.is_some()
     }
 
     /// The menu, in a layer over the window.

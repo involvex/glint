@@ -1,10 +1,12 @@
 //! The pinned groups in the sidebar: several folders tiled in one tab, kept under Pinned. A click opens them all as they
 //! were left, or brings their tab in front when they are open.
 
+use super::draw::Look;
 use super::rows::{self, Group};
-use super::{ROW_PAD, Sidebar, hidden, ring};
+use super::{Sidebar, hidden, ring, row_pad, shown_here};
 use crate::components::menus::{Entry, Node};
 use crate::components::mosaic::miniature::as_icon;
+use crate::components::slim::{self, Along};
 use crate::components::tab_strip::{menu as tab_menu, names_drawn};
 use crate::kit::prelude::*;
 use crate::{explorer, i18n, t, theme};
@@ -73,6 +75,7 @@ pub(super) fn listed(kept: &[PinnedSet], front: Option<&str>) -> Vec<Group> {
             laid: laid_out(kept),
             active: front == Some(kept.id.as_str()),
             gutter: false,
+            under_tiles: false,
         }
     };
     kept.iter().map(group).collect()
@@ -88,50 +91,52 @@ pub(super) fn front(explorer: &explorer::Explorer) -> Option<&str> {
 
 impl Sidebar {
     /// The row of a pinned group: how it is laid out in small, and its name.
-    pub(super) fn draw_group(
-        ix: usize,
-        group: &Group,
-        t: &Tokens,
-        focused: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (accent, pressed, here, foreground) = (t.accent, t.pressed, t.current, t.foreground);
+    pub(super) fn draw_group(ix: usize, group: &Group, t: &Tokens, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let (accent, pressed, foreground) = (t.accent, t.pressed, t.foreground);
         let name = SharedString::from(group.name.clone());
         let button = row_start()
             .id(("group", ix))
-            .role(Role::Button)
+            .role(Role::TreeItem)
             .aria_label(name.clone())
             .aria_description(SharedString::from(group.detail.clone()))
             .aria_selected(group.active)
+            .when(look.focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .w_full()
-            .gap(space(2.5))
-            .px(space(2.))
-            .py(space(ROW_PAD))
-            .when(group.gutter, |row| row.ps(6.))
+            .py(row_pad())
             .rounded(theme::size::RADIUS_ROW)
             .border_1()
-            .border_color(ring(t, focused))
             .cursor_pointer()
             .text_color(t.foreground.opacity(0.9))
             .hover(move |s| s.bg(accent))
             .active(move |s| s.bg(pressed))
-            .when(group.active, move |d| {
-                d.bg(here).text_color(foreground).font_weight(FontWeight::MEDIUM)
+            .when(group.active, |d| {
+                shown_here(d, cx).text_color(foreground).font_weight(FontWeight::MEDIUM)
             })
+            .when(look.focused || !group.active, |d| d.border_color(ring(t, look.focused)))
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
             .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
-            .tooltip(tab_menu::tip(SharedString::from(group.detail.clone())))
-            .child(as_icon(
-                &group.laid,
-                None,
-                theme::rem_size(cx) * 1.125,
-                group.active,
-                cx,
-            ))
-            .child(div().flex_1().min_w_0().truncate().child(group.shown.clone()));
+            .tooltip(tab_menu::tip(SharedString::from(group.detail.clone())));
+        let along = Self::along_group(group);
+        let picture = as_icon(&group.laid, None, theme::rem_size(cx) * 1.125, group.active, cx);
+        let words = div().flex_1().min_w_0().truncate().child(group.shown.clone());
+        let button = along.lay(button, look.slim, picture, [words.into_any_element()], cx);
         let button = Self::hop(button, ix, name, cx);
         div().w_full().pb(space(0.25)).child(button).into_any_element()
+    }
+
+    /// What the row of a group has along it but its words: it begins as the places over it do.
+    pub(super) fn along_group(group: &Group) -> Along {
+        Along {
+            start: match (group.under_tiles, group.gutter) {
+                (true, _) => 1.,
+                (false, true) => slim::GUTTER,
+                (false, false) => 2.,
+            },
+            icon: 4.5,
+            gap: 2.5,
+            end: 2.,
+        }
     }
 
     /// Opens the menu of a pinned group at `at`.
@@ -152,9 +157,8 @@ impl Sidebar {
         self.workspace_menu = None;
         let label = SharedString::from(group.name.clone());
         self.row_menu = tab_menu::Popup::show(nodes, label, at, window, cx, |this, chose, window, cx| {
-            this.row_menu = None;
-            // The keyboard comes back to the row it was on.
-            window.focus(&this.focus, cx);
+            let menu = this.row_menu.take();
+            this.menu_closed(menu, window, cx);
             match chose {
                 Some(Choice::Open(id)) => this.explorer.update(cx, |e, cx| e.open_pinned(&id, cx)),
                 Some(Choice::Rename(id)) => super::pins::ask_group_name(window, cx, &id),

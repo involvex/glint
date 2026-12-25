@@ -2,17 +2,19 @@
 //!
 //! Items are added from the keyboard (Ctrl+Shift+B), the palette or by dropping them on the dock, and stay while
 //! the person goes from folder to folder. The basket is a plain list of paths in the [`Explorer`]: it costs
-//! nothing while it is empty (no timer, no watcher, no redraw), and it is checked against the disk only when it
-//! is used, so an item moved or deleted in the meantime is dropped then ([`Explorer::prune_basket`]).
+//! nothing while it is empty (no timer, no watcher, no redraw). It goes along with what Glint renames or moves, and it is
+//! checked against the disk only when it is used, so an item that is gone by then is dropped
+//! ([`Explorer::prune_basket`]).
 
 use super::model::Explorer;
 use super::nav::same_item;
-use super::ops::notify_failed;
+use super::ops::{CopyInto, any_in_place, copy_into, notify_failed};
 use super::ops_types::{Failing, JobKind, OpNotice};
 use super::queue::queue_take;
 use super::types::ExplorerEvent;
-use glint_model::paths::{in_archive_path, is_recycle_bin, parent_path, same_path};
+use glint_model::paths::{in_archive_path, into_text, is_recycle_bin, parent_path, path_key, same_path};
 use gpui_kit::{Context, Task};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 impl Explorer {
@@ -22,10 +24,10 @@ impl Explorer {
         &self.ops.basket
     }
 
-    /// These paths as rows (size, date, kind), read in the background: what the basket's drawer shows of its items.
-    /// One that can't be read still gets its row.
-    pub fn basket_rows(&self, paths: Vec<String>) -> super::source::Fut<Vec<glint_model::entries::FileEntry>> {
-        self.source.entries_of(paths.into_iter().map(PathBuf::from).collect())
+    /// These paths as rows (size, date, kind), read in the background: what the basket's drawer and the sidebar show of
+    /// items that no folder shown lists. One that can't be read still gets its row.
+    pub fn rows_of(&self, paths: Vec<PathBuf>) -> super::source::Fut<Vec<glint_model::entries::FileEntry>> {
+        self.source.entries_of(paths)
     }
 
     /// Adds `paths` to the basket (Ctrl+Shift+B). What is in it already, and what can't be moved or copied from
@@ -54,14 +56,18 @@ impl Explorer {
         }
     }
 
-    /// Takes out of the basket the items a queued move took where it went: `moved` are where they were.
+    /// Takes out of the basket the items a queued move took where it went: `moved` are where they were. What the basket held
+    /// of a folder in it went along with that one.
     pub(super) fn basket_moved<'a>(&mut self, moved: impl IntoIterator<Item = &'a str>, cx: &mut Context<Self>) {
-        let moved: Vec<&str> = moved.into_iter().collect();
-        let before = self.ops.basket.len();
-        self.ops.basket.retain(|held| !moved.iter().any(|m| same_path(m, held)));
-        if self.ops.basket.len() != before {
-            cx.notify();
+        let moved: HashSet<String> = moved.into_iter().map(path_key).collect();
+        let held = self.ops.basket.iter().map(|held| path_key(held));
+        let gone: HashSet<String> = held.filter(|held| moved.contains(held)).collect();
+        if gone.is_empty() {
+            return;
         }
+        let is_gone = |path: &Path| gone.contains(&path_key(&into_text(path)));
+        (self.ops.basket).retain(|held| !Path::new(held).ancestors().any(is_gone));
+        cx.notify();
     }
 
     /// Takes one item out of the basket.
@@ -81,8 +87,9 @@ impl Explorer {
         }
     }
 
-    /// Drops what is no longer where it was (moved, renamed or deleted since it was added), looking in the
-    /// background. The task is done when the basket is as it should be.
+    /// Drops what is no longer where it was (deleted since it was added, or moved or renamed by another program), looking
+    /// in the background. What is on a drive or share that is away stays. The task is done when the basket is as it should
+    /// be.
     #[must_use = "dropping the task stops waiting for it; `.detach()` it to let it run"]
     pub fn prune_basket(&mut self, cx: &mut Context<Self>) -> Task<()> {
         if self.ops.basket.is_empty() {
@@ -105,17 +112,17 @@ impl Explorer {
         })
     }
 
-    /// "Move here" and "Copy here": what the basket holds goes into the folder shown, through the copy queue. A move
-    /// takes each item out of the basket once the queue says it arrived (`basket_moved`), so what fails or is
-    /// cancelled stays. A copy keeps them for the next folder, and so does a move the queue won't take, which is
-    /// said.
+    /// "Move here" and "Copy here": what the basket holds goes into the folder shown, through the copy queue, but for a copy
+    /// beside its original (`any_in_place`). A move takes each item out of the basket once the queue says it arrived
+    /// (`basket_moved`), so what fails or is cancelled stays. A copy keeps them for the next folder, and so does a move
+    /// the queue won't take, which is said.
     #[must_use = "dropping the task stops waiting for it; `.detach()` it to let it run"]
     pub fn basket_to_here(&mut self, kind: JobKind, cx: &mut Context<Self>) -> Task<()> {
         let dest = self.current_dest();
         if self.paste_target(&dest, cx).is_none() {
             return Task::ready(());
         }
-        let pruning = self.prune_basket(cx);
+        let (target_tab, pruning) = (self.active_tab_id(), self.prune_basket(cx));
         cx.spawn(async move |this, cx| {
             pruning.await;
             let Ok(items) = this.update(cx, |this, _| this.ops.basket.clone()) else {
@@ -130,7 +137,16 @@ impl Explorer {
                 return;
             }
             // The basket holds its items as text.
-            let sources = items.into_iter().map(PathBuf::from).collect();
+            let sources: Vec<PathBuf> = items.into_iter().map(PathBuf::from).collect();
+            if kind == JobKind::Copy && any_in_place(&sources, &dest) {
+                let job = CopyInto {
+                    kind,
+                    sources,
+                    target_tab,
+                    target: dest,
+                };
+                return copy_into(&this, cx, job).await;
+            }
             if let Err(error) = queue_take(&this, cx, kind, sources, dest).await {
                 notify_failed(&this, cx, Failing::Queue(kind), error);
             }

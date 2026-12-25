@@ -10,7 +10,7 @@
 mod draw;
 pub mod engine;
 #[cfg(test)]
-mod fake;
+pub(super) mod fake;
 pub mod mf;
 pub mod scrub;
 pub mod sources;
@@ -68,6 +68,11 @@ const SEEK_BIG: f64 = 10.;
 const VOLUME_STEP: f64 = 0.1;
 /// The width of a recording's controls and waveform, in `space` steps (24 rem).
 const NARROW: f32 = 96.;
+/// The most a recording takes across Quick Look's card, in `space` steps (40 rem), its cover's side there, and what is
+/// kept free around it.
+const CARD: f32 = 160.;
+const CARD_COVER: f32 = 36.;
+const CARD_PADDING: f32 = 5.;
 
 struct Bound;
 
@@ -130,6 +135,28 @@ enum Playback {
     Ended,
 }
 
+/// What is read of a recording beside playing it: its cover, or its waveform.
+enum Beside<T> {
+    /// It is being read.
+    Coming,
+    /// There is none, or it isn't read.
+    None,
+    Here(T),
+}
+
+impl<T> Beside<T> {
+    fn here(&self) -> Option<&T> {
+        match self {
+            Beside::Here(it) => Some(it),
+            Beside::Coming | Beside::None => None,
+        }
+    }
+
+    fn is_coming(&self) -> bool {
+        matches!(self, Beside::Coming)
+    }
+}
+
 /// The sound level, and whether it is switched off.
 #[derive(Clone, Copy)]
 struct Volume {
@@ -137,6 +164,18 @@ struct Volume {
     level: f64,
     muted: bool,
 }
+
+impl Default for Volume {
+    fn default() -> Self {
+        Self {
+            level: 1.,
+            muted: false,
+        }
+    }
+}
+
+/// How the last song or video was left: the next one starts as loud.
+impl Global for Volume {}
 
 /// A video or a recording, playing.
 pub struct PlayerView {
@@ -157,8 +196,8 @@ pub struct PlayerView {
     volume: Volume,
     rate: f64,
     frame: Option<Frame>,
-    cover: Option<Arc<RenderImage>>,
-    peaks: Option<Arc<Vec<f32>>>,
+    cover: Beside<Arc<RenderImage>>,
+    peaks: Beside<Arc<Vec<f32>>>,
     /// Where the player is, and so where its controls go.
     room: Room,
     /// Plays as soon as there is something to play.
@@ -207,14 +246,11 @@ impl PlayerView {
             position: 0.,
             playback: Playback::Paused,
             waiting: false,
-            volume: Volume {
-                level: 1.,
-                muted: false,
-            },
+            volume: cx.try_global().copied().unwrap_or_default(),
             rate: 1.,
             frame: None,
-            cover: None,
-            peaks: None,
+            cover: Beside::None,
+            peaks: Beside::None,
             room: Room::new(cx),
             plays_at_once: false,
             area: Rc::default(),
@@ -311,7 +347,7 @@ impl PlayerView {
     #[cfg(test)]
     #[must_use]
     pub fn waveform(&self) -> Option<&Arc<Vec<f32>>> {
-        self.peaks.as_ref()
+        self.peaks.here()
     }
 
     /// Why it can't be played, once the engine said so and no copy was offered.
@@ -365,14 +401,22 @@ impl PlayerView {
 
     fn read_cover(&mut self, path: &Path, cx: &Context<Self>) {
         let running = (self.sources.cover)(path);
+        self.set_cover(Beside::Coming);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let cover = running.await;
             this.update(cx, |this, cx| {
-                this.cover = cover;
+                this.set_cover(cover.map_or(Beside::None, Beside::Here));
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// The picture of the cover before it goes back from the GPU.
+    fn set_cover(&mut self, cover: Beside<Arc<RenderImage>>) {
+        if let Beside::Here(before) = std::mem::replace(&mut self.cover, cover) {
+            retire(before);
+        }
     }
 
     /// Reads the waveform of the recording at `path`, unless it is a big one.
@@ -381,13 +425,12 @@ impl PlayerView {
             return;
         }
         let running = (self.sources.peaks)(path);
+        self.peaks = Beside::Coming;
         self.tasks.push(cx.spawn(async move |this, cx| {
             // What Windows can't play has none, until there is a copy of it.
-            let Some(peaks) = running.await.filter(|peaks| !peaks.is_empty()) else {
-                return;
-            };
+            let peaks = running.await.filter(|peaks| !peaks.is_empty());
             this.update(cx, |this, cx| {
-                this.peaks = Some(Arc::new(peaks));
+                this.peaks = peaks.map_or(Beside::None, |peaks| Beside::Here(Arc::new(peaks)));
                 cx.notify();
             })
             .ok();
@@ -400,6 +443,12 @@ impl PlayerView {
         let Opened { engine, events } = (self.sources.open)(path, self.kind);
         self.engine = Some(engine);
         self.phase = Phase::Playing;
+        if self.volume.level < 1. {
+            self.send(Command::Volume(self.volume.level));
+        }
+        if self.volume.muted {
+            self.send(Command::Muted(true));
+        }
         self.play_at_once();
         self.events.hold(cx.spawn_in(window, async move |this, cx| {
             while let Ok(first) = events.recv().await {
@@ -431,10 +480,6 @@ impl PlayerView {
         self.playback = Playback::Paused;
         self.waiting = false;
         self.asked = (0, 0);
-        self.volume = Volume {
-            level: 1.,
-            muted: false,
-        };
         self.rate = 1.;
     }
 
@@ -526,7 +571,7 @@ impl PlayerView {
                 this.card_watch.hold(None);
                 let path = Path::new(path);
                 this.start(path, window, cx);
-                if this.kind == Kind::Audio && this.peaks.is_none() {
+                if this.kind == Kind::Audio && this.peaks.here().is_none() {
                     this.read_waveform(path, cx);
                 }
                 cx.notify();
@@ -610,6 +655,7 @@ impl PlayerView {
             self.volume.muted = false;
             self.send(Command::Muted(false));
         }
+        cx.set_global(self.volume);
         cx.notify();
     }
 
@@ -617,6 +663,7 @@ impl PlayerView {
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         self.volume.muted = !self.volume.muted;
         self.send(Command::Muted(self.volume.muted));
+        cx.set_global(self.volume);
         cx.notify();
     }
 
@@ -717,8 +764,6 @@ impl Drop for PlayerView {
     fn drop(&mut self) {
         // The engine is dropped with the view and stops; the pictures go back from the GPU.
         self.retire_frame();
-        if let Some(cover) = self.cover.take() {
-            retire(cover);
-        }
+        self.set_cover(Beside::None);
     }
 }

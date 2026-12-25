@@ -3,6 +3,7 @@
 
 use super::tree::{Subfolder, key_of};
 use super::*;
+use crate::components::file_grid::labeled_in;
 use crate::components::menus::Node;
 use crate::dialogs::action_run::CoreError;
 use crate::dialogs::tags::set_tags;
@@ -13,9 +14,10 @@ use crate::platform::file_dialog::testing::{FakeDialog, asked_with};
 use crate::testing;
 use glint_model::file_dialog::Wants;
 use glint_model::location::{Location, Place};
+use glint_model::marks::{Marks, default_labels};
 use glint_model::paths::THIS_PC;
 use glint_model::store::{AppState, RemoteConnection, Session, SessionPane};
-use gpui_kit::test::{ClickOptions, ElementSnapshot, TestQueryExt as _, TestWindowExt};
+use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -23,8 +25,10 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 mod edit;
+mod files;
 mod groups;
 mod order;
+mod slim;
 
 const HOME: &str = "C:\\Users\\me";
 const DOCS: &str = "C:\\Users\\me\\Documents";
@@ -53,9 +57,17 @@ struct Fakes {
     /// While set, the `tagged` source waits until this channel is closed or sent to (a drive the index doesn't cover).
     tagged_hold: Mutex<Option<async_channel::Receiver<()>>>,
     sets: Mutex<Vec<TagsChange>>,
+    /// The marks of what has any, by its path.
+    marks_of: Mutex<HashMap<String, Marks>>,
+    /// The letter of a drive whose disk stands still.
+    asleep: Mutex<Option<char>>,
     /// The cloud drives on this PC, and how many times they were looked for.
     clouds: Mutex<Vec<CloudDrive>>,
     clouds_asked: Mutex<usize>,
+    /// The programs that files were dropped on, with those files.
+    opened_in: Mutex<Vec<(PathBuf, Vec<PathBuf>)>>,
+    /// What File Explorer has pinned.
+    explorers_pins: Mutex<Result<Vec<PathBuf>, CoreError>>,
 }
 
 impl Default for Fakes {
@@ -72,8 +84,12 @@ impl Default for Fakes {
             tagged_asked: Mutex::default(),
             tagged_hold: Mutex::default(),
             sets: Mutex::default(),
+            marks_of: Mutex::default(),
+            asleep: Mutex::default(),
             clouds: Mutex::default(),
             clouds_asked: Mutex::default(),
+            opened_in: Mutex::default(),
+            explorers_pins: Mutex::new(Ok(Vec::new())),
         }
     }
 }
@@ -84,6 +100,17 @@ struct NoTags(Arc<Fakes>);
 impl tags::Backend for NoTags {
     fn read(&self, paths: Vec<String>) -> tags::Fut<Vec<Vec<String>>> {
         Box::pin(async move { Ok(paths.iter().map(|_| Vec::new()).collect()) })
+    }
+
+    fn read_marks(&self, paths: Vec<String>) -> tags::Fut<Vec<Marks>> {
+        let marks = self.0.marks_of.lock().unwrap().clone();
+        let of = move |path: &String| marks.get(path).cloned().unwrap_or_default();
+        Box::pin(async move { Ok(paths.iter().map(of).collect()) })
+    }
+
+    fn are_awake(&self, paths: Vec<String>) -> tags::Fut<Vec<bool>> {
+        let asleep = *self.0.asleep.lock().unwrap();
+        Box::pin(async move { Ok(paths.iter().map(|path| path.chars().next() != asleep).collect()) })
     }
 
     fn set(
@@ -101,6 +128,7 @@ impl Fakes {
     fn sources(self: &Arc<Self>) -> Sources {
         let (for_folders, for_counts, for_tags) = (self.clone(), self.clone(), self.clone());
         let (for_marks, for_tagged, for_clouds) = (self.clone(), self.clone(), self.clone());
+        let (for_programs, for_pins) = (self.clone(), self.clone());
         Sources {
             subfolders: Arc::new(move |path, hidden| {
                 let folders = for_folders.clone();
@@ -147,6 +175,14 @@ impl Fakes {
                     *clouds.clouds_asked.lock().unwrap() += 1;
                     Ok(clouds.clouds.lock().unwrap().clone())
                 })
+            }),
+            open_in: Arc::new(move |program, files| {
+                for_programs.opened_in.lock().unwrap().push((program, files));
+                Box::pin(async { Ok(()) })
+            }),
+            explorers_pins: Arc::new(move || {
+                let pins = for_pins.clone();
+                Box::pin(async move { pins.explorers_pins.lock().unwrap().clone() })
             }),
         }
     }
@@ -244,6 +280,7 @@ fn world_with(cx: &mut TestAppContext, before: impl FnOnce(&mut App)) -> World {
         persistence::init_with(cx, AppState::default());
         before(cx);
         tags::init_with(cx, Arc::new(NoTags(fakes.clone())));
+        row_facts::init_with(cx, row_facts::fake::Media::with(vec![]));
         // Settings start with the seven labels, which would add a section to every list below: the tests of
         // labels set their own. And Quick access is a list here, each place with its tree, as these tests were
         // written for; the tests of tiles turn them on.
@@ -446,11 +483,11 @@ fn draws_the_places_with_roles_and_names(cx: &mut TestAppContext) {
         "Photos (E:)",
         "Recycle Bin",
     ] {
-        assert_eq!(w.role_of(label), Some(Role::Button), "{label}");
+        assert_eq!(w.role_of(label), Some(Role::TreeItem), "{label}");
     }
     assert_eq!(w.role_of("Quick access"), Some(Role::Heading));
     assert_eq!(w.role_of("Remote"), None, "no connection, no title");
-    assert_eq!(w.role_of("This PC"), Some(Role::Button), "its title opens it");
+    assert_eq!(w.role_of("This PC"), Some(Role::TreeItem), "its title opens it");
     assert_eq!(w.role_of("Add a remote connection"), Some(Role::Button));
     // The folder shown is marked; the others are not.
     assert_eq!(w.selected("Home"), Some(true));
@@ -490,6 +527,53 @@ fn a_click_opens_the_place_and_a_middle_click_opens_it_in_a_new_tab(cx: &mut Tes
     w.click("This PC");
     w.settle(|w| w.path() == THIS_PC && !w.tab_loading());
     assert_eq!(w.selected("This PC"), Some(true));
+    // It has the middle click too, and Ctrl+Enter is that click for the keyboard.
+    let on = |w: &mut World, place: &str| {
+        w.explorer.read_with(&w.cx, |e, _| {
+            let tabs = e.panes()[0].tabs.iter().filter_map(|&id| e.tab(id));
+            tabs.filter(|tab| tab.location.text() == place).count()
+        })
+    };
+    w.middle_click("This PC");
+    assert_eq!(on(&mut w, THIS_PC), 2);
+    let documents = w.row_of(&format!("p:{DOCS}"));
+    w.sidebar.update(&mut w.cx, |s, cx| s.set_cursor(Some(documents), cx));
+    w.focus();
+    w.press("ctrl-enter");
+    assert_eq!((on(&mut w, DOCS), w.path()), (1, THIS_PC.to_string()));
+}
+
+/// The menu key on a saved search, and a right click on it or on a label's dot, open its own menu and not that of the
+/// sidebar's empty part.
+#[gpui_kit::test]
+fn a_saved_searchs_menu_takes_it_out_of_the_sidebar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let names = |w: &mut World| -> Vec<String> { w.title_rows().into_iter().map(|(_, name, _)| name).collect() };
+    for by_key in [false, true] {
+        let search = SavedSearch {
+            query: "invoice".into(),
+            folder: Location::default(),
+        };
+        w.cx.update(|_, cx| persistence::update_app(cx, |app| app.toggle_saved_search(search)));
+        w.cx.run_until_parked();
+        let at = w.row_of("s:\ninvoice");
+        if by_key {
+            w.sidebar.update(&mut w.cx, |s, cx| s.set_cursor(Some(at), cx));
+            w.focus();
+            w.press("menu");
+        } else {
+            w.right_click(("search", at));
+        }
+        assert_eq!(names(&mut w), ["Remove from the sidebar"], "by the key: {by_key}");
+        w.choose("Remove from the sidebar");
+        w.cx.run_until_parked();
+        assert!(w.cx.update(|_, cx| persistence::app(cx).unwrap().saved_searches.is_empty()));
+    }
+    w.set_labels(vec![mark_label("Important", 0x00ef_4444, &[])]);
+    let label = w.rows().iter().position(|r| matches!(r, Row::Label(_))).unwrap();
+    w.right_click(("label", label));
+    assert!(names(&mut w).contains(&"Hide from sidebar".to_string()));
 }
 
 #[gpui_kit::test]
@@ -500,7 +584,7 @@ fn pinned_folders_show_with_their_names_and_the_menu_pins_and_unpins(cx: &mut Te
     assert_eq!(w.names()[5..7], ["# Pinned", "تقارير 2024"]);
     assert_eq!(
         w.role_of("تقارير 2024"),
-        Some(Role::Button),
+        Some(Role::TreeItem),
         "the plain name, no direction marks"
     );
     // Its right-click asks the window for the shared folder menu (which says Unpin for a pinned folder).
@@ -552,7 +636,7 @@ fn a_pinned_share_is_in_network_and_takes_a_name_from_the_rename_box(cx: &mut Te
     assert!(!w.has("Name in the sidebar"), "the box closed");
     let names = w.names();
     assert_eq!(names[network..network + 3], ["# Network", "nShare", r"photos (\\nas)"]);
-    assert_eq!(w.role_of("nShare"), Some(Role::Button));
+    assert_eq!(w.role_of("nShare"), Some(Role::TreeItem));
     // Its tooltip's second line is its description: where it goes.
     let described = w.cx.update(|window, cx| {
         window.render_frame(cx);
@@ -666,6 +750,32 @@ fn the_tree_opens_and_closes_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(w.cursor_row().as_deref(), Some("add"));
 }
 
+/// Bug: a screen reader stayed on "Places" while the ring went from row to row, and which place is the one shown was only
+/// to be seen.
+#[gpui_kit::test]
+fn a_screen_reader_hears_the_row_that_the_arrows_are_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.focus();
+    w.press("home");
+    let mut heard = Vec::new();
+    for _ in 0..6 {
+        heard.push(testing::heard(&mut w.cx));
+        w.press("down");
+    }
+    assert_eq!(
+        heard,
+        [
+            "Quick access, Heading, level 2",
+            "Recent, TreeItem",
+            "Gallery, TreeItem",
+            "Home, TreeItem, selected",
+            "Documents, TreeItem",
+            "This PC, TreeItem",
+        ]
+    );
+}
+
 impl World {
     /// Where the top of the row called `label` is laid out, from a fresh frame.
     fn top_of(&mut self, label: &str) -> f32 {
@@ -773,24 +883,60 @@ fn a_folders_folders_come_in_under_it_once_they_are_read_and_nothing_else_does(c
     assert!(w.coming_up().is_none());
 }
 
+impl World {
+    /// Presses `button` `times` times in a row on the tree's folder at `path`.
+    fn press_folder(&mut self, path: &str, button: MouseButton, times: usize) {
+        let row = self.row_of(&format!("f:{path}"));
+        let press = ClickOptions::new().with_button(button).with_count(times);
+        self.cx
+            .update(|window, cx| window.click_with_options(("folder", row), press, cx));
+    }
+}
+
 #[gpui_kit::test]
-fn clicking_a_folder_in_the_tree_opens_it_and_marks_it(cx: &mut TestAppContext) {
+fn a_click_on_a_folder_of_the_tree_opens_it_there_and_leaves_the_tab_alone(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut w = world(cx);
     w.focus();
     w.press("right");
     w.settle(|w| w.names().contains(&"> Documents".to_string()));
-    // The tree's row for Documents is the folder inside Home; clicking it opens it.
-    let id = w.cx.update(|window, cx| {
-        window.render_frame(cx);
-        window
-            .find_all_by_role(Role::TreeItem)
-            .first()
-            .and_then(|e| e.path().last().cloned())
-            .unwrap()
-    });
-    w.cx.update(|window, cx| window.click(id, cx));
+    let shows_reports = |w: &mut World| w.names().contains(&" > Reports".to_string());
+    w.press_folder(DOCS, MouseButton::Left, 1);
+    w.settle(shows_reports);
+    w.press_folder(DOCS, MouseButton::Left, 1);
+    assert!(!shows_reports(&mut w));
+    // Pressed twice, as in a list, it is open as well.
+    w.press_folder(DOCS, MouseButton::Left, 2);
+    w.settle(shows_reports);
+    // Pictures is known to hold no folders.
+    w.press_folder(&format!("{HOME}\\Pictures"), MouseButton::Left, 1);
+    w.cx.run_until_parked();
+    assert_eq!(w.path(), HOME);
+
+    // Enter goes there.
+    w.press("up");
+    w.press("up");
+    assert_eq!(w.cursor_row().as_deref(), Some(&*format!("f:{DOCS}")));
+    w.press("enter");
+    w.settle(|w| w.path() == DOCS);
+    assert_eq!(w.explorer.read_with(&w.cx, |e, _| e.panes()[0].tabs.len()), 1);
+}
+
+#[gpui_kit::test]
+fn a_middle_click_on_a_folder_of_the_tree_shows_it_in_a_new_tab(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.focus();
+    w.press("right");
+    w.settle(|w| w.names().contains(&"> Documents".to_string()));
+    w.press_folder(DOCS, MouseButton::Middle, 1);
     w.settle(|w| w.path() == DOCS && !w.tab_loading());
+    let tabs: Vec<String> = w.explorer.read_with(&w.cx, |e, _| {
+        let tabs = e.panes()[0].tabs.iter();
+        tabs.filter_map(|&id| Some(e.tab(id)?.location.text().into_owned()))
+            .collect()
+    });
+    assert_eq!(tabs, [HOME, DOCS]);
     let active: Vec<Location> = w
         .rows()
         .iter()
@@ -1264,7 +1410,7 @@ fn with_no_counts_known_the_labels_have_no_numbers_and_with_no_labels_there_is_n
     let _guard = testing::lock();
     let mut w = world(cx);
     // Marks can't be counted and neither can the tags: the seven of Settings are listed, each without a number.
-    w.set_labels(glint_model::marks::default_labels());
+    w.set_labels(default_labels());
     let labels = w.label_rows();
     assert_eq!(labels.len(), 7);
     assert_eq!(labels[0], ("Red".to_string(), None));
@@ -1528,6 +1674,29 @@ fn a_source_that_finds_nothing_says_so_and_opens_no_dialog(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_question_that_comes_up_while_a_tags_files_are_found_stays_when_the_dialog_closes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world_with_work(cx);
+    *w.fakes.tagged.lock().unwrap() = Ok(Vec::new());
+    for row in ["Rename everywhere…", "Take off every file…"] {
+        let (hold, gate) = async_channel::bounded::<()>(1);
+        *w.fakes.tagged_hold.lock().unwrap() = Some(gate);
+        w.open_tag_menu_by_key("Work");
+        w.click(row);
+        w.settle(|w| w.has("Finding what has “Work”…"));
+        w.cx.update(crate::dialogs::interrupt);
+        let before = w.notices();
+        // Nothing has the tag: the dialog gives way to a notice.
+        drop(hold);
+        w.settle(|w| w.notices() == before + 1);
+        assert!(w.has("Sure?"), "{row}");
+        assert!(!w.has("Finding what has “Work”…"), "{row}");
+        w.click("Cancel");
+        w.settle(|w| !w.dialog_open());
+    }
+}
+
+#[gpui_kit::test]
 fn a_search_that_fails_says_it_failed_and_not_that_nothing_has_the_tag(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut w = world_with_work(cx);
@@ -1612,7 +1781,7 @@ fn arabic_names_draw_and_the_arabic_interface_mirrors(cx: &mut TestAppContext) {
         "the arrow is at the start edge, which is the right in Arabic"
     );
     // The Arabic folder keeps its plain name for the screen reader and is drawn.
-    assert_eq!(w.role_of("تقارير"), Some(Role::Button));
+    assert_eq!(w.role_of("تقارير"), Some(Role::TreeItem));
     // Right closes in the mirrored interface and Left opens: the keys follow the reading direction. (The places
     // are named in Arabic now, so the rows are asked rather than the accessibility tree.)
     let home = Location::parse(HOME);
@@ -1660,6 +1829,15 @@ impl World {
             crate::drops::dispatch(DropEvent::Drop { paths, x, y, drag }, answers, window, cx);
         });
         self.cx.run_until_parked();
+    }
+
+    /// Moves the files that are dragged to `at`.
+    fn drag_on(&mut self, answers: &DropAnswers, at: Point<Pixels>) {
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        self.cx.update(|window, cx| {
+            crate::drops::dispatch(DropEvent::Over { x, y }, answers, window, cx);
+        });
+        self.frame();
     }
 
     fn lit(&mut self) -> Option<String> {
@@ -1722,6 +1900,32 @@ fn the_menu_key_and_shift_f10_ask_for_the_menu_at_the_rows_bottom_start_corner(c
 fn ejecting_goes_through_the_explorer_and_the_button_is_a_tab_stop(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut w = world(cx);
+    // Each button does what it is for, and the place the keyboard was on is not opened as well.
+    let documents = w.row_of(&format!("p:{DOCS}"));
+    w.sidebar.update(&mut w.cx, |s, cx| s.set_cursor(Some(documents), cx));
+    w.focus();
+    w.cx.update(Window::focus_next);
+    w.frame();
+    w.press("enter");
+    w.cx.run_until_parked();
+    assert!(w.has("Save current layout as…"), "the Workspaces menu is open");
+    assert_eq!(w.path(), HOME);
+    w.press("escape");
+    // From the button the arrows don't open the place's folders, unseen: Up goes back to the places.
+    w.cx.update(Window::focus_next);
+    w.frame();
+    let closed = w.names();
+    w.press("right");
+    w.cx.run_until_parked();
+    assert_eq!(w.names(), closed);
+    w.press("up");
+    assert_eq!(w.cursor_row(), Some(format!("p:{HOME}")));
+    w.press("right");
+    w.settle(|w| w.names().contains(&"> Pictures".to_string()));
+    w.press("left");
+    w.cx.run_until_parked();
+    assert_eq!(w.names(), closed);
+    w.sidebar.update(&mut w.cx, |s, cx| s.set_cursor(Some(documents), cx));
     // Tab moves from the list through the Workspaces button (at the top) on to the eject button of the removable
     // drive, which then shows.
     w.focus();
@@ -1741,10 +1945,45 @@ fn ejecting_goes_through_the_explorer_and_the_button_is_a_tab_stop(cx: &mut Test
     w.press("enter");
     w.cx.run_until_parked();
     assert_eq!(w.disk.ejected(), ["E:\\"], "ejected through the explorer's source");
+    assert_eq!(w.path(), HOME);
     // The mouse does the same.
     w.click("Eject Photos (E:)");
     w.cx.run_until_parked();
     assert_eq!(w.disk.ejected().len(), 2);
+}
+
+/// What a row has over it is pressed for itself: the row's place isn't opened, nor its search run.
+#[gpui_kit::test]
+fn a_press_on_a_rows_button_is_not_one_on_the_row(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.disk.folder("E:\\", Vec::new());
+    let search = SavedSearch {
+        query: "invoice".into(),
+        folder: Location::default(),
+    };
+    w.cx.update(|_, cx| persistence::update_app(cx, |app| app.toggle_saved_search(search)));
+    w.click("Documents");
+    w.settle(|w| w.path() == DOCS && !w.tab_loading());
+    // It is seen while the pointer is on the row.
+    let press = |w: &mut World, button: &str, row: (&'static str, usize)| {
+        let at = w.bounds_of(row).center();
+        w.cx.simulate_mouse_move(at, None, Modifiers::default());
+        w.click(button);
+        w.cx.run_until_parked();
+    };
+    let drive = w.row_of("p:E:\\");
+    press(&mut w, "Eject Photos (E:)", ("place", drive));
+    assert_eq!((w.disk.ejected().len(), w.path()), (1, DOCS.to_string()));
+    let search = w.row_of("s:\ninvoice");
+    press(&mut w, "Remove the saved search “invoice”", ("search", search));
+    assert!(!w.names().contains(&"? invoice".to_string()));
+    assert_eq!(*w.events.borrow(), []);
+    // A place's arrow opens the tree, as File Explorer's does.
+    let home = w.row_of(&format!("p:{HOME}"));
+    w.cx.update(|window, cx| window.click(("arrow", home), cx));
+    w.settle(|w| w.names().contains(&"> Pictures".to_string()));
+    assert_eq!(w.path(), DOCS);
 }
 
 #[gpui_kit::test]
@@ -1794,6 +2033,147 @@ fn files_dropped_on_a_place_or_a_tree_folder_are_copied_or_moved_into_it(cx: &mu
     w.drag_over(&answers, &home_files, ("place", home));
     assert_eq!(answers.get(), Answer::Refuse, "already in Home");
     assert_eq!(w.lit(), None);
+}
+
+#[gpui_kit::test]
+fn files_that_rest_on_a_closed_folder_open_it_in_the_tree(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let pictures = format!("{HOME}\\Pictures");
+    w.disk.folder(&pictures, Vec::new());
+    // They are in Home already, which doesn't take them, and are to go further in.
+    let files = vec![PathBuf::from(format!("{HOME}\\readme.txt"))];
+    let answers = DropAnswers::default();
+    let (home, documents) = (w.row_of(&format!("p:{HOME}")), w.row_of(&format!("p:{DOCS}")));
+    let rest = |w: &mut World, times: f32| {
+        w.cx.executor()
+            .advance_clock(crate::components::held_files::SPRING_DELAY.mul_f32(times));
+        w.cx.run_until_parked();
+    };
+    // What they only pass over stays closed.
+    w.drag_over(&answers, &files, ("place", documents));
+    rest(&mut w, 0.8);
+    w.drag_over(&answers, &files, ("place", home));
+    assert_eq!(answers.get(), Answer::Refuse);
+    rest(&mut w, 0.8);
+    assert!(w.rows().iter().all(|row| !row.is_open()));
+    rest(&mut w, 0.4);
+    w.settle(|w| w.names().contains(&"> Pictures".to_string()));
+    assert!(!w.names().contains(&"> Reports".to_string()));
+    let inside = w.row_of(&format!("f:{pictures}"));
+    w.drag_over(&answers, &files, ("folder", inside));
+    w.drop_at(&answers, &files, ("folder", inside), DropEffect::Move);
+    w.settle(|w| w.disk.names(&pictures) == ["readme.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_row_that_comes_under_the_files_held_waits_for_itself(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let files = vec![PathBuf::from(format!("{HOME}\\readme.txt"))];
+    let answers = DropAnswers::default();
+    let rest = |w: &mut World, times: f32| {
+        w.cx.executor()
+            .advance_clock(crate::components::held_files::SPRING_DELAY.mul_f32(times));
+        w.cx.run_until_parked();
+    };
+    let open = |w: &mut World| -> Vec<String> { w.rows().iter().filter(|row| row.is_open()).map(Row::key).collect() };
+    let (home, documents) = (format!("p:{HOME}"), format!("p:{DOCS}"));
+    let held = w.row_of("p:C:\\");
+    w.drag_over(&answers, &files, ("place", held));
+    rest(&mut w, 0.5);
+    // Home's two folders come in above, so Documents is where the drive was.
+    w.sidebar.update(&mut w.cx, |sidebar, cx| {
+        sidebar.toggle_folder(&Location::parse(HOME), Some(true), cx);
+    });
+    w.settle(|w| w.names().contains(&"> Pictures".to_string()));
+    assert_eq!(w.row_of(&documents), held);
+    w.drag_over(&answers, &files, ("place", held));
+    rest(&mut w, 0.8);
+    assert_eq!(open(&mut w), [home.as_str()]);
+    rest(&mut w, 0.4);
+    // It is in Home's tree as well.
+    assert_eq!(open(&mut w), [home, format!("f:{DOCS}"), documents]);
+}
+
+/// Bug: a place that opened under the files on their way put its folders where the next place had been, and the drop meant for
+/// that went into one of them.
+#[gpui_kit::test]
+fn files_go_where_they_were_brought_though_rows_come_in_under_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.disk.folder(
+        "D:\\Inbox",
+        vec![file("D:\\Inbox", "b.txt", 3, 1), file("D:\\Inbox", "c.txt", 3, 1)],
+    );
+    let answers = DropAnswers::default();
+    let goes_to = |answers: &DropAnswers| match answers.get() {
+        Answer::Accept(under) => Some(under.name),
+        Answer::Refuse | Answer::Unknown => None,
+    };
+    let toggle = |w: &mut World, open: bool| {
+        w.sidebar.update(&mut w.cx, |sidebar, cx| {
+            sidebar.toggle_folder(&Location::parse(HOME), Some(open), cx);
+        });
+        w.settle(|w| w.names().contains(&"> Pictures".to_string()) == open);
+        w.frame();
+    };
+    let documents = format!("p:{DOCS}");
+    let (ix, files) = (w.row_of(&documents), [PathBuf::from("D:\\Inbox\\b.txt")]);
+    let at = w.bounds_of(("place", ix)).center();
+    w.drag_over(&answers, &files, ("place", ix));
+    toggle(&mut w, true);
+    let came_up = w.rows()[ix].key();
+    assert_ne!(came_up, documents);
+    // They tremble, and are dropped: into the folder that the drag picture names, and that is lit further down.
+    w.drag_on(&answers, at + point(px(2.), px(2.)));
+    assert_eq!(goes_to(&answers).as_deref(), Some("Documents"));
+    assert_eq!(w.lit(), Some(documents.clone()));
+    w.drop_at(&answers, &files, ("folder", ix), DropEffect::Move);
+    w.settle(|w| w.disk.names(DOCS).contains(&"b.txt".to_string()));
+    // Moved on to what has come up there, they are for that as soon as a person can have seen it, also while they rest.
+    toggle(&mut w, false);
+    let files = [PathBuf::from("D:\\Inbox\\c.txt")];
+    w.drag_over(&answers, &files, ("place", ix));
+    toggle(&mut w, true);
+    w.drag_on(&answers, at + point(px(9.), px(0.)));
+    assert_eq!((goes_to(&answers), w.lit()), (None, None));
+    w.cx.executor().advance_clock(crate::drops::SEEN);
+    w.cx.run_until_parked();
+    assert!(goes_to(&answers).is_some());
+    assert_eq!(w.lit(), Some(came_up));
+}
+
+/// Bug: a click on a file closed the menu of a saved search, and the keyboard went back to the sidebar: Delete then took the
+/// search out, and the file stayed.
+#[gpui_kit::test]
+fn a_press_beside_a_menu_leaves_the_keyboard_where_it_goes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let search = SavedSearch {
+        query: "invoice".into(),
+        folder: Location::default(),
+    };
+    w.cx.update(|_, cx| persistence::update_app(cx, |app| app.toggle_saved_search(search)));
+    w.cx.run_until_parked();
+    let at = w.row_of("s:\ninvoice");
+    w.right_click(("search", at));
+    assert!(w.has("Remove from the sidebar"));
+    let button = w.bounds_of("workspaces").center();
+    w.cx.update(|window, cx| window.pointer_down(button, MouseButton::Left, cx));
+    w.cx.run_until_parked();
+    w.frame();
+    assert!(!w.has("Remove from the sidebar"));
+    let sidebar = w.sidebar.clone();
+    assert!(!w.cx.update(|window, cx| sidebar.read(cx).focus.is_focused(window)));
+    w.press("delete");
+    w.cx.run_until_parked();
+    assert!(w.has("Remove the saved search “invoice”"));
+    // Escape gives it back to the rows.
+    w.right_click(("search", at));
+    w.press("escape");
+    w.cx.run_until_parked();
+    assert!(w.cx.update(|window, cx| sidebar.read(cx).focus.is_focused(window)));
 }
 
 #[gpui_kit::test]
@@ -1859,6 +2239,34 @@ fn the_icons_the_sidebar_draws_are_in_the_embedded_assets(_cx: &mut TestAppConte
         let path = name.path();
         assert!(matches!(AllAssets.load(&path), Ok(Some(_))), "{path} is not embedded");
     }
+}
+
+#[gpui_kit::test]
+fn a_folder_with_a_label_has_its_color_and_follows_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let red = Marks {
+        label: Some("Red".into()),
+        ..Marks::default()
+    };
+    w.fakes.marks_of.lock().unwrap().insert(r"D:\Work".into(), red.clone());
+    w.cx.update(|_, cx| state::update(cx, |s| s.labels = default_labels()));
+    w.pin(r"D:\Work");
+    let is_red = |w: &mut World| testing::has_id(&mut w.cx, labeled_in(theme::label_tone(0x00ef_4444)));
+    w.settle(is_red);
+    w.fakes.marks_of.lock().unwrap().clear();
+    w.cx.update(|_, cx| {
+        let paths = vec![r"d:\work".to_string()];
+        tags::hub(cx).update(cx, |_, cx| cx.emit(tags::TagsChanged { paths }));
+    });
+    w.settle(|w| !is_red(w));
+    // The folders of the tree have theirs as well.
+    let pictures = format!("{HOME}\\Pictures");
+    w.fakes.marks_of.lock().unwrap().insert(pictures, red);
+    w.focus();
+    w.press("right");
+    w.settle(|w| w.names().contains(&"> Pictures".to_string()));
+    w.settle(is_red);
 }
 
 mod workspace_tests {
@@ -2019,10 +2427,16 @@ mod workspace_tests {
         let mut w = world(cx);
         assert_eq!(w.role_of("Workspaces"), Some(Role::Button));
 
-        // Nothing saved: the menu says so and offers to save.
-        w.click("Workspaces");
-        w.frame();
-        assert!(w.has("Save current layout as…"));
+        // Nothing saved: the menu says so and offers to save. A second click closes it, and a third opens it.
+        let button = w.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("workspaces").bounds().center()
+        });
+        for open in [true, false, true] {
+            testing::press_at(&mut w.cx, button, 1);
+            w.frame();
+            assert_eq!(w.has("Save current layout as…"), open);
+        }
         assert!(!w.has("Rename workspace"), "nothing to rename yet");
         w.press("escape");
 
@@ -2198,6 +2612,15 @@ fn beside_a_programs_dialog_the_likely_folders_lead_and_nothing_is_arranged(cx: 
     assert!(w.requests.borrow().is_empty());
     assert!(!menu(&mut w, 1));
     assert_eq!(w.requests.borrow().len(), 1);
+
+    // It has one tab, so a click on a folder of the tree goes there.
+    let reports = format!("{DOCS}\\Reports");
+    w.sidebar.update(&mut w.cx, |s, cx| {
+        s.toggle_folder(&Location::parse(DOCS), Some(true), cx);
+    });
+    w.settle(|w| w.rows().iter().any(|row| row.key() == format!("f:{reports}")));
+    w.press_folder(&reports, MouseButton::Left, 1);
+    w.settle(|w| w.path() == reports);
 }
 
 #[gpui_kit::test]
@@ -2381,6 +2804,37 @@ fn the_switch_at_quick_accesss_title_turns_the_tiles_into_a_list_and_back(cx: &m
     assert_eq!(w.expanded("Home"), None);
 }
 
+/// Issue #98.
+#[gpui_kit::test]
+fn the_switch_at_pinneds_title_turns_the_list_into_tiles_and_back(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut w = world(cx);
+    let places = ["D:\\Work", "D:\\Photos", "D:\\Music"];
+    for place in places {
+        w.pin(place);
+    }
+    w.frame();
+    assert_eq!(w.expanded("Work"), Some(false), "a list, each with its folders");
+    // The switch is there before the pointer or the keyboard is on the title.
+    w.click("Show Pinned as tiles");
+    w.cx.run_until_parked();
+    let [work, photos, music] = places.map(|place| w.drawn("place", &format!("p:{place}")));
+    assert_eq!(work.top(), photos.top());
+    assert!(photos.left() >= work.right(), "side by side: {work:?} {photos:?}");
+    assert!(music.top() >= work.bottom());
+    assert_eq!(w.expanded("Work"), None, "a tile has no tree to open");
+    let settings = w.cx.update(|_, cx| state::settings(cx).clone());
+    assert!(
+        settings.pinned.tiles && !settings.sidebar.sidebar_tiles,
+        "Quick access is as it was"
+    );
+    w.click("Show Pinned as a list");
+    w.cx.run_until_parked();
+    assert!(!w.cx.update(|_, cx| state::settings(cx).pinned.tiles));
+    assert_eq!(w.expanded("Work"), Some(false));
+}
+
 #[gpui_kit::test]
 fn a_section_folds_to_its_title_from_the_pointer_and_from_the_keyboard_and_stays_so(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -2463,6 +2917,51 @@ impl World {
             window.click(id, cx);
         });
         self.frame();
+    }
+}
+
+/// Issue #97.
+#[gpui_kit::test]
+fn what_file_explorer_has_pinned_is_pinned_here_too_from_a_titles_menu(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.pin("D:\\Work");
+    // Documents is here already, and so is the pinned folder, whichever way its path is written.
+    let there = [DOCS, "D:\\Photos", "d:\\work", r"\\nas\media"].map(PathBuf::from);
+    *w.fakes.explorers_pins.lock().unwrap() = Ok(there.into());
+    let pinned = |w: &mut World| {
+        let pinned = |cx: &App| persistence::app(cx).expect("a saved state").pinned.clone();
+        let pinned = w.cx.update(|_, cx| pinned(cx));
+        pinned.iter().map(|place| place.text().into_owned()).collect::<Vec<_>>()
+    };
+    let add = |w: &mut World| {
+        let (title, before) = (w.row_of("h:Quick access"), w.notices());
+        w.right_click(("heading", title));
+        w.choose("Add File Explorer's pins");
+        w.settle(|w| w.notices() > before);
+    };
+    add(&mut w);
+    assert_eq!(pinned(&mut w), ["D:\\Work", "D:\\Photos", r"\\nas\media"]);
+    let names = w.names();
+    let after = |title: &str| {
+        names
+            .iter()
+            .position(|name| name == title)
+            .map(|at| names[at + 1].clone())
+    };
+    assert_eq!(after("# Network").as_deref(), Some(r"media (\\nas)"), "{names:?}");
+
+    // Those go again, and only those.
+    let undo = w.bounds_of("undo-explorers-pins").center();
+    testing::press_at(&mut w.cx, undo, 1);
+    testing::settle_notifications(&mut w.cx);
+    assert_eq!(pinned(&mut w), ["D:\\Work"]);
+    // With nothing to add a notice says so, and so it does where they can't be read.
+    for answer in [Ok(vec![DOCS.into()]), Err(CoreError::failed("The shell didn't answer"))] {
+        *w.fakes.explorers_pins.lock().unwrap() = answer;
+        add(&mut w);
+        assert_eq!(pinned(&mut w), ["D:\\Work"]);
+        assert!(!testing::has_id(&mut w.cx, "undo-explorers-pins"));
     }
 }
 
@@ -2680,6 +3179,43 @@ fn the_tree_follows_the_folder_below_its_drive_where_the_closer_places_hang_no_f
     });
     w.settle(|w| w.path() == HOME && !w.tab_loading());
     assert!(open(&mut w), "and for a tile's folder");
+}
+
+/// Shows a folder below a pinned one while the tree follows. Gives whether the pin is open, and whether its drive is.
+fn open_down_to_the_folder_shown(cx: &mut TestAppContext, tiles: bool) -> [bool; 2] {
+    let mut w = world(cx);
+    let (pin, shown) = ("C:\\Windows", "C:\\Windows\\Fonts");
+    w.disk.folder(pin, vec![folder(pin, "Fonts")]);
+    w.disk.folder(shown, Vec::new());
+    w.fakes.set(pin, &[("Fonts", None)]);
+    w.pin(pin);
+    w.cx.update(|_, cx| state::update(cx, |s| s.pinned.tiles = tiles));
+    w.explorer.update(&mut w.cx, |e, cx| {
+        e.navigate(Location::from_path(shown), NavOptions::default(), cx);
+    });
+    w.settle(|w| w.path() == shown && !w.tab_loading());
+    let open = |w: &mut World| {
+        [pin, "C:\\"].map(|place| {
+            let at = w.row_of(&format!("p:{place}"));
+            w.rows()[at].is_open()
+        })
+    };
+    // Followed only from here: the drive opens down to Home, where it began, and stays open.
+    w.cx.update(|_, cx| state::update(cx, |s| s.sidebar.tree_follows = true));
+    w.settle(|w| open(w) != [false, false]);
+    open(&mut w)
+}
+
+#[gpui_kit::test]
+fn the_tree_follows_the_folder_below_its_pin_which_is_closer_than_the_drive(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    assert_eq!(open_down_to_the_folder_shown(cx, false), [true, false]);
+}
+
+#[gpui_kit::test]
+fn the_tree_follows_the_folder_below_its_drive_where_its_pin_is_a_tile(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    assert_eq!(open_down_to_the_folder_shown(cx, true), [false, true]);
 }
 
 #[gpui_kit::test]

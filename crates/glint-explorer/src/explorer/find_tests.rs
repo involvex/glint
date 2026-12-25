@@ -12,6 +12,7 @@ use glint_model::location::{Location, Place};
 use glint_model::store::SavedSearch;
 use gpui_kit::{Entity, TestAppContext};
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -24,6 +25,27 @@ struct Rig {
 fn rig(cx: &mut TestAppContext) -> Rig {
     let (explorer, disk, events) = explorer_on_disk(cx);
     Rig { explorer, disk, events }
+}
+
+#[gpui_kit::test]
+fn a_better_name_that_a_search_does_not_find_is_taken_all_the_same(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let rig = rig(cx);
+    let files = ["report.pdf", "report (1).pdf", "plan (1).pdf"];
+    rig.disk
+        .folder("C:\\a", files.map(|name| file("C:\\a", name, 10, 1)).into());
+    rig.go(cx, "C:\\a");
+    rig.find(cx, "(1)");
+    let better = |cx: &mut TestAppContext, name: &str| {
+        let path = Path::new("C:\\a").join(name);
+        let task = rig
+            .explorer
+            .update(cx, |e, cx| e.better_names(e.active_tab_id(), &path, cx));
+        let ideas = cx.foreground_executor().block_test(task);
+        Vec::from_iter(ideas.into_iter().map(|idea| idea.name))
+    };
+    assert_eq!(better(cx, "plan (1).pdf"), ["plan.pdf"]);
+    assert_eq!(better(cx, "report (1).pdf"), [""; 0]);
 }
 
 /// `C:\` with folders `a` and `b`; reports in both, an Arabic name in `b`, a hidden one in `a`.
@@ -158,6 +180,25 @@ fn a_search_looks_below_the_folder_and_shows_what_it_finds(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_selection_dropped_in_a_searchs_results_comes_back_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    reports(&r.disk);
+    r.go(cx, "C:\\");
+    r.find(cx, "report");
+    let rows = r.read(cx, |e| e.active_tab().map(|tab| tab.rows.clone()).unwrap_or_default());
+    r.run(cx, |e, cx| e.select_all(&rows, cx));
+    r.run(cx, |e, cx| e.select_only(None, cx));
+    r.run(cx, Explorer::reselect);
+    assert_eq!(r.selected(cx), ["report.pdf", "report2.pdf"]);
+    // It is of those results alone, though another search finds one of the two.
+    r.run(cx, |e, cx| e.select_only(None, cx));
+    r.find(cx, "report2");
+    r.run(cx, Explorer::reselect);
+    assert_eq!(r.selected(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
 fn results_come_in_as_the_search_streams_them(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let r = rig(cx);
@@ -213,6 +254,8 @@ fn nothing_found_is_a_finished_search_with_no_entries_and_close_matches_say_so(c
     assert!(!run.running && run.entries.is_empty() && run.error.is_none());
     assert_eq!(r.names(cx), Vec::<String>::new());
 
+    // The box holds the words, as when they are typed.
+    r.explorer.update(cx, |e, cx| e.set_filter("repotr", None, cx));
     let live = r.disk.live_find("repotr");
     let waiting = r.start(cx, "repotr");
     live.try_send(Found::Started {
@@ -232,6 +275,18 @@ fn nothing_found_is_a_finished_search_with_no_entries_and_close_matches_say_so(c
     let run = r.run_of(cx).expect("a search is shown");
     assert!(run.caveats.fuzzy, "the index looked again with typos allowed");
     assert_eq!(r.names(cx), ["report.pdf"]);
+    // Other words narrow them, until they are searched for.
+    r.explorer.update(cx, |e, cx| e.set_filter("repotr x", None, cx));
+    assert_eq!(r.names(cx), Vec::<String>::new());
+    // A filter without its value is no other word yet, and searching again keeps what is listed until the answer.
+    r.explorer.update(cx, |e, cx| e.set_filter("repotr ext:", None, cx));
+    assert_eq!(r.names(cx), ["report.pdf"]);
+    let live = r.disk.live_find("repotr");
+    let waiting = r.start(cx, "repotr");
+    assert_eq!(r.names(cx), ["report.pdf"]);
+    drop(live);
+    cx.foreground_executor().block_test(waiting);
+    assert_eq!(r.names(cx), Vec::<String>::new());
 }
 
 #[gpui_kit::test]
@@ -425,11 +480,15 @@ fn a_long_list_waits_for_small_batches_but_the_end_shows_everything(cx: &mut Tes
     live.try_send(Found::Entries(batch(3_100, 1_000))).expect("open");
     cx.run_until_parked();
     assert_eq!(shown(&r, cx), 4_100);
-    // Small again, then the end: everything shows.
-    live.try_send(Found::Entries(batch(4_100, 10))).expect("open");
-    live.try_send(finished(4_110)).expect("open");
+    // Of tens of thousands, as many as show wait. Then the end: everything shows.
+    live.try_send(Found::Entries(batch(4_100, 46_000))).expect("open");
+    cx.run_until_parked();
+    live.try_send(Found::Entries(batch(50_100, 20_000))).expect("open");
+    cx.run_until_parked();
+    assert_eq!(shown(&r, cx), 50_100);
+    live.try_send(finished(70_100)).expect("open");
     cx.foreground_executor().block_test(waiting);
-    assert_eq!(shown(&r, cx), 4_110);
+    assert_eq!(shown(&r, cx), 70_100);
     assert!(!r.run_of(cx).expect("a search").running);
 }
 
@@ -749,7 +808,22 @@ fn settings_decide_the_options_and_a_wider_search_overrides_them_once(cx: &mut T
         .skipping_nothing();
     let task = r.run(cx, |e, cx| e.run_find("report", &wider, cx));
     cx.foreground_executor().block_test(task);
-    let call = r.disk.finds().pop().expect("a search was started");
+    // F5 asks for the same, and what is selected stays so. Other words are another search.
+    let report = Path::new("C:\\a\\report.pdf");
+    r.run(cx, |e, cx| e.select_only(Some(report), cx));
+    for (query, selected) in [("report", vec!["report.pdf"]), ("report2", vec![])] {
+        let task = r.run(cx, |e, cx| match query {
+            "report" => e.rerun_find(cx),
+            other => e.run_find(other, &wider, cx),
+        });
+        cx.foreground_executor().block_test(task);
+        assert_eq!(r.selected(cx), selected, "{query}");
+    }
+    let task = r.run(cx, |e, cx| e.run_find("report", &wider, cx));
+    cx.foreground_executor().block_test(task);
+    let mut calls = r.disk.finds();
+    let call = calls.pop().expect("a search was started");
+    assert!(calls.iter().rev().take(3).all(|other| other.options == call.options));
     assert_eq!(call.options.max_results, None);
     assert!(!call.options.respect_ignore && call.options.exclude.is_empty());
     assert_eq!(r.run_of(cx).expect("a search").skipped, []);
@@ -758,6 +832,38 @@ fn settings_decide_the_options_and_a_wider_search_overrides_them_once(cx: &mut T
         3,
         "hidden ones too, now that hidden items show"
     );
+}
+
+/// A command would reach it unseen.
+#[gpui_kit::test]
+fn what_isnt_found_again_is_no_longer_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    reports(&r.disk);
+    r.go(cx, "C:\\");
+    r.find(cx, "report");
+    let [first, second] = ["C:\\a\\report.pdf", "C:\\b\\report2.pdf"].map(Path::new);
+    let again = |cx: &mut TestAppContext| {
+        let task = r.run(cx, Explorer::rerun_find);
+        cx.foreground_executor().block_test(task);
+    };
+    r.run(cx, |e, cx| {
+        e.select_only(Some(first), cx);
+        e.toggle_selected(second, cx);
+    });
+    again(cx);
+    assert_eq!(r.selected(cx), ["report.pdf", "report2.pdf"]);
+    r.disk.folder("C:\\b", vec![file("C:\\b", "other.txt", 50, 5)]);
+    again(cx);
+    let selection = r.read(cx, |e| e.active_tab().expect("a tab").selection.clone());
+    assert_eq!(selection.iter().collect::<Vec<_>>(), [first]);
+    assert_eq!(selection.focus(), Some(first));
+    // The keyboard's place alone, too.
+    r.run(cx, |e, cx| e.toggle_selected(first, cx));
+    r.disk.folder("C:\\a", Vec::new());
+    again(cx);
+    let focus = r.read(cx, |e| e.active_tab()?.selection.focus().map(Path::to_path_buf));
+    assert_eq!(focus, None);
 }
 
 #[gpui_kit::test]
@@ -770,6 +876,59 @@ fn nothing_is_searched_below_the_recycle_bin(cx: &mut TestAppContext) {
     assert_eq!(r.found_events(), [FindNotice::NothingBelowRecycleBin]);
     assert_eq!(r.disk.finds(), []);
     assert!(r.run_of(cx).is_none());
+}
+
+/// They list files of many folders, and have none below them. Enter only keeps them narrowed.
+#[gpui_kit::test]
+fn nothing_is_searched_below_the_gallery_and_recent(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    for place in [glint_model::paths::GALLERY, glint_model::paths::RECENT] {
+        r.disk.folder(place, vec![file("C:\\a", "beach.jpg", 1, 1)]);
+        r.go(cx, place);
+        r.run(cx, |e, cx| e.set_filter("zzz", None, cx));
+        r.find(cx, "zzz");
+        assert_eq!(r.disk.finds(), [], "{place}");
+        assert!(r.run_of(cx).is_none(), "{place}");
+        assert_eq!(r.names(cx), Vec::<String>::new(), "{place}");
+    }
+    // A drive typed there is searched as from anywhere else.
+    r.find(cx, "report D:\\");
+    assert_eq!(r.run_of(cx).expect("a search").scope, Location::parse("D:\\"));
+    // Bug: these results stayed for other words, though nothing was searched for them.
+    r.run(cx, |e, cx| e.set_filter("beach", None, cx));
+    r.find(cx, "beach");
+    assert!(r.run_of(cx).is_none());
+    assert_eq!(r.names(cx), ["beach.jpg"]);
+}
+
+/// Bug: what was found went away while a filter was being typed behind the words, and the page said that nothing was named
+/// like them.
+#[gpui_kit::test]
+fn results_wait_for_a_filter_that_is_being_typed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    r.disk.folder(
+        "C:\\a",
+        vec![
+            file("C:\\a", "report.pdf", 5, 1),
+            file("C:\\a", "old report.txt", 50, 1),
+        ],
+    );
+    r.go(cx, "C:\\a");
+    let typed = |cx: &mut TestAppContext, text: &str| {
+        r.run(cx, |e, cx| e.set_filter(text, None, cx));
+        let mut names = r.names(cx);
+        names.sort();
+        names
+    };
+    let both = ["old report.txt", "report.pdf"];
+    r.find(cx, "report");
+    assert_eq!(typed(cx, "report"), both);
+    for unfinished in ["report size:", "report size:>", "report label:", "report dm:"] {
+        assert_eq!(typed(cx, unfinished), both, "{unfinished}");
+    }
+    assert_eq!(typed(cx, "report size:>20"), ["old report.txt"]);
 }
 
 #[gpui_kit::test]

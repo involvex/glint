@@ -5,15 +5,15 @@ use super::model::bar_percent;
 use crate::kit::prelude::*;
 use crate::{i18n, t, theme};
 use glint_core::timeline::{HotSubfolder, TimelineReport};
-use glint_model::format::{format_count, format_size, plural};
+use glint_model::format::{format_count, format_duration, format_size, plural};
 
 /// What the banner says was looked at and how long it took, and whether the index answered or the folder had more,
 /// joined as the language joins facts on one line.
 pub(super) fn looked(report: &TimelineReport) -> String {
     let mut parts = vec![t!(
-        "Looked at {files} in {ms} ms",
+        "Looked at {files} in {time}",
         files = plural(report.files_scanned, "file"),
-        ms = format!("{:.1}", report.elapsed_ms)
+        time = format_duration(report.elapsed_ms)
     )];
     if report.from_index {
         parts.push(t!("from the index"));
@@ -39,38 +39,58 @@ pub(super) fn banner_label(touched: &str, looked: &str) -> String {
     i18n::join(&[touched, looked], i18n::Separator::Comma)
 }
 
+/// How many of so many folders stand side by side: fewer in a narrow window, for there to be room for their names.
+fn hot_columns(folders: usize, window: &Window) -> usize {
+    let has = |room: f32| window.viewport_size().width >= space(room).to_pixels(window.rem_size());
+    let most = match (has(168.), has(118.)) {
+        // Four are two lines of two.
+        (true, _) if folders != 4 => 3,
+        (_, true) => 2,
+        _ => 1,
+    };
+    folders.clamp(1, most)
+}
+
 impl TimelineDialog {
     /// The summary banner and the busiest folders.
     pub(super) fn summary(
         &self,
         report: &TimelineReport,
         t: &theme::Tokens,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let touched = touched(report);
+        // Where nothing changed, the message in the list's place says so.
+        let touched = (report.total_files_changed > 0).then(|| touched(report));
         let looked = looked(report);
+        let label = touched
+            .as_ref()
+            .map_or_else(|| looked.clone(), |touched| banner_label(touched, &looked));
         let banner = row_start()
             .id("timeline-summary")
             .role(Role::Group)
-            .aria_label(banner_label(&touched, &looked))
+            .aria_label(label)
             .test_support()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(space(2.))
             .text_size(theme::size::XS)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(touched))
+            .child(div().font_weight(FontWeight::SEMIBOLD).children(touched))
             .child(div().text_color(t.muted_foreground).child(looked));
 
         let busiest = report.hot_folders.first().map_or(1, |h| h.bytes_changed).max(1);
         let hot = (!report.hot_folders.is_empty()).then(|| {
-            let cards: Vec<Div> = report
-                .hot_folders
+            let folders = report.hot_folders.get(..6).unwrap_or(&report.hot_folders);
+            let mut cards = folders
                 .iter()
-                .take(6)
                 .enumerate()
-                .map(|(ix, folder)| self.hot_card(ix, folder, busiest, t, cx))
-                .collect();
+                .map(|(ix, folder)| self.hot_card(ix, folder, busiest, t, cx));
+            // All are of one width, also in a line that isn't full, so that their bars can be compared.
+            let columns = hot_columns(folders.len(), window);
+            let lines = folders
+                .chunks(columns)
+                .map(|_| align_row(1.5).children((0..columns).map(|_| cards.next().unwrap_or_else(|| div().flex_1()))));
             col()
                 .gap(space(2.))
                 .p(space(3.))
@@ -86,15 +106,13 @@ impl TimelineDialog {
                         .child(t!("Busiest folders (by bytes changed)")),
                 )
                 .child(
-                    div()
+                    col()
                         .id("timeline-hot")
                         .role(Role::List)
                         .aria_label(t!("Busiest folders (by bytes changed)"))
                         .test_support()
-                        .flex()
-                        .flex_wrap()
                         .gap(space(1.5))
-                        .children(cards),
+                        .children(lines),
                 )
         });
         col().gap(space(3.)).child(banner).children(hot)
@@ -116,8 +134,7 @@ impl TimelineDialog {
         div()
             .relative()
             .overflow_hidden()
-            .w(relative(0.49))
-            .min_w(space(48.))
+            .min_w_0()
             .flex_1()
             .rounded(theme::size::RADIUS)
             .border_1()
@@ -153,6 +170,8 @@ impl TimelineDialog {
         let name = folder.name.clone();
         let size = format_size(folder.bytes_changed);
         let count = format_count(folder.files_changed);
+        let only = t!("Only changes in {name}", name = name.clone());
+        let files = plural(folder.files_changed, "file");
         Button::new(("timeline-hot", ix))
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -161,22 +180,25 @@ impl TimelineDialog {
                     .hover(t.accent.opacity(0.5))
                     .active(t.accent),
             )
-            .accessibility_label(t!("Only changes in {name}", name = name.clone()))
+            .accessibility_label(i18n::join(&[&*only, &*size, &*files], i18n::Separator::Comma))
             .tooltip(path.clone())
             .toggled(active)
             .xsmall()
             .flex_1()
             .min_w_0()
-            .justify_start()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let next = if active { None } else { Some(path.clone()) };
                 this.set_folder_filter(next, cx);
             }))
             .child(
+                // As wide as the button, which centers what is narrower: the name begins where the bar does.
                 align_row(2.)
+                    .flex_1()
                     .min_w_0()
                     .child(
                         div()
+                            .id(("timeline-hot-name", ix))
+                            .test_support()
                             .min_w_0()
                             .flex_1()
                             .truncate()
@@ -187,7 +209,7 @@ impl TimelineDialog {
                         div()
                             .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.warning)
+                            .text_color(theme::Tone::Amber.bar_text(t.dark))
                             .child(size),
                     )
                     .child(

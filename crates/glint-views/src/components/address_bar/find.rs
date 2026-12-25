@@ -5,11 +5,14 @@
 
 use super::keys::{self, ListCancel, ListComplete, ListDown, ListRemove, ListUp};
 use super::look::tip;
-use super::search::{FILTERS, Offer, PROP_FILTERS, ready_query, starts_with_drive};
+use super::search::{FILTERS, Offer, PROP_FILTERS, starts_with_drive};
 use super::{AddressBar, AddressBarEvent};
+use crate::components::shortened::width_at;
 use crate::kit::prelude::*;
 use crate::notices::kept::{self, Change};
-use crate::{i18n, t, theme};
+use crate::theme::{self, Region};
+use crate::{i18n, t};
+use glint_model::entries::ready_query;
 use glint_model::location::Location;
 use glint_model::plain::plain_query_with;
 use glint_model::store::{SavedSearch, SearchOptionKey, SearchOptions};
@@ -21,6 +24,9 @@ const RECENT_SHOWN: usize = 5;
 
 /// A line of what a filter means, in spacing units.
 const OFFER_LINE: f32 = 5.;
+
+/// What stands between a text box's words and the signs before and after them.
+const BESIDE_WORDS: Pixels = px(6.);
 
 /// The room at the edge of the hints' panel, in spacing units.
 const HINTS_ROOM: f32 = 2.5;
@@ -80,6 +86,35 @@ fn field_width(viewport_width: Pixels, rem: Pixels, open: bool) -> Pixels {
     }
 }
 
+/// The room for words in the search field when it is `width` wide: its magnifier stands before them, and after them the
+/// switches while it is used, and the clear button while it `clears` something.
+pub(super) fn words_room(width: Pixels, rem: Pixels, open: bool, clears: bool) -> Pixels {
+    let switches = if open { rem * 3.75 + px(2.) } else { px(0.) };
+    let clear = if clears { rem * 1.25 + px(1.) } else { px(0.) };
+    width - (component::Size::Medium.input_px() + BESIDE_WORDS) * 2. - rem - switches - clear
+}
+
+/// What the empty search field says in this much `room`: "Search {folder}". Where that is too long the folder's name is
+/// cut, and not the words around it: in some languages they come after it.
+fn says(folder: &str, room: Pixels, window: &Window) -> SharedString {
+    let whole = t!("Search {folder}", folder = folder);
+    let width = |text: &str| width_at(theme::size::SM, text, window);
+    let over = width(&whole) - room;
+    if over <= px(0.) {
+        return whole;
+    }
+    let size = theme::size::SM.to_pixels(window.rem_size());
+    let left = width(folder) - over;
+    if left < size * 2. {
+        return t!("Search");
+    }
+    let runs = [window.text_style().to_run(folder.len())];
+    let (name, _) = window
+        .text_system()
+        .truncate_text(SharedString::new(folder), size, &runs, left, "…");
+    t!("Search {folder}", folder = name)
+}
+
 /// A panel under the search field, over everything: it grows in, and fades out where it was when it goes.
 fn hint_overlay(id: &'static str, content: AnyElement, rtl: bool) -> impl IntoElement {
     let content = leaves(id, arrives(id, div().child(content), Arrival::pop()));
@@ -104,8 +139,7 @@ fn scrolled_to(scroll: &ScrollHandle, cx: &Context<AddressBar>) -> impl IntoElem
 }
 
 impl AddressBar {
-    /// Puts the tab's filter in the box when something else changed it (clearing a search, another tab), and
-    /// says what the box searches.
+    /// Puts the tab's filter in the box when something else changed it (clearing a search, another tab).
     pub(super) fn sync_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.seen.filter.clone();
         // What was typed stays in the box while it means the tab's filter (`label：red` for `label:red`).
@@ -113,12 +147,6 @@ impl AddressBar {
         if typed.as_ref() != filter.as_str() && as_meant(&typed, cx) != filter {
             self.plain = self.read_plain(&filter, cx);
             self.search.update(cx, |input, cx| input.set_value(filter, window, cx));
-        }
-        let placeholder = t!("Search {folder}", folder = self.seen.folder_name);
-        if self.placeholder != placeholder {
-            self.placeholder = placeholder.clone();
-            self.search
-                .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
     }
 
@@ -174,7 +202,8 @@ impl AddressBar {
             .update(cx, |explorer, cx| explorer.set_filter(&value, None, cx));
         let trimmed = trim(&value);
         if trimmed.is_empty() {
-            if self.seen.tab_state.has_find {
+            // The flat view has no words to lose: with the box empty it shows all its files again.
+            if self.seen.tab_state.has_find && !self.explorer.read(cx).is_flat(self.seen.tab) {
                 cx.emit(AddressBarEvent::LeaveFind);
             }
             cx.notify();
@@ -182,7 +211,7 @@ impl AddressBar {
         }
         let location = &self.seen.location;
         // Where there is no folder to search below, only a drive path typed in the box does.
-        if !location.is_this_pc() && !location.is_folder_path() && !starts_with_drive(trimmed) {
+        if !location.is_page() && !location.is_folder_path() && !starts_with_drive(trimmed) {
             cx.notify();
             return;
         }
@@ -441,17 +470,27 @@ impl AddressBar {
             self.find_width_turn += 1;
         }
         self.find_was_open = Some((open, width));
+        let placeholder = says(&seen.folder_name, words_room(width, rem, open, has_text), window);
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.clone();
+            self.search
+                .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
         let rtl = i18n::is_rtl();
         let options = Self::options(cx);
 
         let input = self.search_input(t, &seen.folder_name, has_text, open, options, cx);
 
-        let plain = self.plain_hint(t, cx);
-
         let current_hint = self.current_hint();
-        let hints = self
-            .hints_open()
-            .then(|| Self::hints_panel(t, current_hint, options, window, cx));
+        let room = self.room_under(window);
+        let (plain, hints) = Region::Sheet.within(|| {
+            let t = theme::tokens(cx).clone();
+            let plain = self.plain_hint(&t, cx);
+            let hints = self
+                .hints_open()
+                .then(|| Self::hints_panel(&t, current_hint, options, room, window, cx));
+            (plain, hints)
+        });
 
         let reduce_motion = cx.reduce_motion();
         let search_div = div()
@@ -577,12 +616,8 @@ impl AddressBar {
                 .gap(space(1.5))
                 .p(space(1.5))
                 .rounded(theme::size::RADIUS_XL)
-                .border_1()
-                .border_color(t.stroke)
-                .bg(t.popover)
-                .text_color(t.popover_foreground)
                 .text_size(theme::size::XS)
-                .shadow(theme::elevation::floating(cx))
+                .floats(cx)
                 .cursor_pointer()
                 .hover(|s| s.bg(t.accent))
                 .active(|s| s.bg(t.pressed))
@@ -622,11 +657,13 @@ impl AddressBar {
         })
     }
 
-    /// The hints under the empty box: where else to look, the last searches and the filters.
+    /// The hints under the empty box: where else to look, the last searches and the filters. They are as high as there is
+    /// `room` for them.
     fn hints_panel(
         t: &theme::Tokens,
         current_hint: Option<usize>,
         options: SearchOptions,
+        room: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -661,6 +698,8 @@ impl AddressBar {
                             .role(Role::Button)
                             .aria_label(example)
                             .aria_selected(current)
+                            // The keyboard stays in the box, so a screen reader has to be told.
+                            .read_out(current)
                             .test_support()
                             .items_start()
                             .gap(space(2.))
@@ -696,7 +735,6 @@ impl AddressBar {
                     }))
             };
         let base = FILTERS.len();
-        let height = (window.viewport_size().height - window.rem_size() * 3.5).max(px(0.));
         let reaches = Self::also_look_inside(t, options, cx);
         let (recents, recent_count) = Self::recent_group(t, current_hint, follow, cx);
         col()
@@ -705,18 +743,14 @@ impl AddressBar {
             .aria_label(t!("Search filters"))
             .test_support()
             .occlude()
-            .max_h(height)
+            .max_h(room)
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .p(space(HINTS_ROOM))
-            .rounded(theme::size::RADIUS_SHEET)
-            .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .text_color(t.popover_foreground)
+            .rounded(theme::size::RADIUS_FLOAT)
             .text_size(theme::size::XS)
             .text_start()
-            .shadow(theme::elevation::floating(cx))
+            .floats(cx)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(div().text_color(t.muted_foreground).child(t!(
                 "Typing filters this folder. Enter searches its subfolders too: names, and inside the files. Names are found as you type where instant search covers them."
@@ -823,6 +857,7 @@ impl AddressBar {
                         .role(Role::Button)
                         .aria_label(t!("{query} in {folder}", query = query, folder = place))
                         .aria_selected(current)
+                        .read_out(current)
                         .test_support()
                         .gap(space(2.))
                         .px(space(1.5))

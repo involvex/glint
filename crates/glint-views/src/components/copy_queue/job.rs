@@ -41,49 +41,57 @@ pub(super) fn state_text(state: JobState) -> SharedString {
     }
 }
 
+/// A time in whole seconds, one at the least, and in whole minutes. The minutes are rounded before the hours are taken out
+/// of them, so that nothing says 60 of the smaller unit.
+fn rounded(seconds: f64) -> (u64, u64) {
+    let seconds = saturating_u64(seconds.round().max(1.0));
+    (seconds, seconds.saturating_add(30) / 60)
+}
+
 /// "2 min left", "8 s left"; empty when there is no speed yet or nothing is left (`left`).
 pub(super) fn left(job: &JobView) -> String {
     if job.speed <= 0.0 || job.speed.is_nan() || job.bytes_done >= job.bytes {
         return String::new();
     }
-    let seconds = glint_model::num::nearest_f64(job.bytes - job.bytes_done) / job.speed;
-    if seconds < 60.0 {
-        t!("{n} s left", n = saturating_u64(seconds.round().max(1.0))).to_string()
-    } else if seconds < 3600.0 {
-        t!("{n} min left", n = saturating_u64((seconds / 60.0).round())).to_string()
+    let (seconds, minutes) = rounded(glint_model::num::nearest_f64(job.bytes - job.bytes_done) / job.speed);
+    if seconds < 60 {
+        t!("{n} s left", n = seconds).to_string()
+    } else if minutes < 60 {
+        t!("{n} min left", n = minutes).to_string()
     } else {
-        t!(
-            "{h} h {m} min left",
-            h = saturating_u64((seconds / 3600.0).floor()),
-            m = saturating_u64(((seconds % 3600.0) / 60.0).round())
-        )
-        .to_string()
+        t!("{h} h {m} min left", h = minutes / 60, m = minutes % 60).to_string()
     }
 }
 
-/// How long a finished job took: "12 s", "3 min" (`took`); empty before it has started or finished.
+/// How long a finished job took: "12 s", "3 min", "3 h 7 min" (`took`); empty before it has started or finished.
 pub(super) fn took(job: &JobView) -> String {
     let (Some(started), Some(finished)) = (job.started.filter(|&s| s != 0), job.finished.filter(|&f| f != 0)) else {
         return String::new();
     };
-    let seconds = glint_model::num::nearest_f64(finished - started) / 1000.0;
-    if seconds < 60.0 {
-        t!("{n} s", n = saturating_u64(seconds.round().max(1.0))).to_string()
+    let (seconds, minutes) = rounded(glint_model::num::nearest_f64(finished - started) / 1000.0);
+    if seconds < 60 {
+        t!("{n} s", n = seconds).to_string()
+    } else if minutes < 60 {
+        t!("{n} min", n = minutes).to_string()
     } else {
-        t!("{n} min", n = saturating_u64((seconds / 60.0).round())).to_string()
+        t!("{h} h {m} min", h = minutes / 60, m = minutes % 60).to_string()
     }
 }
 
 /// How a finished job ended and what it did: "Done: 10 files (12 MB)". What a move renamed into place is counted in
 /// items, as none of its files was copied: "Done: 2 items", and "Done: 2 items and 1 file (3 KB)" when a taken name
-/// had it copy one more.
+/// had it copy one more. How it ended alone where none of its files was copied: why is said after it or under it.
 fn done_line(job: &JobView, state: &str) -> SharedString {
-    let files = plural(usize_from_u64(job.files_done), "file");
+    let copied = job.copied();
+    let files = plural(usize_from_u64(copied), "file");
     let what = if job.renamed == 0 {
+        if copied == 0 && (job.files > 0 || job.state == JobState::Failed) {
+            return state.to_owned().into();
+        }
         files
     } else {
         let items = plural(usize_from_u64(job.renamed), "item");
-        if job.files_done == 0 {
+        if copied == 0 {
             return label_and_value(state, &items);
         }
         i18n::list(&[items, files])
@@ -92,7 +100,7 @@ fn done_line(job: &JobView, state: &str) -> SharedString {
         "{state}: {files} ({size})",
         state = state,
         files = what,
-        size = format_size(job.bytes_done)
+        size = format_size(job.bytes_done.saturating_sub(job.uncopied_bytes))
     )
 }
 
@@ -109,14 +117,22 @@ pub fn status_line(job: &JobView) -> String {
                 Separator::Sentence,
             );
         }
+        if job.skipped > 0 {
+            // For translators: after how a copy ended, "Done: 3 files (12 MB) in 2 s · 5 skipped". {n} counts the files left as
+            // they were because their name was taken.
+            let skipped = t!("{n} skipped", n = format_count(usize_from_u64(job.skipped)));
+            line = i18n::join(&[line.as_str(), skipped.as_ref()], Separator::Dot);
+        }
         // With no file copied there was nothing to check.
-        if job.verify && job.files_done > 0 {
+        let copied = job.copied();
+        if job.verify && copied > 0 {
             // Compared in signed numbers: more errors than files isn't "all checked". A file that went without its
             // marks was checked. Beside items that were renamed, which nothing checked, the files that were are counted.
-            let verified = i64::try_from(job.verified).unwrap_or(i64::MAX);
-            let files_done = i64::try_from(job.files_done).unwrap_or(i64::MAX);
-            let errors = i64::try_from(job.failures(FailureKind::NotDone)).unwrap_or(i64::MAX);
-            let all = verified == files_done - errors || verified == files_done;
+            let signed = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
+            let (verified, copied) = (signed(job.verified), signed(copied));
+            // The files that couldn't be copied aren't among the copied ones.
+            let errors = signed(job.failures(FailureKind::NotDone) as u64) - signed(job.failed);
+            let all = verified == copied - errors || verified == copied;
             let checked = if all && job.renamed == 0 {
                 t!("each one checked")
             } else {
@@ -127,6 +143,11 @@ pub fn status_line(job: &JobView) -> String {
         return line;
     }
     let mut parts: Vec<String> = vec![state.to_string()];
+    // The bar is full by then, and the check of a big file takes as long as its copy.
+    if job.state == JobState::Checking && job.checking.1 > 0 {
+        let share = glint_model::num::nearest_f64(job.checking.0) / glint_model::num::nearest_f64(job.checking.1);
+        parts.push(t!("{n}%", n = saturating_u64((share * 100.0).min(100.0))).to_string());
+    }
     if job.files > 0 {
         parts.push(
             t!(
@@ -178,7 +199,15 @@ pub fn job_title(job: &JobView) -> String {
         "" => job.dest.as_str(),
         name => name,
     };
-    match (Subject::of(&job.sources), Reached::of(job.state), job.kind) {
+    let reached = Reached::of(job.state);
+    let (kind, done) = match reached {
+        Reached::Done => job.outcome(),
+        _ => (job.kind, job.sources.len()),
+    };
+    if done < job.sources.len() {
+        return some_of((kind, done), job.sources.len(), dest).into();
+    }
+    match (Subject::of(&job.sources), reached, kind) {
         (Subject::One(name), Reached::Going, JobKind::Move) => {
             t!("Moving “{name}” to “{dest}”", name = name, dest = dest)
         }
@@ -224,6 +253,32 @@ pub fn job_title(job: &JobView) -> String {
     .to_string()
 }
 
+/// What is said of a job that copied or moved only some `of` its items: "Copied 17 of 31 items to “Backup”".
+#[must_use]
+pub fn some_of(did: (JobKind, usize), of: usize, dest: &str) -> SharedString {
+    let (kind, done) = did;
+    let (some, total) = (format_count(done), format_count(of));
+    match (done, kind) {
+        // Every name was taken, and the answer was Skip.
+        (0, JobKind::Copy) => t!("Nothing was copied to “{dest}”", dest = dest),
+        (0, JobKind::Move) => t!("Nothing was moved to “{dest}”", dest = dest),
+        // For translators: some of the items didn't go; {total} is two or more. "Copied 17 of 31 items to “Backup”".
+        (_, JobKind::Copy) => t!(
+            "Copied {done} of {total} items to “{dest}”",
+            done = some,
+            total = total,
+            dest = dest
+        ),
+        // For translators: some of the items didn't go; {total} is two or more. "Moved 17 of 31 items to “Backup”".
+        (_, JobKind::Move) => t!(
+            "Moved {done} of {total} items to “{dest}”",
+            done = some,
+            total = total,
+            dest = dest
+        ),
+    }
+}
+
 /// How far a job got, as its title says it.
 #[derive(Clone, Copy)]
 enum Reached {
@@ -267,9 +322,9 @@ pub fn job_from(job: &JobView) -> String {
     i18n::list(&folders)
 }
 
-/// How the taskbar button's bar should look for these jobs: no bar with nothing running, yellow when all running jobs
-/// are paused, green with a value when bytes are known, else a marquee. The numbers are the running jobs' bytes done
-/// and total.
+/// How the taskbar button's bar should look for these jobs: no bar with nothing running, yellow when one asks something or
+/// all running jobs are paused, green with a value when bytes are known, else a marquee. The numbers are the running jobs'
+/// bytes done and total.
 #[must_use]
 pub fn taskbar(jobs: &[JobView]) -> (ProgressState, u64, u64) {
     let running: Vec<&JobView> = jobs.iter().filter(|j| !finished(j)).collect();
@@ -277,7 +332,8 @@ pub fn taskbar(jobs: &[JobView]) -> (ProgressState, u64, u64) {
     let done: u64 = running.iter().map(|j| j.bytes_done).sum();
     let state = if running.is_empty() {
         ProgressState::None
-    } else if running.iter().all(|j| j.state == JobState::Paused) {
+    } else if running.iter().any(|j| j.state == JobState::Asking) || running.iter().all(|j| j.state == JobState::Paused)
+    {
         ProgressState::Paused
     } else if total > 0 {
         ProgressState::Normal

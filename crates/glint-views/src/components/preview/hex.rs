@@ -14,12 +14,12 @@ mod search;
 use super::details::size_and_bytes;
 use super::find::{FindCommand, FindStatus, Searched};
 use super::on_core::{self, TaskError};
-use super::previewer::Previewer;
+use super::previewer::{Previewer, type_over};
 use super::states::{Waiting, empty};
 use super::trouble::{Told, Trouble, cant_show};
 use crate::kit::prelude::*;
 use crate::kit::rtl_line;
-use crate::{t, theme};
+use crate::{i18n, t, theme};
 use glint_core::archive::ExtractPurpose;
 use glint_core::filediff;
 use glint_model::entries::{FileEntry, is_archived};
@@ -47,6 +47,11 @@ const KEPT_WINDOWS: usize = 256;
 const LINE: Rems = rems(1.25);
 /// The width from which a row shows 16 bytes; narrower shows 8.
 const WIDE: f32 = 540.;
+
+/// The room before the offsets. The scroll bar is there in Arabic.
+fn before() -> Rems {
+    space(if i18n::is_rtl() { 4. } else { 3. })
+}
 
 /// A read of `len` bytes of a file from `offset`: the file's size, and the bytes.
 pub type BytesSource = Arc<
@@ -603,7 +608,8 @@ impl HexPreview {
                 .aria_label(hex(offset, 8))
                 .test_support()
                 .h(LINE)
-                .px(space(3.))
+                .pl(before())
+                .pr(space(3.))
                 .text_color(t.muted_foreground.opacity(0.5))
                 .child(hex(offset, 8))
                 .into_any_element();
@@ -628,7 +634,8 @@ impl HexPreview {
             .aria_label(text.label.clone())
             .test_support()
             .h(LINE)
-            .px(space(3.))
+            .pl(before())
+            .pr(space(3.))
             .gap(space(3.))
             .whitespace_nowrap()
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -685,6 +692,15 @@ impl Previewer for HexPreview {
 
     fn find_status(&self, _: &App) -> Option<FindStatus> {
         self.search.as_ref().map(Search::status)
+    }
+
+    /// The box for an offset is there once the file is known to have bytes.
+    fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_there = matches!(self.readable, Readable::Ready(_)) && self.size.is_some_and(|size| size > 0);
+        if is_there {
+            type_over(&self.typed, window, cx);
+        }
+        is_there
     }
 }
 

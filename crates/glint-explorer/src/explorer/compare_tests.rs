@@ -3,13 +3,13 @@
 #![expect(clippy::disallowed_methods, reason = "tests check their own paths as text")]
 
 use super::actions_tests::{Harness, harness};
-use super::compare::{DeepAnswer, DeepCore, DeepRequest, compare_listings};
+use super::compare::{DeepAnswer, DeepCore, DeepRequest, compare_listings, compare_listings_deep};
 use super::fake::*;
 use super::*;
 use crate::core_bridge::CallError;
 use crate::testing;
-use glint_model::entries::DiffStatus;
-use glint_model::location::Location;
+use glint_model::entries::{DiffStatus, attr};
+use glint_model::location::{Location, Moves};
 use gpui_kit::TestAppContext;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -49,7 +49,12 @@ fn items_are_only_here_newer_older_different_or_the_same() {
     assert_eq!(want("bigger.txt"), DiffStatus::Differ);
     assert_eq!(want("lonely.txt"), DiffStatus::Unique);
     assert_eq!(want("تقرير.txt"), DiffStatus::Same);
-    assert_eq!((c.unique, c.newer, c.differ, c.older, c.same), (1, 1, 1, 1, 3));
+    // Bug: the folders counted as the same, though nobody knows what is in them.
+    assert_eq!((c.unique, c.newer, c.differ, c.older, c.same), (1, 1, 1, 1, 2));
+    assert_eq!(c.uncompared.len(), 1);
+    // Bug: they were as faint in the panes as what is the same.
+    assert_eq!(c.status(&folder(L, "docs")), None);
+    assert_eq!(c.status(&file(L, "same.txt", 0, 0)), Some(DiffStatus::Same));
     assert_eq!(c.differences(), 4);
     // The differences in listing order; only here and newer are what a sync would copy.
     assert_eq!(
@@ -100,8 +105,31 @@ fn folders_differ_only_when_both_are_measured_and_their_sizes_are_not_the_same()
     assert_eq!(c.diffs["a"], DiffStatus::Differ);
     assert_eq!(c.diffs["b"], DiffStatus::Same);
     assert_eq!(c.diffs["c"], DiffStatus::Same, "measured on neither side");
+    assert_eq!((c.same, c.uncompared.len()), (1, 1));
     let c = compare_listings(&own, &other, false, Some(&ours), None);
     assert_eq!(c.diffs["a"], DiffStatus::Same, "measured only here");
+    assert_eq!((c.same, c.uncompared.len()), (0, 3));
+    assert!(!c.left_out);
+    // Bug: a folder with something in it that "Subfolders too" left out was the same if it was as big here as there.
+    let deep = HashMap::from([("c".to_owned(), DiffStatus::Same)]);
+    let c = compare_listings_deep(&own, &other, false, Some(&ours), Some(&theirs), Some(&deep), true);
+    assert_eq!((c.same, c.differ, c.uncompared.len(), c.left_out), (1, 1, 1, true));
+}
+
+/// Bug: they matched, wherever each of them led: a link's own size is nothing.
+#[test]
+fn two_links_to_folders_are_not_compared() {
+    let linked = |at: &str| {
+        let mut link = folder(at, "docs");
+        link.attrs |= attr::REPARSE_POINT | attr::LINK;
+        vec![link]
+    };
+    let sized = |size: u64| HashMap::from([("docs".to_owned(), size)]);
+    // Bug: a folder beside a link to one was different, as it has a size.
+    for (other, size) in [(linked(R), 0), (vec![folder(R, "docs")], 5)] {
+        let c = compare_listings(&linked(L), &other, false, Some(&sized(0)), Some(&sized(size)));
+        assert_eq!((c.differ, c.same, c.uncompared.len(), c.left_out), (0, 0, 1, true));
+    }
 }
 
 #[test]
@@ -505,6 +533,75 @@ fn turning_the_options_off_or_the_comparison_off_cancels_what_core_is_doing(cx: 
     assert_eq!(fake.cancels.get(), before + 1);
 }
 
+/// Bug: folders that "Subfolders too" leaves out were said to need it.
+#[gpui_kit::test]
+fn an_answer_says_whether_its_folders_are_left_out_or_not_looked_into_yet(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    let fake = compared(&h, cx);
+    for at in [L, R] {
+        h.disk.folder(at, vec![folder(at, "docs")]);
+        cx.update(|cx| crate::core_bridge::emit(cx, crate::core_bridge::CoreEvent::DirChanged(at.into())));
+        cx.run_until_parked();
+    }
+    let left_out = |cx: &TestAppContext| {
+        let alike = answer(&h, cx, 0).expect("the left pane's").alike();
+        assert_eq!((alike.uncompared, alike.out_of_reach), (1, false));
+        alike.left_out
+    };
+    options(cx, true, false);
+    assert!(!left_out(cx), "core is still at it");
+    fake.answer(0, Ok(answer_for_two_folders()));
+    cx.run_until_parked();
+    assert!(left_out(cx));
+    // Contents alone are of the files.
+    options(cx, false, true);
+    fake.answer(1, Ok(answer_for_two_folders()));
+    cx.run_until_parked();
+    assert!(!left_out(cx));
+
+    // Bug: beside an archive it was "Subfolders too" that was to look inside them, and it can't.
+    options(cx, true, false);
+    let zip = r"C:\right\docs.zip";
+    h.disk.archive_folder(zip, zip, vec![folder(zip, "docs")]);
+    assert!(h.go(cx, zip));
+    for pane in 0..2 {
+        let alike = answer(&h, cx, pane).expect("compared").alike();
+        assert_eq!((alike.uncompared, alike.out_of_reach, alike.left_out), (1, true, false));
+    }
+}
+
+/// Bug: "Subfolders too" was still to look inside them when it was on and had failed, and beside a search.
+#[gpui_kit::test]
+fn what_the_deeper_comparison_cant_answer_is_out_of_its_reach(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    let fake = compared(&h, cx);
+    for at in [L, R] {
+        h.disk.folder(at, vec![folder(at, "docs"), folder(at, "same")]);
+        h.disk.folder(
+            &format!("{at}\\same"),
+            vec![file(&format!("{at}\\same"), "a.txt", 5, 0)],
+        );
+        cx.update(|cx| crate::core_bridge::emit(cx, crate::core_bridge::CoreEvent::DirChanged(at.into())));
+        cx.run_until_parked();
+    }
+    let left = |cx: &TestAppContext| {
+        let alike = answer(&h, cx, 0).expect("the left pane's").alike();
+        (alike.uncompared, alike.out_of_reach)
+    };
+    options(cx, true, false);
+    assert_eq!(left(cx), (2, false), "core is still at it");
+    fake.answer(
+        0,
+        Err(CallError::Failed("C:\\left\\docs: Access is denied".to_string())),
+    );
+    cx.run_until_parked();
+    assert_eq!(left(cx), (2, true));
+    options(cx, false, false);
+    assert_eq!(left(cx), (2, false), "it is worth a try again");
+}
+
 #[gpui_kit::test]
 fn it_is_not_asked_for_the_same_folder_in_both_panes(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -704,6 +801,70 @@ fn sync_without_a_deeper_answer_copies_the_unique_and_newer_items_to_the_other_p
     );
 }
 
+/// A person goes through two trees one side after the other. Between two steps, Sync would copy what is in a folder to the
+/// other one's parent.
+#[gpui_kit::test]
+fn sync_waits_while_only_one_pane_went_into_a_folder_that_both_have(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    quiet_gallery(&h, cx);
+    for side in [L, R] {
+        h.disk
+            .folder(side, vec![folder(side, "Src"), folder(side, side.split_at(3).1)]);
+        let src = format!("{side}\\Src");
+        h.disk
+            .folder(&src, vec![folder(&src, "deep"), file(&src, "main.rs", 1, 1)]);
+        for sub in [
+            format!("{src}\\deep"),
+            format!("{side}\\left"),
+            format!("{side}\\right"),
+        ] {
+            h.disk.folder(&sub, vec![file(&sub, "a.txt", 1, 1)]);
+        }
+    }
+    h.disk
+        .folder("C:\\", vec![folder("C:\\", "left"), folder("C:\\", "right")]);
+    // Where the pane `pane` goes, and which folder Sync waits for then.
+    let goes = |cx: &mut TestAppContext, pane: usize, to: &str| {
+        h.run(cx, |e, cx| e.focus_pane(pane, cx));
+        assert!(h.go(cx, to), "{to}");
+        h.read(cx, |e| e.sync_waits_for().map(str::to_owned))
+    };
+    let src = Some("Src".to_owned());
+    assert!(h.go(cx, L));
+    // The second pane opens on the same folder, and goes from there to the one to compare with.
+    h.run(cx, Explorer::toggle_compare_panes);
+    assert_eq!(goes(cx, 1, "C:\\"), None);
+    assert_eq!(goes(cx, 1, R), None);
+    assert_eq!(goes(cx, 1, "C:\\right\\src"), src);
+    let ops = h.disk.ops();
+    h.task(cx, |e, cx| e.sync_pane(1, cx));
+    assert_eq!(h.disk.ops(), ops);
+    assert_eq!(goes(cx, 1, "C:\\right\\src\\deep"), src);
+    assert_eq!(goes(cx, 0, "C:\\left\\src"), Some("deep".to_owned()));
+    assert_eq!(goes(cx, 0, "C:\\left\\src\\deep"), None);
+    // The same on the way up, and only until both are there.
+    assert_eq!(goes(cx, 0, L), src);
+    assert_eq!(goes(cx, 1, R), None);
+    // A folder that the other side doesn't have, or one elsewhere, is another one to compare with.
+    assert_eq!(goes(cx, 0, "C:\\left\\left"), None);
+    assert_eq!(goes(cx, 0, "C:\\a"), None);
+    // Compared anew, any two are what the person means.
+    assert_eq!(goes(cx, 0, L), None);
+    assert_eq!(goes(cx, 0, "C:\\left\\src"), src);
+    // One of the two folders gets another name.
+    h.disk.folder("C:\\new", vec![folder("C:\\new", "Src")]);
+    h.disk
+        .folder("C:\\new\\Src", vec![file("C:\\new\\Src", "main.rs", 1, 1)]);
+    h.run(cx, |e, cx| e.take_along(&Moves::from_iter([(L, "C:\\new")]), cx));
+    cx.run_until_parked();
+    assert_eq!(h.path(cx).to_lowercase(), "c:\\new\\src");
+    assert_eq!(h.read(cx, |e| e.sync_waits_for().map(str::to_owned)), src);
+    h.run(cx, Explorer::toggle_compare_panes);
+    h.run(cx, Explorer::toggle_compare_panes);
+    assert_eq!(h.read(cx, |e| e.sync_waits_for().map(str::to_owned)), None);
+}
+
 /// A folder of [`big_folder`]'s.
 const BIG: &str = "C:\\big";
 
@@ -805,7 +966,7 @@ fn sync_deeper_copies_what_core_said_into_the_folders_it_goes_in_and_reads_both_
     assert!(h.disk.exists("C:\\right\\تقرير.txt"));
     assert!(h.disk.exists("C:\\left\\sub\\deep.txt"), "a copy, not a move");
     match h.disk.ops().last() {
-        Some(FileOp::CopyInto { items }) => assert_eq!(items.len(), 2),
+        Some(FileOp::CopyInto { items, .. }) => assert_eq!(items.len(), 2),
         other => panic!("{other:?}"),
     }
     assert!(

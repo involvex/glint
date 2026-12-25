@@ -6,9 +6,12 @@ use crate::components::file_grid::thumbnail::tests::Fake;
 use crate::components::file_grid::thumbnail::{self, ThumbSource};
 use crate::components::file_list::asks::{picking, set_services};
 use crate::components::row_facts;
-use crate::explorer::fake::{FakeDisk, FindCall, file, folder};
+use crate::components::shown::{Shown, shown_in};
+use crate::dialogs::history::where_it_went;
+use crate::explorer::fake::{FakeDisk, FindCall, file, folder, inside_event};
 use crate::explorer::{NavOptions, ViewMode, Wider};
 use crate::testing;
+use glint_core::TextSaid;
 use glint_model::location::Location;
 use glint_model::paths::{GALLERY, RECENT, RECYCLE_BIN, THIS_PC};
 use gpui_kit::test::TestWindowExt;
@@ -123,6 +126,53 @@ fn a_search_under_way_with_nothing_yet_says_searching(cx: &mut TestAppContext) {
     assert!(!ui.says("Nothing named like “slow”"));
 }
 
+/// Names are found long before what is in the files: nothing is said to match until that was looked at too.
+#[gpui_kit::test]
+fn while_the_files_contents_are_searched_the_grid_says_so(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk();
+    disk.live_inside();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.search("zzz");
+    assert!(ui.says("Searching…"));
+    assert!(!ui.says("Nothing named like “zzz”"));
+    let (_, request) = disk.inside_searches().pop().expect("the files are searched");
+    let ended = inside_event(&request.id, TextSaid::Finished);
+    let explorer = ui.explorer.clone();
+    ui.visual
+        .update(|_, cx| explorer.update(cx, |e, cx| e.inside_heard(&ended, cx)));
+    ui.settle();
+    assert_eq!(ui.role_of("No name and no line matches “zzz”"), Some(Role::Status));
+}
+
+/// A folder that can't be opened has no tiles: the list's page is there instead, with the reason and what can be done.
+#[gpui_kit::test]
+fn a_folder_that_cant_be_opened_is_not_an_empty_grid(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk();
+    disk.folder("C:\\secret", vec![file("C:\\secret", "plans.txt", 5, 5)]);
+    disk.deny("C:\\secret");
+    let mut ui = open(cx, &disk, "C:\\x");
+    let explorer = ui.explorer.clone();
+    let mut shown_at = |path: &str| {
+        let place = Location::parse(path);
+        ui.visual.update(|_, cx| {
+            explorer.update(cx, |e, cx| e.navigate(place, NavOptions::default(), cx));
+        });
+        ui.settle();
+        ui.visual.update(|_, cx| {
+            explorer.update(cx, |e, cx| e.set_view(ViewMode::Grid, None, cx));
+            (
+                explorer.read(cx).current_location().text().into_owned(),
+                shown_in(0, cx),
+            )
+        })
+    };
+    let at = |path: &str, shown| (path.to_string(), Some(shown));
+    assert_eq!(shown_at("C:\\secret"), at("C:\\secret", Shown::List));
+    assert_eq!(shown_at("C:\\x\\docs"), at("C:\\x\\docs", Shown::Grid));
+}
+
 #[gpui_kit::test]
 fn a_failed_search_offers_try_again_which_searches_the_same_place_again(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -143,20 +193,83 @@ fn a_failed_search_offers_try_again_which_searches_the_same_place_again(cx: &mut
 }
 
 #[gpui_kit::test]
+fn nothing_found_tells_where_the_file_went(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk();
+    disk.folder("C:\\y", vec![file("C:\\y", "zzz.txt", 1, 0)]);
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.visual
+        .update(|_, cx| where_it_went::remember("C:\\x\\zzz.txt", "C:\\y\\zzz.txt", cx));
+    ui.search("zzz");
+    testing::settle(&mut ui.visual, "where it went", |cx| {
+        testing::has_id(cx, "where-it-went")
+    });
+    testing::click(&mut ui.visual, ("history-open", 0_usize));
+    ui.settle();
+    let place = ui.explorer.read_with(&ui.visual, |e, _| {
+        let tab = e.active_tab()?;
+        let selected = tab.selection.iter().map(testing::name_of).collect::<Vec<_>>();
+        Some((tab.location.text().into_owned(), selected))
+    });
+    assert_eq!(place, Some(("C:\\y".into(), vec!["zzz.txt".into()])));
+}
+
+#[gpui_kit::test]
 fn nothing_found_offers_hidden_files_and_the_other_drives(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut ui, disk) = nothing_found(cx);
     assert_eq!(ui.role_of("Nothing named like “zzz”"), Some(Role::Status));
-    assert_eq!(ui.role_of("Include hidden files"), Some(Role::Button));
+    assert_eq!(ui.role_of("Show hidden items"), Some(Role::Button));
     assert_eq!(ui.role_of("Search every drive"), Some(Role::Button));
     assert!(!last(&disk).options.hidden);
+    assert!(!disk.inside_searches().iter().any(|(_, request)| request.hidden));
     ui.click_id("file-grid-search-hidden");
     let call = last(&disk);
     assert_eq!((disk.finds().len(), call.query.as_str()), (2, "zzz"));
     assert!(call.options.hidden, "Settings' Show hidden items is on now");
+    let (_, inside) = disk.inside_searches().pop().expect("the files are searched");
+    assert!(inside.hidden, "what the hidden files hold too");
     assert_eq!(call.roots, ["C:\\x"]);
     // Hidden files are searched: that button is gone.
     assert!(!ui.has("file-grid-search-hidden"));
+    // Shown by their key on this page, they are still not searched.
+    let show_hidden = |ui: &mut Ui, show| {
+        ui.visual
+            .update(|_, cx| state::update(cx, |settings| settings.show_hidden = show));
+        ui.settle();
+    };
+    show_hidden(&mut ui, false);
+    ui.search("zzz");
+    show_hidden(&mut ui, true);
+    assert!(ui.has("file-grid-search-hidden"));
+}
+
+/// What only the search inside files left out can be searched too, where the search by name leaves nothing out.
+#[gpui_kit::test]
+fn nothing_found_offers_to_search_what_the_files_contents_werent_searched_in(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk();
+    disk.live_inside();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.visual
+        .update(|_, cx| state::update(cx, |settings| settings.find_exclusions = Vec::new()));
+    // What was asked of the search inside files, which finds nothing.
+    let finds_nothing = |ui: &mut Ui| {
+        let (_, request) = disk.inside_searches().pop().expect("the files are searched");
+        let ended = inside_event(&request.id, TextSaid::Finished);
+        let explorer = ui.explorer.clone();
+        ui.visual
+            .update(|_, cx| explorer.update(cx, |e, cx| e.inside_heard(&ended, cx)));
+        ui.settle();
+        request
+    };
+    ui.search("zzz");
+    let asked = finds_nothing(&mut ui);
+    assert!(!asked.everything && asked.exclusions.contains(&"packages".to_string()));
+    ui.click_id("file-grid-search-skipped");
+    let asked = finds_nothing(&mut ui);
+    assert!(asked.everything && asked.exclusions.is_empty());
+    assert!(!ui.has("file-grid-search-skipped"), "nothing is left out now");
 }
 
 #[gpui_kit::test]
@@ -204,6 +317,23 @@ fn a_search_with_results_shows_its_tiles_and_no_message(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn words_typed_over_results_that_match_none_of_them_can_be_searched_for(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.search("inner");
+    let explorer = ui.explorer.clone();
+    ui.visual
+        .update(|_, cx| explorer.update(cx, |e, cx| e.set_filter("zz", None, cx)));
+    ui.settle();
+    assert_eq!(ui.role_of("Nothing here matches “zz”."), Some(Role::Status));
+    assert!(!ui.says("Nothing named like “inner”"));
+    ui.click_id("file-grid-search-subfolders");
+    assert_eq!(last(&disk).query, "zz");
+    assert_eq!(ui.role_of("Nothing named like “zz”"), Some(Role::Status));
+}
+
+#[gpui_kit::test]
 fn the_recycle_bin_with_a_filter_still_has_no_subfolder_search(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let disk = disk();
@@ -217,6 +347,34 @@ fn the_recycle_bin_with_a_filter_still_has_no_subfolder_search(cx: &mut TestAppC
         Some(Role::Status)
     );
     assert!(!ui.has("file-grid-search-subfolders"));
+}
+
+#[gpui_kit::test]
+fn the_gallery_and_recent_have_no_subfolders_to_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk();
+    for place in [GALLERY, RECENT] {
+        disk.folder(place, vec![file("C:\\x", "a.jpg", 2_000, 1)]);
+    }
+    let mut ui = open(cx, &disk, GALLERY);
+    for place in [GALLERY, RECENT] {
+        let explorer = ui.explorer.clone();
+        ui.visual.update(|_, cx| {
+            explorer.update(cx, |e, cx| {
+                e.navigate(Location::parse(place), NavOptions::default(), cx);
+            });
+        });
+        ui.settle();
+        ui.visual.update(|_, cx| {
+            explorer.update(cx, |e, cx| {
+                e.set_view(ViewMode::Grid, None, cx);
+                e.set_filter("zz", None, cx);
+            });
+        });
+        ui.settle();
+        assert_eq!(ui.role_of("Nothing here matches “zz”."), Some(Role::Status), "{place}");
+        assert!(!ui.has("file-grid-search-subfolders"), "{place}");
+    }
 }
 
 fn empty_gallery(cx: &mut TestAppContext, pick: Option<&'static str>) -> Ui {

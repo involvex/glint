@@ -319,9 +319,14 @@ impl TextSystem {
         }
     }
 
+    /// Glint: how much heavier every font is than it is asked for.
+    pub fn heavier(&self) -> u16 {
+        self.heavier.load(Ordering::Acquire)
+    }
+
     /// Glint: the platform's font for `font`, as much heavier as [`Self::set_heavier`] asks for.
     fn platform_font_id(&self, font: &Font) -> Result<FontId> {
-        let by = f32::from(self.heavier.load(Ordering::Acquire));
+        let by = f32::from(self.heavier());
         if by == 0. || font.weight >= FontWeight::BOLD {
             return self.platform_text_system.font_id(font);
         }
@@ -765,6 +770,20 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        self.shape_text_reading(text, font_size, runs, wrap_width, line_clamp, None)
+    }
+
+    /// Glint: [`Self::shape_text`] for text that is part of one that reads from the right (`Some(true)`) or
+    /// from the left. With `None` each of its lines has the direction of its own first letter.
+    pub fn shape_text_reading(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        reads_from_right: Option<bool>,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_buffer.take();
 
@@ -831,6 +850,7 @@ impl WindowTextSystem {
                 &font_runs,
                 wrap_width,
                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
+                reads_from_right,
             );
             wrapped_lines += layout.wrap_boundaries.len();
 
@@ -883,6 +903,60 @@ impl WindowTextSystem {
         self.font_runs_buffer.set(font_runs);
 
         Ok(lines)
+    }
+
+    /// `text` cut to `max_lines` rows of `width`, with `affix` after what is left of it. `None` for text
+    /// without right-to-left letters, and for text of several lines: [`LineWrapper`] cuts those.
+    pub fn truncate_rtl_text<'a>(
+        &self,
+        text: &SharedString,
+        font_size: Pixels,
+        runs: &'a [TextRun],
+        width: Pixels,
+        max_lines: usize,
+        affix: &str,
+    ) -> Option<(SharedString, Cow<'a, [TextRun]>)> {
+        if !has_rtl_text(text) || text.contains('\n') {
+            return None;
+        }
+        let font_runs: SmallVec<[FontRun; 4]> = runs
+            .iter()
+            .filter(|run| run.len > 0)
+            .map(|run| FontRun {
+                len: run.len,
+                font_id: self.resolve_font(&run.font),
+            })
+            .collect();
+        let end = self
+            .line_layout_cache
+            .rtl_end_that_fits(text, font_size, &font_runs, width, max_lines, affix);
+        let Some(end) = end else {
+            return Some((text.clone(), Cow::Borrowed(runs)));
+        };
+        let cut = SharedString::from(format!("{}{affix}", &text[..end]));
+        let mut runs = runs.to_vec();
+        update_runs_after_truncation(&cut, affix, &mut runs, TruncateFrom::End);
+        Some((cut, Cow::Owned(runs)))
+    }
+
+    /// `text` cut to one line of `width`, with `affix` after what is left of it.
+    pub fn truncate_text<'a>(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &'a [TextRun],
+        width: Pixels,
+        affix: &str,
+    ) -> (SharedString, Cow<'a, [TextRun]>) {
+        if let Some(cut) = self.truncate_rtl_text(&text, font_size, runs, width, 1, affix) {
+            return cut;
+        }
+        let Some(run) = runs.first() else {
+            return (text, Cow::Borrowed(runs));
+        };
+        self.text_system
+            .line_wrapper(run.font.clone(), font_size)
+            .truncate_line(text, width, affix, runs, TruncateFrom::End)
     }
 
     pub(crate) fn finish_frame(&self) {

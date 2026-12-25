@@ -306,7 +306,11 @@ fn add_a_label_adds_one_is_off_at_32_and_back_to_the_seven_colors_resets(cx: &mu
 fn the_switch_turns_following_xyplorer_on_and_off(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut visual, _, _) = open_labels(cx, None);
-    assert_eq!(role_of(&mut visual, "Keep following XYplorer"), Some(Role::Switch));
+    let switch = testing::by_id(&mut visual, "settings-switch-follow-xyplorer");
+    assert_eq!(
+        (switch.role(), switch.label()),
+        (Some(Role::Switch), Some("Keep following XYplorer"))
+    );
     assert!(!settings(&mut visual).app.follow_xyplorer);
     click(&mut visual, "settings-switch-follow-xyplorer");
     assert!(settings(&mut visual).app.follow_xyplorer);
@@ -516,9 +520,8 @@ fn both_sections_are_found_by_search_and_the_keyboard_reaches_the_controls(cx: &
             "{words}"
         );
     }
-    // Tab leaves the first name box for the next control (Move up is off on the first row): Move down; Space
-    // presses it (Enter does not reach a button under the headless keyboard; the dialog's own Enter is the main
-    // button).
+    // Tab leaves the first name box for the next control (Move up is off on the first row): Move down, which Space
+    // presses.
     reveal(&mut visual, &view, "settings-labelrow-0");
     let first = name_box(&mut visual, 0);
     visual.update(|window, cx| first.update(cx, |input, cx| input.focus(window, cx)));

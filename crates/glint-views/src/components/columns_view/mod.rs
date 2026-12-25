@@ -2,8 +2,8 @@
 //!
 //! One per pane: give it the pane's file list with `ColumnsView::set_center` and place it where the pane draws its
 //! list while the tab's view is `ViewMode::Columns`. It reads the pane's tab, lists the two side folders itself
-//! through glint-core (filtering again, not listing again, when "show hidden" changes), opens things through the
-//! explorer, and emits no events. Each side column is a tab stop, and its rows are named with their column
+//! through glint-core (filtering again, not listing again, when "show hidden" changes; and again when they change on
+//! disk), opens things through the explorer, and emits no events. Each side column is a tab stop, and its rows are named with their column
 //! ("name, in the folder above") so a name in two columns can be told apart. For a file, the last column is its
 //! inspector.
 
@@ -14,31 +14,36 @@ mod inspector;
 mod tests;
 
 use crate::components::autoscroll::{self, Autoscroll, Autoscrolls};
-use crate::components::file_grid::thumbnail::{self, Thumbnails};
+use crate::components::cursor::asks_for_menu;
+use crate::components::file_grid::faded;
+use crate::components::file_grid::thumbnail::{self, Face, Thumbnails};
 use crate::components::file_list::calm;
 use crate::components::file_list::drop_path;
 use crate::components::file_list::pointer::{DRAG_AFTER, start_drag};
+use crate::components::held_files::{self, HeldFiles, HoldsFiles};
 use crate::components::menus::head::{Extras, head_of};
 use crate::components::menus::{self, Tone};
+use crate::components::type_ahead::{self, TypeAhead};
+use crate::core_bridge::{self, CoreEvent};
 use crate::explorer::{
-    CoreSource, Explorer, Fut, ListError, Listed, NavOptions, Source, Tab, ViewMode, droppable, explorer, is_bin,
-    same_item,
+    CoreSource, Explorer, ExplorerEvent, Fut, ListError, Listed, NavOptions, Rows, Source, Tab, ViewMode, droppable,
+    explorer, is_bin, same_item,
 };
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{Answer, Under};
 use crate::{aware, drops, i18n, state, t, theme};
 use glint_model::entries::{FileEntry, is_archive_file, is_archived, is_hidden, is_recycled};
-use glint_model::file_types::kind_of;
 use glint_model::format::format_count;
 use glint_model::location::Location;
-use glint_model::num::saturating_usize;
-use glint_model::paths::{in_archive_path, into_text};
+use glint_model::num::{nearest_f32, saturating_usize};
+use glint_model::paths::{in_archive_path, into_text, same_path};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// How a folder is listed: glint-core's in the app, a fake disk's in tests.
 pub type Lister = Rc<dyn Fn(&Location) -> Fut<Result<Listed, ListError>>>;
@@ -57,11 +62,25 @@ const THUMB: f32 = 96.;
 /// The row the pointer rests on: the wait before its item is looked at ahead (`aware::rest_on`).
 type Resting = Option<Task<()>>;
 
-/// A press on a row that may turn into dragging the item out of the window.
+/// The last press on a row: of a click, or of a drag of its item out of the window. By the item, as another one can be
+/// in its place by the time the button is let go of.
 struct Press {
-    which: Which,
-    index: usize,
+    entry: FileEntry,
     at: Point<Pixels>,
+}
+
+/// How long a folder that changes all the time rests before it is read once more.
+const REREAD_PAUSE: Duration = Duration::from_secs(1);
+
+/// What the changes of a folder on disk have set going.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reread {
+    #[default]
+    Idle,
+    /// It is read again, or rests after that.
+    Reading,
+    /// It has changed once more meanwhile.
+    Changed,
 }
 
 /// Where a drop of files would land.
@@ -100,8 +119,13 @@ struct Side {
     failure: Option<SharedString>,
     /// The indices into `raw` that show: hidden items only when the setting says so.
     shown: Vec<usize>,
+    /// What shows, as the rows that typed letters are looked for in: made at the first letter.
+    rows: Option<Rows>,
+    /// Letters typed here go to the next name with them.
+    typed: Entity<TypeAhead>,
     /// Each listing is numbered; a result that comes back with an older number is dropped.
     seq: u64,
+    reread: Reread,
     scroll: UniformListScrollHandle,
     /// The row the keyboard is on.
     cursor: usize,
@@ -117,7 +141,10 @@ impl Side {
             raw: None,
             failure: None,
             shown: Vec::new(),
+            rows: None,
+            typed: cx.new(|_| TypeAhead::new(glint_win::input::keyboards)),
             seq: 0,
+            reread: Reread::Idle,
             scroll: UniformListScrollHandle::new(),
             cursor: 0,
             focus: cx.focus_handle().tab_stop(true),
@@ -129,8 +156,29 @@ impl Side {
         self.shown.get(shown_index).and_then(|&i| self.raw.as_ref()?.get(i))
     }
 
+    /// Whether its folder is being read, and nothing of it is there yet.
+    fn is_reading(&self) -> bool {
+        let is_folder = self.location.as_ref().is_some_and(Location::is_folder_path);
+        is_folder && self.raw.is_none() && self.failure.is_none()
+    }
+
+    /// The items that show, as [`Rows`].
+    fn rows(&mut self) -> Rows {
+        let (raw, shown) = (&self.raw, &self.shown);
+        let rows = self.rows.get_or_insert_with(|| {
+            let all = raw.clone().unwrap_or_default();
+            if shown.len() == all.len() {
+                return Rows::identity(all);
+            }
+            let order = shown.iter().filter_map(|&i| u32::try_from(i).ok());
+            Rows::picked(all, order.collect())
+        });
+        rows.clone()
+    }
+
     /// Which items show, for `show_hidden`.
     fn filter(&mut self, show_hidden: bool) {
+        self.rows = None;
         self.shown = match &self.raw {
             Some(raw) => (0..raw.len())
                 .filter(|&i| show_hidden || raw.get(i).is_some_and(|e| !is_hidden(e)))
@@ -153,7 +201,6 @@ pub struct ColumnsView {
     /// The list's focused item: what the last column shows.
     focused: Option<FileEntry>,
     show_hidden: bool,
-    /// A press on a row that may become a drag out of the window.
     press: Option<Press>,
     /// Whether a press is under way: the window-level listeners painted each frame do nothing otherwise.
     tracking: Rc<Cell<bool>>,
@@ -161,6 +208,8 @@ pub struct ColumnsView {
     autoscroll: Option<Autoscroll>,
     /// Where files dragged over the columns would land (lit while they are over it).
     drop_over: Option<DropOver>,
+    /// What the files held over a column do.
+    held: HeldFiles,
     /// The pointer resting on a row finds out what isn't known about its item.
     resting: Resting,
     /// The thumbnail service, and the file whose thumbnail the inspector asked it for.
@@ -174,7 +223,7 @@ pub struct ColumnsView {
 impl ColumnsView {
     /// The columns for `pane`, listing folders through glint-core.
     pub fn new(pane: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let lister: Lister = match cx.try_global::<crate::core_bridge::Core>() {
+        let lister: Lister = match cx.try_global::<core_bridge::Core>() {
             Some(core) => {
                 let source = CoreSource::new(core.app.clone());
                 Rc::new(move |folder: &Location| source.list(folder))
@@ -197,10 +246,20 @@ impl ColumnsView {
     /// The columns listing folders with `lister`.
     pub fn with_lister(pane: usize, lister: Lister, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = explorer(cx);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&explorer, |this, _, cx| this.sync(cx)),
             cx.observe_global::<state::UiState>(ColumnsView::sync),
+            cx.subscribe(&explorer, |this, _, event, cx| match event {
+                ExplorerEvent::ListAgain => {
+                    this.read_again(Which::Parent, cx);
+                    this.read_again(Which::Next, cx);
+                }
+                // What was cut is drawn faint.
+                ExplorerEvent::CutChanged if this.tab_location.is_some() => cx.notify(),
+                _ => {}
+            }),
         ];
+        subscriptions.extend(core_bridge::subscribe(cx, Self::on_core));
         let mut this = ColumnsView {
             pane,
             lister,
@@ -214,6 +273,7 @@ impl ColumnsView {
             tracking: Rc::new(Cell::new(false)),
             autoscroll: None,
             drop_over: None,
+            held: HeldFiles::default(),
             resting: None,
             thumbs: thumbnail::thumbnails(cx),
             thumb_of: None,
@@ -286,18 +346,27 @@ impl ColumnsView {
         self.autoscroll = None;
         self.tracking.set(false);
         self.drop_over = None;
+        held_files::gone(self, cx);
         self.resting = None;
         for which in [Which::Parent, Which::Next] {
-            let side = self.side_mut(which);
-            side.location = None;
-            side.failure = None;
-            side.seq += 1;
-            side.shown.clear();
-            side.cursor = 0;
-            let raw = side.raw.take();
-            crate::explorer::let_go(raw, cx);
+            self.empty_side(which, None, cx);
         }
         cx.notify();
+    }
+
+    /// A side column is `folder`'s now, and nothing of that is there yet.
+    fn empty_side(&mut self, which: Which, folder: Option<Location>, cx: &mut Context<Self>) {
+        let side = self.side_mut(which);
+        side.location = folder;
+        side.failure = None;
+        side.seq += 1;
+        side.reread = Reread::Idle;
+        side.shown.clear();
+        side.rows = None;
+        side.cursor = 0;
+        let raw = side.raw.take();
+        side.typed.clone().update(cx, |typed, _| typed.clear());
+        crate::explorer::let_go(raw, cx);
     }
 
     /// Reads the pane's tab and the setting, and lists again what changed.
@@ -348,12 +417,18 @@ impl ColumnsView {
             .as_ref()
             .filter(|e| e.dir)
             .map(|e| Location::from_path(e.path.clone()));
+        let date = |entry: &Option<FileEntry>| entry.as_ref().map(|entry| entry.modified);
         if self.next.location != next {
             self.load(Which::Next, next, cx);
             changed = true;
+        } else if next.is_some() && date(&self.focused) != date(&focused) {
+            // A folder's own date is that of the last change in it.
+            self.read_again(Which::Next, cx);
         }
         let same = match (&self.focused, &focused) {
-            (Some(a), Some(b)) => a.path == b.path && a.size == b.size && a.dir == b.dir && a.name == b.name,
+            (Some(a), Some(b)) => {
+                a.path == b.path && a.size == b.size && a.dir == b.dir && a.name == b.name && a.modified == b.modified
+            }
             (None, None) => true,
             _ => false,
         };
@@ -413,20 +488,55 @@ impl ColumnsView {
         self.thumb_of = Some(key);
     }
 
-    /// Lists `folder` into a side column in the background: the column is empty until it arrives, a failure says
-    /// why, and a place that is not a real folder lists nothing.
+    /// Lists `folder` into a side column in the background: the column says that it is read until it arrives, a failure
+    /// says why, and a place that is not a real folder lists nothing.
     fn load(&mut self, which: Which, folder: Option<Location>, cx: &mut Context<Self>) {
-        let side = self.side_mut(which);
-        side.location.clone_from(&folder);
-        side.failure = None;
-        side.seq += 1;
-        let raw = side.raw.take();
-        side.shown.clear();
-        side.cursor = 0;
-        crate::explorer::let_go(raw, cx);
+        self.empty_side(which, folder.clone(), cx);
         let Some(folder) = folder.filter(Location::is_folder_path) else {
             return;
         };
+        let seq = self.side(which).seq;
+        let listing = (self.lister)(&folder);
+        cx.spawn(async move |this, cx| {
+            let listed = listing.await;
+            this.update(cx, |this, cx| match listed {
+                Ok(listed) => this.loaded(which, seq, listed.entries, cx),
+                Err(error) => this.failed(which, seq, error.message, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Core says that a folder changed on disk: the column that lists it reads it again. Only the folder above is
+    /// watched. The date of the focused one comes with the list it is in (see [`Self::sync`]).
+    fn on_core(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
+        let (CoreEvent::DirChanged(folder) | CoreEvent::DirStale(folder)) = event else {
+            return;
+        };
+        // Told again once somebody sees the window.
+        if !explorer(cx).read(cx).is_seen() {
+            return;
+        }
+        let above = self.parent.location.as_ref();
+        if above.is_some_and(|above| same_path(folder, &above.text())) {
+            self.read_again(Which::Parent, cx);
+        }
+    }
+
+    /// Lists a side column's folder again. Its rows stay until the new ones are there. One read at a time, and then
+    /// one more for what changed meanwhile.
+    fn read_again(&mut self, which: Which, cx: &mut Context<Self>) {
+        let side = self.side_mut(which);
+        let Some(folder) = side.location.clone().filter(Location::is_folder_path) else {
+            return;
+        };
+        if side.reread != Reread::Idle {
+            side.reread = Reread::Changed;
+            return;
+        }
+        side.reread = Reread::Reading;
+        side.seq += 1;
         let seq = side.seq;
         let listing = (self.lister)(&folder);
         cx.spawn(async move |this, cx| {
@@ -434,6 +544,14 @@ impl ColumnsView {
             this.update(cx, |this, cx| match listed {
                 Ok(listed) => this.loaded(which, seq, listed.entries, cx),
                 Err(error) => this.failed(which, seq, error.message, cx),
+            })
+            .ok();
+            cx.background_executor().timer(REREAD_PAUSE).await;
+            this.update(cx, |this, cx| {
+                let side = this.side_mut(which);
+                if side.seq == seq && std::mem::take(&mut side.reread) == Reread::Changed {
+                    this.read_again(which, cx);
+                }
             })
             .ok();
         })
@@ -447,13 +565,19 @@ impl ColumnsView {
         if side.seq != seq {
             return;
         }
-        side.raw = Some(entries);
+        let under_cursor = side.entry(side.cursor).map(|entry| entry.path.clone());
+        let before = side.raw.replace(entries);
         side.failure = None;
         side.filter(show_hidden);
-        // The folder above starts on the open folder, and shows it.
-        if which == Which::Parent {
+        if let Some(path) = under_cursor {
+            // Read again: the cursor stays on its item, or where that was.
+            let at = (0..side.shown.len()).find(|&at| side.entry(at).is_some_and(|entry| entry.path == path));
+            side.cursor = at.unwrap_or_else(|| side.cursor.min(side.shown.len().saturating_sub(1)));
+        } else if which == Which::Parent {
+            // The folder above starts on the open folder, and shows it.
             self.follow_open();
         }
+        crate::explorer::let_go(before, cx);
         cx.notify();
     }
 
@@ -463,10 +587,12 @@ impl ColumnsView {
         if side.seq != seq {
             return;
         }
-        side.raw = None;
+        let raw = side.raw.take();
         side.failure = Some(why.into());
         side.shown.clear();
+        side.rows = None;
         side.cursor = 0;
+        crate::explorer::let_go(raw, cx);
         cx.notify();
     }
 
@@ -481,6 +607,27 @@ impl ColumnsView {
             side.cursor = at;
             side.scroll.scroll_to_item(at, ScrollStrategy::Center);
         }
+    }
+
+    /// A row was clicked: it opens, if it still has the item that was pressed. The column can have been listed again since
+    /// the button went down.
+    fn row_clicked(
+        &mut self,
+        which: Which,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pressed = self.press.take().map(|press| press.entry.path);
+        let side = self.side_mut(which);
+        let here = side.entry(index).map(|entry| &entry.path);
+        if matches!(event, ClickEvent::Mouse(_)) && pressed.as_ref() != here {
+            return;
+        }
+        side.cursor = index;
+        side.focus.focus(window, cx);
+        self.open_row(which, index, cx);
     }
 
     /// Opens a row, as a click on it does: a folder opens; a file opens its folder with the file selected.
@@ -549,10 +696,48 @@ impl ColumnsView {
         host.update(cx, |menus, cx| menus.open_folder_menu(&folder, at, window, cx));
     }
 
+    /// The menu key: the menu of the row the keyboard is on, under it, or of the folder that a column without rows lists.
+    fn keyboard_menu(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side(which);
+        let (at, handle) = (side.cursor, side.scroll.0.borrow().base_handle.clone());
+        let (list, rem) = (handle.bounds(), window.rem_size());
+        let start = rem * 1.5;
+        let x = if i18n::is_rtl() {
+            list.right() - start
+        } else {
+            list.left() + start
+        };
+        if side.entry(at).is_some() {
+            let below = space(7.).to_pixels(rem) * nearest_f32(at + 1);
+            let y = (list.top() + handle.offset().y + below).clamp(list.top(), list.bottom());
+            self.row_menu(which, at, point(x, y), window, cx);
+        } else {
+            self.column_menu(which, point(x, list.top() + rem * 0.5), window, cx);
+        }
+    }
+
     /// Keys on a side column.
     fn on_key(&mut self, which: Which, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        if asks_for_menu(&event.keystroke) {
+            self.keyboard_menu(which, window, cx);
             return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.modified() {
+            // A capital letter is typed too.
+            if modifiers.shift && modifiers.number_of_modifiers() == 1 {
+                self.type_to(which, event, cx);
+            }
+            return;
+        }
+        if event.keystroke.key == "space" {
+            let side = self.side_mut(which);
+            let rows = side.rows();
+            if side.typed.read(cx).takes_space(&rows, cx) {
+                self.type_on(which, " ", cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         let side = self.side(which);
         let count = side.shown.len();
@@ -570,10 +755,7 @@ impl ColumnsView {
         };
         if let Some(to) = moved {
             if count > 0 {
-                let side = self.side_mut(which);
-                side.cursor = to;
-                side.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
-                cx.notify();
+                self.cursor_to(which, to, cx);
             }
             cx.stop_propagation();
             return;
@@ -598,15 +780,46 @@ impl ColumnsView {
                     explorer.go_up(cx).detach();
                 });
             }
-            _ => return,
+            _ => {
+                self.type_to(which, event, cx);
+                return;
+            }
         }
-        let _ = window;
         cx.stop_propagation();
+    }
+
+    /// A letter goes to the next name with what was typed, as in the list. The key goes on to Windows, which puts an
+    /// accent and its letter together.
+    fn type_to(&mut self, which: Which, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(letter) = type_ahead::letter(event) {
+            self.type_on(which, &letter, cx);
+        }
+    }
+
+    /// `typed` goes on with the name being typed.
+    fn type_on(&mut self, which: Which, typed: &str, cx: &mut Context<Self>) {
+        let side = self.side_mut(which);
+        let (rows, ahead, at) = (side.rows(), side.typed.clone(), side.cursor);
+        if let Some(to) = ahead.update(cx, |ahead, cx| ahead.typed(typed, Some(at), &rows, cx)) {
+            self.cursor_to(which, to, cx);
+        }
+    }
+
+    /// The keyboard goes to a row of a side column.
+    fn cursor_to(&mut self, which: Which, row: usize, cx: &mut Context<Self>) {
+        let side = self.side_mut(which);
+        side.cursor = row;
+        side.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        cx.notify();
     }
 }
 
 impl Render for ColumnsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Files that left the window, or were let go of elsewhere, light nothing.
+        if !cx.has_active_drag() {
+            self.drop_over = None;
+        }
         for image in self.thumbs.update(cx, |thumbs, _| thumbs.take_evicted()) {
             window.drop_image(image).ok();
         }
@@ -667,5 +880,11 @@ impl Render for ColumnsView {
 impl Autoscrolls for ColumnsView {
     fn autoscroll(&mut self) -> &mut Option<Autoscroll> {
         &mut self.autoscroll
+    }
+}
+
+impl HoldsFiles for ColumnsView {
+    fn held(&mut self) -> &mut HeldFiles {
+        &mut self.held
     }
 }

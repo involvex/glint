@@ -5,6 +5,7 @@ use super::tree::{SubfolderSource, core_subfolders};
 use crate::dialogs::action_run::CoreError;
 use crate::{core_bridge, t};
 use glint_core::fsx::CloudDrive;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -42,6 +43,13 @@ pub(super) type TaggedSource =
 pub(super) type CloudsSource =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Vec<CloudDrive>, CoreError>> + Send>> + Send + Sync>;
 
+/// Opens files in a program, or in the one that a shortcut leads to, as a drop of them on it does.
+pub(super) type OpenInSource =
+    Arc<dyn Fn(PathBuf, Vec<PathBuf>) -> Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>> + Send + Sync>;
+/// The folders pinned in File Explorer, in its order.
+pub(super) type ExplorersPinsSource =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Vec<PathBuf>, CoreError>> + Send>> + Send + Sync>;
+
 /// The most paths a tag's menu works on.
 pub(super) const MOST_TAGGED: usize = 100_000;
 
@@ -60,6 +68,10 @@ pub struct Sources {
     pub tagged: TaggedSource,
     /// The cloud drives, asked for only while they are wanted in the sidebar.
     pub clouds: CloudsSource,
+    /// Opens the files that are dropped on a pinned program in it.
+    pub open_in: OpenInSource,
+    /// What File Explorer has pinned, asked for only when somebody wants it here.
+    pub explorers_pins: ExplorersPinsSource,
 }
 
 impl Sources {
@@ -97,6 +109,19 @@ impl Sources {
             // Needs the app handle, which `Sidebar::new` gives it ([`Sources::core_tagged`]).
             tagged: Arc::new(|_| Box::pin(async { Err(CoreError::SearchNotReady) })),
             clouds: Arc::new(|| Box::pin(async { glint_core::fsx::cloud_drives().await.map_err(CoreError::failed) })),
+            open_in: Arc::new(|program, files| {
+                Box::pin(async move {
+                    let opened = glint_core::shell::drop_on(program, files).await;
+                    opened.map_err(CoreError::failed)
+                })
+            }),
+            explorers_pins: Arc::new(|| {
+                Box::pin(async {
+                    glint_core::quick_access::pinned_folders()
+                        .await
+                        .map_err(CoreError::failed)
+                })
+            }),
         }
     }
 
@@ -157,7 +182,7 @@ impl Sources {
 /// When the drives can't be listed.
 async fn searched_drives() -> Result<Vec<String>, CoreError> {
     use glint_core::fsx::DriveKind;
-    Ok(glint_core::fsx::list_drives()
+    Ok(glint_core::fsx::list_drives(|_| {})
         .await
         .map_err(CoreError::failed)?
         .into_iter()

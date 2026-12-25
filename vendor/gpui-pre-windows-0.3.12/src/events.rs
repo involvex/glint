@@ -92,7 +92,14 @@ impl WindowsWindowInner {
             // whichever window was active before the click. If that handler consumes the
             // press, `DefWindowProc` never sees it, so the window is never activated at all.
             // So, let's eagerly activate the window.
-            WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
+            WM_MOUSEACTIVATE => {
+                // Glint: the press that does it is still to come, a pen's only once the pen is lifted.
+                // WM_ACTIVATE says that a click does it for a mouse, and not for a pen. A press on a
+                // child of the window in front comes here too.
+                let in_front = unsafe { GetActiveWindow() } == handle;
+                self.state.activated_by_press.set(!in_front);
+                Some(MA_ACTIVATE as isize)
+            }
             WM_ACTIVATE => self.handle_activate_msg(wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
@@ -497,7 +504,7 @@ impl WindowsWindowInner {
             position: logical_point(x as f32, y as f32, scale_factor),
             modifiers: current_modifiers(),
             click_count,
-            first_mouse: false,
+            first_mouse: self.state.activated_by_press.take(),
         });
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
@@ -803,6 +810,10 @@ impl WindowsWindowInner {
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        if !activated {
+            // Glint: no press is on its way to a window that another one covers.
+            self.state.activated_by_press.set(false);
+        }
 
         let events = self
             .state
@@ -1083,7 +1094,7 @@ impl WindowsWindowInner {
                 position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
                 modifiers: current_modifiers(),
                 click_count,
-                first_mouse: false,
+                first_mouse: self.state.activated_by_press.take(),
             });
             let handled = !func(input).propagate;
             self.state.callbacks.input.set(Some(func));

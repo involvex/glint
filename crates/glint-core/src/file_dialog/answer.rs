@@ -334,8 +334,10 @@ fn go_to(dialog: &FileDialog, folder: &Path) -> Result<Option<Outcome>, CallErro
     let since = Instant::now();
     loop {
         if shows(dialog, folder) {
-            // Its address says the folder a moment before it takes a press in it.
+            // Its address says the folder a moment before it takes a press in it, and it can answer nothing while it reads
+            // the folder.
             std::thread::sleep(MOVED_SETTLES);
+            while dialog.name().is_err() && dialog.window().is_window() && since.elapsed() < GOES_WITHIN {}
             return Ok(None);
         }
         if let Some(instead) = now(dialog, false) {
@@ -350,13 +352,15 @@ fn go_to(dialog: &FileDialog, folder: &Path) -> Result<Option<Outcome>, CallErro
 
 /// Waits for what the dialog does once its button was pressed.
 fn outcome(dialog: &FileDialog, taken: bool) -> Outcome {
-    let within = if taken { ASKS_WITHIN } else { SETTLED_WITHIN };
     let since = Instant::now();
     loop {
         if let Some(outcome) = now(dialog, taken) {
             return outcome;
         }
-        if since.elapsed() > within {
+        // A box that is there and not seen yet comes for certain, too.
+        let comes = || taken || dialog.question().is_some();
+        let waited = since.elapsed();
+        if waited > ASKS_WITHIN || (waited > SETTLED_WITHIN && !comes()) {
             return Outcome::Stays;
         }
         std::thread::sleep(LOOK_EVERY);
@@ -370,9 +374,11 @@ fn now(dialog: &FileDialog, taken: bool) -> Option<Outcome> {
         return Some(Outcome::Closed);
     }
     let question = dialog.question()?;
+    // Asked before its buttons are read: on a busy PC that takes so long that it can fail, and the box is seen by then.
+    let is_shown = question.is_shown();
     // Its buttons are there a moment before it is seen: hidden then, it never shows.
     if taken && question.is_yes_or_no() && question.window().set_faded(true).is_ok() {
         return Some(Outcome::Replaces);
     }
-    question.is_shown().then_some(Outcome::Says)
+    is_shown.then_some(Outcome::Says)
 }

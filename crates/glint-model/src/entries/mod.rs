@@ -14,10 +14,10 @@ mod tests;
 
 pub use filter::{
     EntryTest, FactsTest, Span, has_filter_or_path, has_marks_filter, has_prop_filter, is_filter_term, is_marks_term,
-    is_path_term, is_prop_term, matcher, matcher_at, matcher_marks, prop_test, terms,
+    is_path_term, is_prop_term, matcher, matcher_at, matcher_marks, prop_test, ready_query, terms, typed_without,
 };
 pub use sort::{
-    FactsOf, MarkReads, MarksOf, Reads, SizeOf, Sort, SortKey, TakenOf, by_name, entry_order, entry_order_by,
+    CellOf, FactsOf, MarkReads, MarksOf, Reads, SizeOf, Sort, SortKey, TakenOf, by_name, entry_order, entry_order_by,
     natural_compare, sort_entries,
 };
 
@@ -45,10 +45,14 @@ pub mod attr {
     pub const UNPINNED: u32 = 0x0010_0000;
     /// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, set when reading the file's data downloads it.
     pub const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    /// Any of the three: the data is only online, and reading it starts a download.
+    pub const ONLINE_ONLY: u32 = OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS;
     /// Glint's: a cloud file (OneDrive...) that's synced, or on its way (fsx.rs).
     pub const CLOUD: u32 = 0x0080_0000;
     /// Glint's: a cloud file that isn't in sync yet: changed here, or never uploaded.
     pub const CLOUD_PENDING: u32 = 0x0100_0000;
+    /// Glint's: a symbolic link or a junction, which leads to another file or folder (fsx.rs).
+    pub const LINK: u32 = 0x0200_0000;
     /// In the Recycle Bin: its path is its file there, its `origin` the folder it was deleted from (see recycle.rs).
     pub const RECYCLED: u32 = 0x0800_0000;
     /// Compressed with a method Glint can't read.
@@ -94,7 +98,7 @@ pub fn ext_start(lower: &str, dir: bool) -> u16 {
 }
 
 /// One file or folder in a listing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileEntry {
     /// The name as text, for the screen and the sort: U+FFFD stands for each unpaired surrogate.
     pub name: String,
@@ -121,6 +125,22 @@ impl FileEntry {
     #[must_use]
     pub fn ext(&self) -> &str {
         self.lower.get(usize::from(self.ext_at)..).unwrap_or("")
+    }
+
+    /// The same entry once it is at `path`.
+    #[must_use]
+    pub fn at(&self, path: PathBuf) -> Self {
+        let raw = RawEntry {
+            name: path.file_name().unwrap_or_default().to_owned(),
+            path: Some(path),
+            dir: self.dir,
+            size: self.size,
+            modified: self.modified,
+            attrs: self.attrs,
+            origin: self.origin.clone(),
+        };
+        // The path is given, so no folder is joined to the name.
+        with_details(raw, "")
     }
 
     /// In the Recycle Bin: the path the item had, and gets back when it is restored.
@@ -253,10 +273,28 @@ pub fn is_recycled(e: &FileEntry) -> bool {
     e.attrs & attr::RECYCLED != 0
 }
 
-/// In an archive, but can't be extracted: password-protected, or compressed in a way Glint can't read.
+/// In an archive, but can't be extracted: password-protected, or compressed in a way Glint can't read. A file on a disk that
+/// Windows encrypts (EFS) has the same bit as the first, and its owner reads it as any other.
 #[must_use]
 pub fn is_locked(e: &FileEntry) -> bool {
-    e.attrs & (attr::ENCRYPTED | attr::UNREADABLE) != 0
+    is_archived(e) && e.attrs & (attr::ENCRYPTED | attr::UNREADABLE) != 0
+}
+
+/// A symbolic link or a junction: the file or folder it stands for is somewhere else.
+#[must_use]
+pub fn is_link(e: &FileEntry) -> bool {
+    e.attrs & attr::LINK != 0
+}
+
+/// Two files as they stand side by side when they are compared: the older one first, so that what is new is in the
+/// other. `one` stays first where the dates don't tell: they are the same, or one isn't known (0).
+#[must_use]
+pub fn older_first<'a>(one: &'a FileEntry, other: &'a FileEntry) -> (&'a FileEntry, &'a FileEntry) {
+    if other.modified > 0 && other.modified < one.modified {
+        (other, one)
+    } else {
+        (one, other)
+    }
 }
 
 /// Hidden (the Windows attribute).
@@ -268,7 +306,7 @@ pub fn is_hidden(e: &FileEntry) -> bool {
 /// OneDrive-style placeholders: reading them would start a download.
 #[must_use]
 pub fn is_online_only(e: &FileEntry) -> bool {
-    e.attrs & (attr::OFFLINE | attr::RECALL_ON_OPEN | attr::RECALL_ON_DATA_ACCESS) != 0
+    e.attrs & attr::ONLINE_ONLY != 0
 }
 
 /// A cloud file's state (OneDrive's, Dropbox's...), as File Explorer's Status column shows it.

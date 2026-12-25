@@ -13,33 +13,42 @@
 //! opens its folder in a window of its own and closes, unless it is the last tab. Whatever takes a tab says so with
 //! `drop_taken`.
 
+use crate::components::cursor::{asks_for_menu, menu_under};
+use crate::components::file_grid::{SmallFolders, labeled_folder};
+use crate::components::held_files::SPRING_DELAY;
 use crate::components::menus::{Entry, Node};
 use crate::components::mosaic::Carried;
 use crate::components::mosaic::miniature::as_icon;
+use crate::components::pane_head::SheetTop;
 use crate::components::peek_card::PeekHost;
+use crate::components::places::KnownPlace;
+use crate::components::plugin_pages::{about, icon_at};
+use crate::components::row_facts;
 use crate::components::sidebar;
-use crate::components::this_pc::drive_title;
+use crate::components::slim::{self, SlimCell};
 use crate::explorer::{self, DriveKind, Explorer, Tab, TabId, TabSet};
+use crate::kit::joined::JoinedTabs;
 use crate::kit::prelude::*;
 use crate::platform::secondary;
-use crate::{i18n, persistence, t, theme};
+use crate::theme::Tokens;
+use crate::{i18n, persistence, state, t, theme};
+use glint_model::file_types::kind_of_name;
 use glint_model::location::{Location, Place};
 use glint_model::mosaic::{Mosaic, Side};
-use glint_model::paths::is_shadow_path;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
-/// How long files held over a tab that isn't showing wait before it opens (450 ms).
-const SPRING_DELAY: Duration = Duration::from_millis(450);
 /// A tab's height: 30 px at the usual size, as a place's row under it.
-const TAB_HEIGHT: Rems = rems(1.875);
+const TAB_HEIGHT: theme::size::Row = theme::size::Row::of(1.875);
 /// How many tabs a pane's list shows before it scrolls.
 const MOST_SHOWN: f32 = 8.;
 /// The height of the line over a list, that says whose it is (28 px).
 const HEADER_HEIGHT: Rems = rems(1.75);
+/// How wide a tab in a row is while there is room, and the least it is made before the row scrolls.
+const TAB_WIDTH: Rems = rems(12.5);
+const TAB_WIDTH_LEAST: Rems = rems(6.5);
 /// The room between one pane's part and the next one's.
 const BETWEEN: Rems = rems(0.25);
 
@@ -118,6 +127,10 @@ pub(crate) enum Glyph {
     Recent,
     Gallery,
     Folder,
+    /// An archive that is open like a folder. The folders in it are folders.
+    Archive,
+    /// A plugin's page, by the icon it has.
+    Plugin(IconName),
     /// Home, Documents…: the known folder's emblem in the rail, or its sculpted folder at header sizes.
     Known(explorer::KnownId),
     Drive {
@@ -134,6 +147,8 @@ impl Glyph {
         use theme::Place;
         let (mark, tone, lit) = match self {
             Glyph::Folder => return crate::art::folder(across, theme::folder_tone(cx), None, cx),
+            Glyph::Archive => return crate::art::kind(kind_of_name("a.zip"), across, cx),
+            Glyph::Plugin(sign) => return crate::art::place(sign, across, theme::tokens(cx).primary, active, cx),
             Glyph::Known(id) => {
                 if across >= px(28.) {
                     return crate::art::known_folder(id, across, cx);
@@ -185,9 +200,10 @@ struct Group {
 }
 
 /// A tab's picture: its folders in small when it has several, else what `glyph` is.
-fn picture_of(glyph: Glyph, group: Option<&Group>, across: Pixels, active: bool, cx: &App) -> Div {
+fn picture_of(glyph: Glyph, label: Option<Hsla>, group: Option<&Group>, across: Pixels, active: bool, cx: &App) -> Div {
     match group {
         Some(group) => as_icon(&group.laid, Some(group.active), across, active, cx),
+        None if label.is_some() => labeled_folder(label, &[], across, cx),
         None => glyph.picture(across, active, cx),
     }
 }
@@ -202,6 +218,8 @@ struct TabData {
     /// The tooltip: the path, or what the special place is.
     tooltip: SharedString,
     glyph: Glyph,
+    /// The color of its folder's label.
+    label: Option<Hsla>,
     /// Its folders, when it has several.
     group: Option<Group>,
     /// A loading folder or a running search: the icon pulses.
@@ -238,43 +256,46 @@ fn pane_at(side: Side) -> SharedString {
     }
 }
 
-/// What a tab is called: a search's query, the fixed names translated, a drive's name, a folder's name.
+/// What a tab is called: a search by its query, else what the explorer calls the place.
 pub(crate) fn name_of(explorer: &Explorer, tab: Option<&Tab>) -> String {
-    if let Some(find) = tab.and_then(|t| t.find.as_ref()) {
-        return find.query.clone();
-    }
-    let this_pc = Location::default();
-    let location = tab.map_or(&this_pc, |t| &t.location);
-    match location {
-        Location::Place(Place::ThisPc) => t!("This PC").to_string(),
-        Location::Place(Place::RecycleBin) => t!("Recycle Bin").to_string(),
-        Location::Place(Place::Recent) => t!("Recent").to_string(),
-        Location::Place(Place::Gallery) => t!("Gallery").to_string(),
-        // A shadow copy is told by its text, and a root no drive has is named by its path.
-        _ if location.is_root() && !is_shadow_path(&location.text()) => {
-            explorer::drive_at(explorer.drives(), location).map_or_else(|| location.text().into_owned(), drive_title)
-        }
-        _ => explorer.tab_name(location),
+    match tab.map(|tab| (&tab.find, &tab.location)) {
+        Some((Some(find), _)) => find.query.clone(),
+        Some((None, location)) => explorer.tab_name(location),
+        None => explorer.tab_name(&Location::default()),
     }
 }
 
-/// The picture for what a tab shows: a search, a special place, a known folder, a drive, else a folder.
+/// The picture for what a tab shows: a search, a special place, a known folder, a drive, an archive, else a folder.
 pub(crate) fn glyph_of(explorer: &Explorer, tab: Option<&Tab>) -> Glyph {
     match tab {
         Some(tab) if tab.find.is_some() => Glyph::Search,
-        Some(tab) => glyph_at(explorer, &tab.location),
+        // Its listing knows better than its name: a folder can be called "backup.zip", and an archive be called anything
+        // and be in another.
+        Some(tab) => match (glyph_at(explorer, &tab.location), tab.archive()) {
+            (_, Some(archive)) if tab.location.same(&archive.path) => Glyph::Archive,
+            (Glyph::Archive, None) if tab.listing.is_some() => Glyph::Folder,
+            (glyph, _) => glyph,
+        },
         None => Glyph::ThisPc,
     }
 }
 
-/// The picture for a place: a special one, a known folder, a drive, else a folder.
+/// The picture for a place: a special one, a known folder, a drive, an archive, else a folder.
 pub(crate) fn glyph_at(explorer: &Explorer, location: &Location) -> Glyph {
     match location {
         Location::Place(Place::ThisPc) => Glyph::ThisPc,
         Location::Place(Place::RecycleBin) => Glyph::RecycleBin,
         Location::Place(Place::Recent) => Glyph::Recent,
         Location::Place(Place::Gallery) => Glyph::Gallery,
-        _ => {
+        Location::Place(Place::Plugin(place)) => Glyph::Plugin(icon_at(explorer, *place)),
+        Location::Archive { inside, .. } => {
+            if inside.is_empty() {
+                Glyph::Archive
+            } else {
+                Glyph::Folder
+            }
+        }
+        Location::Disk(_) => {
             if let Some(known) = explorer
                 .known_folders()
                 .iter()
@@ -343,6 +364,7 @@ fn group_data(explorer: &Explorer, lead: TabId, set: &TabSet, cx: &App) -> TabDa
         name: name.into(),
         tooltip: paths.join("\n").into(),
         glyph: Glyph::Folder,
+        label: None,
         group: Some(Group {
             laid: Rc::new(set.laid.clone()),
             active: set.active,
@@ -373,6 +395,10 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
         Location::Place(Place::RecycleBin) => t!("Recycle Bin").to_string(),
         Location::Place(Place::Recent) => t!("Recent: the files opened lately").to_string(),
         Location::Place(Place::Gallery) => t!("Gallery: your photos and videos").to_string(),
+        Location::Place(Place::Plugin(place)) => {
+            let about = about(explorer, *place).unwrap_or_default();
+            i18n::join(&[name.as_str(), about.as_ref()], i18n::Separator::Dot)
+        }
         // The tooltip shows a folder's path as text.
         _ => location.text().into_owned(),
     };
@@ -387,12 +413,13 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
         name: name.into(),
         tooltip: tooltip.into(),
         glyph,
+        label: None,
         group: None,
         busy: tab.is_some_and(is_busy),
         drop_into: tab
             .filter(|t| {
                 t.find.is_none()
-                    && !t.is_this_pc()
+                    && !t.location.is_page()
                     && t.listing.as_ref().is_none_or(|l| l.archive.is_none())
                     && !t.is_closed()
                     && !t.location.in_archive_path()
@@ -403,7 +430,7 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
         peek: tab
             .filter(|t| {
                 t.find.is_none()
-                    && !t.is_this_pc()
+                    && !t.location.is_page()
                     && !t.is_recycle_bin()
                     && !t.location.is_recent()
                     && !t.location.is_gallery()
@@ -419,6 +446,7 @@ pub struct DraggedTab {
     pub id: TabId,
     name: SharedString,
     glyph: Glyph,
+    label: Option<Hsla>,
     group: Option<Group>,
 }
 
@@ -426,6 +454,7 @@ pub struct DraggedTab {
 struct DragChip {
     name: SharedString,
     glyph: Glyph,
+    label: Option<Hsla>,
     group: Option<Group>,
 }
 
@@ -442,21 +471,17 @@ pub(crate) fn tab_is_dragged(cx: &App) -> bool {
 
 impl Render for DragChip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme::tokens(cx).clone();
         row_start()
             .gap(space(1.5))
             .h(TAB_HEIGHT)
             .px(space(2.5))
             .max_w(space(52.))
             .rounded(theme::size::RADIUS_LG)
-            .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .text_color(t.foreground)
             .text_size(theme::size::SM)
-            .shadow(theme::elevation::floating(cx))
+            .floats(cx)
             .child(picture_of(
                 self.glyph,
+                self.label,
                 self.group.as_ref(),
                 theme::rem_size(cx) * 1.125,
                 true,
@@ -510,6 +535,16 @@ fn slot_at(y: Pixels, tabs: &[Bounds<Pixels>]) -> usize {
         .unwrap_or(tabs.len())
 }
 
+/// [`slot_at`] for tabs in a row, dropped at `x`. The row runs from the right when it is `mirrored`; `tabs` are in
+/// their own order either way.
+fn slot_along(x: Pixels, tabs: &[Bounds<Pixels>], mirrored: bool) -> usize {
+    let before = |b: &Bounds<Pixels>| {
+        let middle = b.origin.x + b.size.width / 2.;
+        if mirrored { x > middle } else { x < middle }
+    };
+    tabs.iter().position(before).unwrap_or(tabs.len())
+}
+
 /// The open tabs: a list, and dual-pane view's second one, each with its `+` button and, in dual-pane view, its pane menu
 /// button.
 pub struct TabStrip {
@@ -545,6 +580,17 @@ pub struct TabStrip {
     /// How tall the second pane's part was when last drawn, the room over it included: given up on the way
     /// once that pane has closed.
     beside: Rems,
+    /// The tabs are in a row, and not in a list in the rail.
+    across: bool,
+    /// Where the tabs are that are a part of what is under them.
+    joined: JoinedTabs,
+    /// What each list's shown tab goes on with where it is one of those.
+    under: Vec<SheetTop>,
+    /// The places the shown folders are in.
+    places: [KnownPlace; 2],
+    slim: SlimCell,
+    /// The labels of the folders its tabs are on.
+    folders: SmallFolders,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -552,7 +598,15 @@ impl TabStrip {
     /// The strip, reading the app's explorer (`explorer::explorer(cx)`, so `explorer::init` must have run).
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = explorer::explorer(cx);
-        let subscriptions = vec![cx.observe(&explorer, |_, _, cx| cx.notify())];
+        let facts = row_facts::shared(cx);
+        let subscriptions = vec![
+            cx.observe(&explorer, |_, _, cx| cx.notify()),
+            cx.observe(&facts, |this: &mut Self, _, cx| {
+                if this.folders.changed(cx) {
+                    cx.notify();
+                }
+            }),
+        ];
         let peek = {
             let explorer = explorer.clone();
             cx.new(|cx| PeekHost::new(explorer, cx))
@@ -574,13 +628,25 @@ impl TabStrip {
             close_focus: HashMap::new(),
             peek,
             beside: rems(0.),
+            across: is_across(cx),
+            joined: JoinedTabs::default(),
+            under: Vec::new(),
+            places: Default::default(),
+            slim: SlimCell::default(),
+            folders: SmallFolders::default(),
             _subscriptions: subscriptions,
         }
     }
 
+    /// Where the window says how far open the sidebar is that the tabs are in, where it opens on hover.
+    #[must_use]
+    pub fn slim(&self) -> &SlimCell {
+        &self.slim
+    }
+
     /// What to draw, from the explorer; also makes the scroll handles and focus handles it needs.
     fn collect(&mut self, cx: &mut Context<Self>) -> Vec<ListData> {
-        let lists: Vec<ListData> = {
+        let mut lists: Vec<ListData> = {
             let e = self.explorer.read(cx);
             let current = e.list_of(e.active_pane());
             let lists = e.lists().iter().enumerate();
@@ -597,6 +663,14 @@ impl TabStrip {
             };
             lists.filter_map(list).collect()
         };
+        self.folders.begin();
+        for tab in lists.iter_mut().flat_map(|list| &mut list.tabs) {
+            if tab.glyph == Glyph::Folder
+                && let Some(place) = &tab.peek
+            {
+                tab.label = self.folders.label_of(place, cx);
+            }
+        }
         while self.scrolls.len() < lists.len() {
             self.scrolls.push(ScrollHandle::new());
             self.plus_focus.push(cx.focus_handle());
@@ -636,27 +710,23 @@ impl TabStrip {
         cx.notify();
     }
 
-    /// Closes the menu and gives the keyboard back to what had it.
+    /// Closes the menu and gives the keyboard back to what had it, unless a press outside has given it to something else.
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.popup = None;
-        if let Some(focus) = self.popup_focus.take() {
-            window.defer(cx, move |window, cx| {
-                // Only when the choice (a new tab, a dialog) didn't take the keyboard itself.
-                if window.focused(cx).is_none() {
-                    focus.focus(window, cx);
-                }
-            });
+        let had_keyboard = self.popup.take().is_some_and(|popup| popup.has_keyboard(window, cx));
+        if let Some(focus) = self.popup_focus.take().filter(|_| had_keyboard) {
+            focus.focus(window, cx);
         }
         cx.notify();
     }
 
-    /// Opens a tab's menu at the pointer.
+    /// Opens a tab's menu at the pointer, or under the tab from the keyboard.
     fn open_tab_menu(&mut self, id: TabId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek.update(cx, PeekHost::hide);
         let nodes = tab_menu(self.explorer.read(cx), id);
         self.open_popup(nodes, t!("Tab"), at, window, cx);
     }
 
-    /// Opens the pane menu below the click (the pane button).
+    /// Opens the pane menu under its button.
     fn open_pane_menu(&mut self, pane: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let nodes = pane_menu(self.explorer.read(cx), pane);
         self.open_popup(nodes, t!("Pane"), at, window, cx);
@@ -702,7 +772,7 @@ impl TabStrip {
             TabAction::Reopen => explorer.update(cx, Explorer::reopen_closed_tab),
             TabAction::Swap => explorer.update(cx, Explorer::swap_panes),
             TabAction::ShowInOther(of) => explorer.update(cx, |e, cx| {
-                let location = e.pane_tab(of).map(|t| t.location.clone()).filter(|l| !l.is_this_pc());
+                let location = e.pane_tab(of).map(|t| t.location.clone()).filter(|l| !l.is_page());
                 if let Some(location) = location {
                     e.open_in_other_pane(location, Some(of), cx).detach();
                 }
@@ -814,9 +884,13 @@ impl TabStrip {
     pub fn takes_panes(strip: &Entity<Self>, rail: Stateful<Div>) -> Stateful<Div> {
         let (over, lands) = (strip.downgrade(), strip.downgrade());
         rail.on_drag_move(move |event: &DragMoveEvent<Carried>, _, cx| {
-            let at = Some(event.event.position).filter(|at| event.bounds.contains(at));
+            let (at, bounds) = (event.event.position, event.bounds);
             let pane = event.drag(cx).pane;
-            over.update(cx, |strip, cx| strip.pane_over(pane, at, cx)).ok();
+            over.update(cx, |strip, cx| {
+                let at = Some(at).filter(|at| slim::is_at(strip.slim.get(), bounds, *at, cx));
+                strip.pane_over(pane, at, cx);
+            })
+            .ok();
         })
         .on_drop(move |carried: &Carried, _, cx| {
             lands.update(cx, |strip, cx| strip.drop_pane(carried.pane, cx)).ok();
@@ -826,9 +900,7 @@ impl TabStrip {
     /// Pane `pane` is carried over the rail at `at`, or somewhere else: the gap it would have is marked.
     fn pane_over(&mut self, pane: usize, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let slot = at.zip(self.list_taking(pane, cx)).and_then(|(at, (list, count))| {
-            let scroll = self.scrolls.get(list)?;
-            let tabs: Vec<Bounds<Pixels>> = (0..count).filter_map(|i| scroll.bounds_for_item(i)).collect();
-            let index = slot_at(at.y - scroll.offset().y, &tabs);
+            let index = gap_at(self.across, at, count, self.scrolls.get(list)?);
             Some(Slot { list, index })
         });
         if self.slot != slot {
@@ -854,8 +926,15 @@ impl TabStrip {
         Some((list, e.panes().get(of)?.tabs.len()))
     }
 
-    /// What is dragged would land in `slot`, or nowhere in list `list`.
-    fn slot_over(&mut self, list: usize, slot: Option<Slot>, cx: &mut Context<Self>) {
+    /// The tab `dragged` would land in `slot`, or nowhere in list `list`. A list's only tab isn't taken by another one
+    /// ([`Explorer::place_tab`]), so nothing is marked for it there.
+    fn slot_over(&mut self, list: usize, slot: Option<Slot>, dragged: TabId, cx: &mut Context<Self>) {
+        let e = self.explorer.read(cx);
+        let stays = |(at, &pane): (usize, &usize)| {
+            let alone = e.panes().get(pane).is_some_and(|pane| pane.tabs == [dragged]);
+            alone && at != list
+        };
+        let slot = slot.filter(|_| !e.lists().iter().enumerate().any(stays));
         let new = slot.or_else(|| self.slot.filter(|slot| slot.list != list));
         if new != self.slot {
             self.slot = new;
@@ -870,8 +949,12 @@ impl TabStrip {
             return;
         };
         let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-        // The list runs down the rail: pulled sideways is pulled out of it.
-        let away = (position.x - from.x).abs();
+        // The list runs down the rail: pulled sideways is pulled out of it. Out of a row it is up or down.
+        let away = if self.across {
+            (position.y - from.y).abs()
+        } else {
+            (position.x - from.x).abs()
+        };
         match tear_off_for(viewport.contains(&position), away) {
             TearOff::No => {}
             TearOff::Now => self.tear_off(id, position, window, cx),
@@ -889,7 +972,8 @@ impl TabStrip {
     }
 
     /// Opens tab `id`'s folder in a window of its own with its corner at `position` (in this window), then closes the
-    /// tab unless it is the last one. A window that can't start leaves the tab where it was.
+    /// tab, unless it is the last one or a group, of which a window takes the one folder. A window that can't start leaves
+    /// the tab where it was.
     fn tear_off(&mut self, id: TabId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let explorer = self.explorer.clone();
         let folder = {
@@ -903,16 +987,34 @@ impl TabStrip {
         secondary::open_window(window, cx, &folder, Some(at), move |_, cx| {
             explorer.update(cx, |e, cx| {
                 let tabs: usize = e.panes().iter().map(|pane| pane.tabs.len()).sum();
-                if tabs > 1 {
+                if tabs > 1 && e.set_of(id).is_none() {
                     e.close_tab(Some(id), cx);
                 }
             });
         });
     }
 
+    /// Where the tab `id` of list `list` is in the window.
+    fn bounds_of_tab(&self, list: usize, id: TabId, cx: &App) -> Option<Bounds<Pixels>> {
+        let e = self.explorer.read(cx);
+        let tabs = &e.panes().get(*e.lists().get(list)?)?.tabs;
+        let here = tabs.iter().position(|&tab| tab == id)?;
+        let scroll = self.scrolls.get(list)?;
+        let place = scroll.bounds_for_item(child_of(self.across, here, tabs.len()))?;
+        Some(place + scroll.offset())
+    }
+
     /// A key on a focused tab: Enter and Space show it, the arrows (Home, End) move to and show the next tab
-    /// (Down and Up; Right and Left too, in the reading direction, as when the tabs were a strip), Delete closes it.
+    /// (Down and Up; Right and Left too, in the reading direction, as when the tabs were a strip), Delete closes it, and
+    /// the menu key opens its menu. All but Enter and Space, which are its own, also on its close button.
     fn key(&mut self, list: usize, id: TabId, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if asks_for_menu(&event.keystroke) {
+            if let Some(tab) = self.bounds_of_tab(list, id, cx) {
+                self.open_tab_menu(id, menu_under(tab), window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.modifiers.modified() {
             return;
         }
@@ -921,8 +1023,9 @@ impl TabStrip {
         let held = e.lists().get(list).and_then(|&pane| e.panes().get(pane));
         let tabs = held.map(|pane| pane.tabs.clone()).unwrap_or_default();
         let here = tabs.iter().position(|&t| t == id).unwrap_or(0);
+        let on_tab = self.focus.get(&id).is_some_and(|tab| tab.is_focused(window));
         let go_to = match event.keystroke.key.as_str() {
-            "enter" | "space" => Some(here),
+            "enter" | "space" if on_tab => Some(here),
             "down" => Some((here + 1).min(tabs.len() - 1)),
             "up" => Some(here.saturating_sub(1)),
             "right" => Some(if rtl {
@@ -958,11 +1061,88 @@ impl TabStrip {
     }
 }
 
+/// Whether Settings has the tabs in a row: over the files, or in the title bar.
+fn is_across(cx: &App) -> bool {
+    state::settings(cx).style.tabs.are_in_a_row()
+}
+
+/// Whether the tab shown is a part of what is under the row, as the tab of a paper folder is.
+fn is_joined(cx: &App) -> bool {
+    state::settings(cx).style.tabs_are_joined()
+}
+
+/// How high a row of tabs is now.
+#[must_use]
+pub fn row_height(cx: &App) -> Pixels {
+    TAB_HEIGHT.to_pixels(theme::rem_size(cx))
+}
+
+/// Which of a list's children tab `i` of `count` is. A row that is read from the right has its tabs the other way round,
+/// so that it scrolls as a row from the left does.
+fn child_of(across: bool, i: usize, count: usize) -> usize {
+    if across && i18n::is_rtl() {
+        count.saturating_sub(i + 1)
+    } else {
+        i
+    }
+}
+
+/// The gap of a list of `count` tabs, scrolled as `scroll` is, that `at` is over.
+fn gap_at(across: bool, at: Point<Pixels>, count: usize, scroll: &ScrollHandle) -> usize {
+    let tabs: Vec<Bounds<Pixels>> = (0..count)
+        .filter_map(|i| scroll.bounds_for_item(child_of(across, i, count)))
+        .collect();
+    // These are the tabs' bounds with the list at its start: the pointer's place is found there too.
+    let at = at - scroll.offset();
+    if across {
+        slot_along(at.x, &tabs, i18n::is_rtl())
+    } else {
+        slot_at(at.y, &tabs)
+    }
+}
+
+impl TabStrip {
+    /// Where the tabs are that are a part of what is under them, as they are drawn. None where no tab is.
+    #[must_use]
+    pub fn joined(&self, cx: &App) -> Option<JoinedTabs> {
+        is_joined(cx).then(|| self.joined.clone())
+    }
+
+    /// The tabs in a row: each list with its buttons after its last tab, and two lists beside each other as their panes
+    /// are.
+    fn row_of_lists(&mut self, lists: &[ListData], slot: Option<Slot>, t: &Tokens, cx: &mut Context<Self>) -> Div {
+        let mut row = row_start().w_full().gap(space(2.));
+        for data in lists {
+            let index = data.index;
+            if self.scrolled_to[index] != Some(data.active) {
+                self.scrolled_to[index] = Some(data.active);
+                if let Some(at) = data.tabs.iter().position(|d| d.id == data.active) {
+                    self.scrolls[index].scroll_to_item(child_of(true, at, data.tabs.len()));
+                }
+            }
+            row = row.child(self.tab_row(data, lists.len() > 1, slot, t, cx));
+        }
+        row
+    }
+}
+
 impl Render for TabStrip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span = crate::perf::span("tab strip");
         let t = theme::tokens(cx).clone();
         let lists = self.collect(cx);
+        self.joined.forget();
+        self.under.clear();
+        if is_joined(cx) {
+            let under = lists.iter().zip(&mut self.places);
+            self.under
+                .extend(under.map(|(list, place)| SheetTop::of(list.pane, place, cx)));
+        }
+        if self.across != is_across(cx) {
+            self.across = !self.across;
+            // What was scrolled to is somewhere else now.
+            self.scrolled_to.fill(None);
+        }
         let dual = lists.len() > 1;
         let dragging = cx.has_active_drag();
         let slot = self.slot.filter(|_| dragging);
@@ -973,9 +1153,13 @@ impl Render for TabStrip {
         // A second pane's list comes under the first one's, and what is under the strip would jump: the list
         // unfolds, and its room is given up as it goes. `more` is how many lists more than there are the strip
         // is drawn with, on the way.
-        let more = settling("tab-strips", lists.len(), true, window, cx);
+        let across = self.across;
+        let more = settling("tab-strips", lists.len(), !across, window, cx);
         let mut strips = Vec::with_capacity(lists.len());
-        for data in &lists {
+        if across {
+            strips.push(self.row_of_lists(&lists, slot, &t, cx).into_any_element());
+        }
+        for data in lists.iter().filter(|_| !across) {
             let index = data.index;
             // Another tab became active: keep it in view.
             if self.scrolled_to[index] != Some(data.active) {
@@ -1123,7 +1307,7 @@ fn tab_menu(e: &Explorer, id: TabId) -> Vec<Node> {
 /// A pane's menu: swap, show this folder in the other pane, bring the other pane's folder here, even out the panes,
 /// close the pane.
 fn pane_menu(e: &Explorer, pane: usize) -> Vec<Node> {
-    let folder = |of: &usize| e.pane_tab(*of).is_some_and(|t| !t.is_this_pc());
+    let folder = |of: &usize| e.pane_tab(*of).is_some_and(|t| !t.location.is_page());
     let other = e.other_pane(pane).filter(folder);
     vec![
         Some(Entry::pick(t!("Swap panes"), IconName::ArrowLeftRight, TabAction::Swap).node()),

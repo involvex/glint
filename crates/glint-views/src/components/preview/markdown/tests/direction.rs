@@ -2,16 +2,19 @@
 //! lays out, so its boxes are the glyphs' own, row by row, aligned as they are painted), and the list markers and code
 //! are underlined by the document's style.
 
+use super::alignment::{drag, selected};
 use super::*;
+use gpui_kit::base::ScrollbarMode;
 use gpui_kit::base::text::{RangeHighlight, TextViewDefaults, TextViewStyle};
-use gpui_kit::{Background, Bounds, Pixels, StyleRefinement, Styled as _, point, px, red};
+use gpui_kit::component::Theme;
+use gpui_kit::{Background, Bounds, Hsla, Pixels, StyleRefinement, Styled as _, point, px, red};
 
 /// The slack of comparing positions the layout rounded.
-const SLACK: f32 = 1.5;
+pub(super) const SLACK: f32 = 1.5;
 
 /// Opens the document `text` at `C:\docs\README.md` and waits until it is parsed and drawn, with its
 /// text highlighted and its list markers and code underlined.
-fn show(cx: &mut TestAppContext, text: &str, rtl: bool) -> (Entity<MarkdownPreview>, VisualTestContext) {
+pub(super) fn show(cx: &mut TestAppContext, text: &str, rtl: bool) -> (Entity<MarkdownPreview>, VisualTestContext) {
     let (view, mut visual) = open(cx, "C:\\docs\\README.md", text);
     // After `open`: starting the app's services puts the language back to English.
     testing::set_rtl(rtl);
@@ -38,12 +41,17 @@ fn show(cx: &mut TestAppContext, text: &str, rtl: bool) -> (Entity<MarkdownPrevi
     (view, visual)
 }
 
-/// The text area: the document's box without its padding (`space(5.)` = 20 px a side).
-fn area(cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    let document = cx.update(|window, cx| {
+/// The document's box.
+fn document(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, cx| {
         window.render_frame(cx);
         window.find_by_label("README.md").bounds()
-    });
+    })
+}
+
+/// The text area: the document's box without its padding (`space(5.)` = 20 px a side).
+pub(super) fn area(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    let document = document(cx);
     Bounds::from_corners(
         point(document.left() + px(20.), document.top()),
         point(document.right() - px(20.), document.bottom()),
@@ -51,7 +59,7 @@ fn area(cx: &mut VisualTestContext) -> Bounds<Pixels> {
 }
 
 /// `found` joined by row, top to bottom.
-fn joined(mut found: Vec<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
+pub(super) fn joined(mut found: Vec<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
     found.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap_or(std::cmp::Ordering::Equal));
     let mut rows: Vec<Bounds<Pixels>> = Vec::new();
     for next in found {
@@ -69,21 +77,26 @@ fn joined(mut found: Vec<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
 }
 
 /// The rows of text, as the glyphs fill them.
-fn rows(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
-    joined(cx.update(|window, cx| {
+pub(super) fn rows(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    joined(painted_in(cx, red()))
+}
+
+/// The boxes that are painted in `color`, in the order they are painted in.
+pub(super) fn painted_in(cx: &mut VisualTestContext, color: Hsla) -> Vec<Bounds<Pixels>> {
+    cx.update(|window, cx| {
         window.render_frame(cx);
         let scale = window.scale_factor();
         window
             .painted_quads()
             .into_iter()
-            .filter(|quad| quad.background == Background::from(red()))
+            .filter(|quad| quad.background == Background::from(color))
             .map(|quad| quad.bounds.map(|value| px(value.0 / scale)))
             .collect()
-    }))
+    })
 }
 
 /// The underlined stretches: list markers and code.
-fn underlined(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+pub(super) fn underlined(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
     joined(cx.update(|window, cx| {
         window.render_frame(cx);
         let scale = window.scale_factor();
@@ -95,15 +108,15 @@ fn underlined(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
     }))
 }
 
-fn ends_at_right(row: Bounds<Pixels>, area: Bounds<Pixels>) -> bool {
+pub(super) fn ends_at_right(row: Bounds<Pixels>, area: Bounds<Pixels>) -> bool {
     (area.right() - row.right()).abs() <= px(SLACK)
 }
 
-fn starts_at_left(row: Bounds<Pixels>, area: Bounds<Pixels>) -> bool {
+pub(super) fn starts_at_left(row: Bounds<Pixels>, area: Bounds<Pixels>) -> bool {
     (row.left() - area.left()).abs() <= px(SLACK)
 }
 
-const ARABIC_WORDS: &str = "كلمة عربية طويلة تملأ الأسطر";
+pub(super) const ARABIC_WORDS: &str = "كلمة عربية طويلة تملأ الأسطر";
 
 #[gpui_kit::test]
 fn an_arabic_paragraph_ends_at_the_right_edge_in_an_english_window(cx: &mut TestAppContext) {
@@ -152,6 +165,51 @@ fn an_english_paragraph_starts_at_the_left_edge_in_an_arabic_window(cx: &mut Tes
     testing::set_rtl(false);
 }
 
+/// Bug: over an English document in an Arabic window it covered the title.
+#[gpui_kit::test]
+fn the_outlines_button_is_at_the_end_of_the_title(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        for (text, from_the_right) in [("# Title\n\n## Two\n", false), ("# العنوان\n\n## الثاني\n", true)]
+        {
+            let (_view, mut visual) = show(cx, text, rtl);
+            let area = area(&mut visual);
+            let button = testing::bounds_of(&mut visual, "markdown-toolbar");
+            let is_at_the_left = button.center().x < area.center().x;
+            assert_eq!(is_at_the_left, from_the_right, "{text}, mirrored: {rtl}");
+        }
+    }
+    testing::set_rtl(false);
+}
+
+/// Bug: in English the button of the outline lay over it. In Arabic it is at the left, where lines of English begin.
+#[gpui_kit::test]
+fn the_scrollbar_is_beside_the_text_and_the_tools(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        for title in ["Title", "العنوان"] {
+            let text = format!("# {title}\n\n## {title}\n\n{}", "Hello world\n\n".repeat(200));
+            let (view, mut visual) = show(cx, &text, rtl);
+            visual.update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+            testing::mirror(&mut visual, rtl);
+            let (document, area) = (document(&mut visual), area(&mut visual));
+            // Up to where its thumb reaches under the pointer.
+            let (width, height) = (px(12.), document.size.height);
+            let across = if rtl { document.left() } else { document.right() - width };
+            let bar = Bounds::new(point(across, document.top()), size(width, height));
+            let button = testing::bounds_of(&mut visual, "markdown-toolbar");
+            assert!(!bar.intersects(&button), "{title}, mirrored: {rtl}, {bar:?} {button:?}");
+            for row in rows(&mut visual) {
+                assert!(!bar.intersects(&row), "{title}, mirrored: {rtl}, {bar:?} {row:?}");
+                assert!(row.left() >= area.left() - px(SLACK) && row.right() <= area.right() + px(SLACK));
+            }
+            testing::press_at(&mut visual, testing::on_scrollbar(document, height / 2.), 1);
+            assert!(top_block(&view, &mut visual) > 0, "{title}, mirrored: {rtl}");
+        }
+    }
+    testing::set_rtl(false);
+}
+
 #[gpui_kit::test]
 fn english_in_an_english_window_is_laid_out_as_it_was(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -166,6 +224,23 @@ fn english_in_an_english_window_is_laid_out_as_it_was(cx: &mut TestAppContext) {
         assert!(marker.left() < area.left() + px(40.), "{marker:?} in {area:?}");
     }
     assert_eq!(quote_bars(&mut visual), [(true, false)]);
+}
+
+/// Whatever is put into a sentence of an Arabic window keeps its own direction (`i18n::put`), as does what a plugin puts
+/// into one of its own.
+#[gpui_kit::test]
+fn a_name_that_a_paragraph_begins_with_says_nothing_of_its_side(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let text = "\u{202A}a.pdf\u{202C} موجود\n\n**\u{202A}a.pdf\u{202C}** موجود\n\n\u{202A}a.pdf\u{202C} موجود `code`\n\n\
+                \u{202B}تقرير\u{202C} is there\n";
+    let (_view, mut visual) = show(cx, text, false);
+    let area = area(&mut visual);
+    let rows = rows(&mut visual);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for row in &rows[..3] {
+        assert!(ends_at_right(*row, area), "{row:?} in {area:?}");
+    }
+    assert!(starts_at_left(rows[3], area), "{:?} in {area:?}", rows[3]);
 }
 
 #[gpui_kit::test]
@@ -195,6 +270,86 @@ fn a_paragraph_with_code_in_it_is_set_from_the_right_too(cx: &mut TestAppContext
     assert!(starts_at_left(rows[1], area), "{:?} in {area:?}", rows[1]);
     // A long one wraps: its first row spans the area, from its right edge.
     assert!(ends_at_right(rows[2], area), "{:?} in {area:?}", rows[2]);
+}
+
+/// The side of a table's column says where its cells are set, not which way they are read.
+#[gpui_kit::test]
+fn a_cell_with_code_in_it_is_read_from_the_right_in_any_column(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        for side in [":--", ":-:", "--:"] {
+            let text = format!("| A |\n| {side} |\n| كلمة `code` كلمة |\n| Word `code` word |\n");
+            let (_view, mut visual) = show(cx, &text, rtl);
+            // The two words of each cell, in the order of the text; what else is painted is narrower.
+            let mut words = painted_in(&mut visual, red());
+            words.retain(|part| part.size.width > px(40.));
+            let [first, last, english_first, english_last] = words[..] else {
+                panic!("{words:?}");
+            };
+            assert!(first.left() > last.right(), "{side}, mirrored: {rtl}, {words:?}");
+            assert!(
+                english_first.right() < english_last.left(),
+                "{side}, mirrored: {rtl}, {words:?}"
+            );
+        }
+    }
+}
+
+/// A paragraph with code in it is laid out in parts, which are at the left of one another in Arabic. The parts that are
+/// read after the one where a drag begins are selected, and in the last row those before the one where it ends.
+#[gpui_kit::test]
+fn a_drag_over_rows_of_parts_selects_what_is_read_between_its_ends(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for (word, from_the_right) in [("كلمات", true), ("words", false)] {
+        for side in ["", "left", "center", "right"] {
+            let words = [word; 8].join(" ");
+            let long = [word; 40].join(" ");
+            let (open, close) = if side.is_empty() {
+                (String::new(), "")
+            } else {
+                (format!("<div align=\"{side}\">\n\n"), "\n\n</div>")
+            };
+            let (begin, end) = ("[begin](https://example.com)", "[end](https://example.com)");
+            let text = format!("{open}{word} {begin} {words} `code` {long} {end} {words}{close}\n");
+            let (view, mut visual) = show(cx, &text, false);
+            let links = underlined(&mut visual);
+            assert_eq!(links.len(), 2, "{links:?}");
+            assert!(links[1].top() > links[0].bottom(), "{links:?}");
+            // All of the link that the drag begins in, and all of the link that it ends in.
+            let at = |link: Bounds<Pixels>, part: f32| point(link.left() + link.size.width * part, link.center().y);
+            let (from, to) = (at(links[0], 0.05), at(links[1], 0.95));
+            for (from, to) in [(from, to), (to, from)] {
+                drag(&mut visual, from, to);
+                let selected = selected(&view, &visual);
+                let expected = format!("begin {words} code {long} end");
+                assert_eq!(selected.trim(), expected, "{side:?}, from the right: {from_the_right}");
+            }
+        }
+    }
+}
+
+/// The space at which a row was broken was underlined with it.
+#[gpui_kit::test]
+fn the_line_under_a_link_ends_with_the_last_word_of_each_row(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let link = format!("[{}](https://example.com)", ["a link of many words"; 20].join(" "));
+    // Inline code makes a paragraph a flow of fragments, which are placed one by one.
+    let text = format!("{link}\n\n{link} `code`\n");
+    let (_view, mut visual) = show(cx, &text, false);
+    let rows = rows(&mut visual);
+    let underlined = underlined(&mut visual);
+    assert_eq!(underlined.len(), rows.len(), "{underlined:?} in {rows:?}");
+    let wrapped = rows.len() / 2 - 1;
+    assert!(wrapped >= 2, "{rows:?}");
+    for paragraph in [0, wrapped + 1] {
+        for nth in paragraph..paragraph + wrapped {
+            // As wide as a space, which is drawn behind the text of each row.
+            let left_out = rows[nth].right() - underlined[nth].right();
+            assert!(left_out > px(SLACK) && left_out < px(16.), "{left_out:?} in row {nth}");
+        }
+    }
+    let last = rows[wrapped].right() - underlined[wrapped].right();
+    assert!(last.abs() <= px(SLACK), "nothing is left out at the end: {last:?}");
 }
 
 #[gpui_kit::test]

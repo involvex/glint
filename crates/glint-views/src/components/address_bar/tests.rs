@@ -1,17 +1,21 @@
 //! Headless tests of the address bar: a fake disk behind the explorer and behind the bar's own listings, the
 //! real window, real clicks and keys.
 
+use super::find::words_room;
 use super::*;
+use crate::components::shortened::width_at;
 use crate::explorer::fake::{FakeDisk, file, folder, hidden, path_with_unit};
-use crate::explorer::{Drive, DriveKind};
+use crate::explorer::{Drive, DriveKind, ExplorerEvent, Notice};
 use crate::testing::{self, Board};
 use glint_kit::testing::passes_on;
 use glint_model::aware::Clip;
 use glint_model::entries::{RawEntry, with_details};
 use glint_model::mosaic::{Arrangement, Side, Spot};
+use glint_model::plugins::Plugin;
 use glint_model::store::AppState;
+use gpui_kit::accesskit::Live;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{FileDropEvent, PlatformInput, TestAppContext, VisualTestContext};
 
 /// The window's content: the bar in a box of a chosen width, so a narrow bar can be tried.
 struct Host {
@@ -466,6 +470,31 @@ fn back_and_forward_say_where_they_go_and_right_click_lists_the_places(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn the_menu_key_on_back_lists_the_places(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\");
+    rig.go("C:\\Users");
+    rig.go("C:\\Users\\me");
+    // Back is the bar's first button.
+    let bar = rig.bar.read_with(&rig.visual, |bar, _| bar.focus.clone());
+    rig.visual.update(|window, cx| window.focus(&bar, cx));
+    rig.press("tab");
+    let back = rig.visual.update(|window, cx| window.focused(cx));
+    assert_ne!(back, Some(bar));
+    for key in ["menu", "shift-f10"] {
+        rig.press(key);
+        assert_eq!(rig.roles(Role::Menu), ["Places to go back to"], "{key}");
+        rig.press("escape");
+        assert_eq!(rig.roles(Role::Menu), Vec::<String>::new());
+        assert_eq!(rig.visual.update(|window, cx| window.focused(cx)), back);
+    }
+    rig.press("menu");
+    rig.press("end");
+    rig.press("enter");
+    assert_eq!(rig.path(), "C:\\");
+}
+
+#[gpui_kit::test]
 fn a_chevron_lists_the_subfolders_in_the_background_and_a_click_opens_one(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut rig = rig(cx, false, 900., "C:\\Users\\me");
@@ -477,6 +506,19 @@ fn a_chevron_lists_the_subfolders_in_the_background_and_a_click_opens_one(cx: &m
     assert_eq!(rig.path(), "C:\\Users\\other");
     // The menu closed with the choice.
     assert_eq!(rig.roles(Role::MenuItem), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn a_second_click_on_a_chevron_closes_its_menu_and_a_third_opens_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me");
+    for open in [true, false, true] {
+        rig.click(("address-chevron", 1usize));
+        assert_eq!(!rig.roles(Role::Menu).is_empty(), open);
+    }
+    // Another one's menu comes in its place.
+    rig.click("address-roots");
+    assert_eq!(rig.roles(Role::Menu), ["Drives and places"]);
 }
 
 #[gpui_kit::test]
@@ -502,6 +544,213 @@ fn the_menu_after_this_pc_lists_drives_and_places_and_works_from_the_keyboard(cx
     assert_eq!(rig.roles(Role::MenuItem), Vec::<String>::new());
 }
 
+/// `D:\Projects\2025\Acme\Invoices` open, with the same folders in 2026 and in part in 2024, on two disks, a stick and
+/// a network drive.
+fn projects(cx: &mut TestAppContext, rtl: bool) -> Rig {
+    let mut rig = rig(cx, rtl, 900., "C:\\");
+    let drive = |letter: char, kind: DriveKind| Drive {
+        path: format!("{letter}:\\"),
+        label: String::new(),
+        kind,
+        fs: "NTFS".into(),
+        total: 1000,
+        free: 400,
+    };
+    rig.disk.set_drives(vec![
+        drive('C', DriveKind::Fixed),
+        drive('D', DriveKind::Fixed),
+        drive('E', DriveKind::Removable),
+        drive('F', DriveKind::Fixed),
+        drive('N', DriveKind::Network),
+    ]);
+    for root in ["D:", "E:", "F:", "N:"] {
+        let mut path = format!("{root}\\");
+        for name in ["Projects", "2025", "Acme", "Invoices"] {
+            rig.disk.folder(&path, vec![folder(&path, name)]);
+            path = format!("{}\\{name}", path.trim_end_matches('\\'));
+        }
+        rig.disk.folder(&path, vec![]);
+    }
+    let years = ["2024", "2025", "2026"].map(|year| folder("D:\\Projects", year));
+    rig.disk.folder("D:\\Projects", years.to_vec());
+    rig.disk
+        .folder("D:\\Projects\\2024", vec![folder("D:\\Projects\\2024", "Acme")]);
+    rig.disk.folder(
+        "D:\\Projects\\2024\\Acme",
+        vec![file("D:\\Projects\\2024\\Acme", "Invoices", 1, 1)],
+    );
+    rig.disk
+        .folder("D:\\Projects\\2026", vec![folder("D:\\Projects\\2026", "Acme")]);
+    rig.disk.folder(
+        "D:\\Projects\\2026\\Acme",
+        vec![folder("D:\\Projects\\2026\\Acme", "Invoices")],
+    );
+    rig.disk.folder("D:\\Projects\\2026\\Acme\\Invoices", vec![]);
+    rig.visual.update(|_, cx| {
+        rig.explorer.update(cx, |e, cx| e.refresh_drives(cx).detach());
+    });
+    rig.go("D:\\Projects\\2025\\Acme\\Invoices");
+    rig
+}
+
+/// How wide `text` is in a menu.
+fn width_of(rig: &mut Rig, text: &str) -> Pixels {
+    rig.visual.update(|window, cx| {
+        let size = theme::size::SM.to_pixels(theme::rem_size(cx));
+        let run = window.text_style().to_run(text.len());
+        let text = SharedString::from(text.to_string());
+        window.text_system().shape_line(text, size, &[run], None).width
+    })
+}
+
+impl Rig {
+    /// The rows of the open menu, by their names, that lead to the same place in their folder.
+    fn same_places(&mut self) -> Vec<String> {
+        self.settle();
+        let ends = self.roles(Role::Button).into_iter();
+        ends.filter(|name| name.starts_with("Same place in")).collect()
+    }
+}
+
+#[gpui_kit::test]
+fn a_folder_with_the_same_folders_in_it_leads_to_the_same_place_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = projects(cx, false);
+    let here = "D:\\Projects\\2025\\Acme\\Invoices";
+    let there = "D:\\Projects\\2026\\Acme\\Invoices";
+    // The menu after Projects: 2024 has a file of that name, and 2025 is where you are.
+    rig.click(("address-chevron", 1usize));
+    assert_eq!(rig.roles(Role::MenuItem), ["2024", "2025", "2026"]);
+    assert_eq!(rig.same_places(), ["Same place in “2026” (Shift+Enter)"]);
+    rig.click(("address-flyout-same", 2usize));
+    assert_eq!(rig.path(), there);
+    assert_eq!(rig.roles(Role::MenuItem), Vec::<String>::new());
+
+    // The name opens the folder itself.
+    rig.go(here);
+    rig.click(("address-chevron", 1usize));
+    rig.click(("address-flyout-item", 2usize));
+    assert_eq!(rig.path(), "D:\\Projects\\2026");
+
+    // The keyboard: nothing on a row without the end, and the menu stays.
+    rig.go(here);
+    rig.click(("address-chevron", 1usize));
+    rig.press("down");
+    rig.press("shift-enter");
+    assert_eq!((rig.path().as_str(), rig.roles(Role::MenuItem).len()), (here, 3));
+    rig.press("end");
+    rig.press("shift-enter");
+    assert_eq!(rig.path(), there);
+
+    // The middle button: in a tab of its own, once.
+    rig.go(here);
+    rig.click(("address-chevron", 1usize));
+    rig.visual.update(|window, cx| {
+        window.render_frame(cx);
+        let at = window.find(("address-flyout-same", 2usize)).bounds().center();
+        window.pointer_down(at, MouseButton::Middle, cx);
+        window.pointer_up(at, MouseButton::Middle, cx);
+    });
+    rig.settle();
+    let mut tabs = rig.explorer.read_with(&rig.visual, |e, _| {
+        e.tabs().map(|tab| tab.location.text().into_owned()).collect::<Vec<_>>()
+    });
+    tabs.sort();
+    assert_eq!(
+        (tabs, rig.path()),
+        (vec![here.to_string(), there.to_string()], here.to_string())
+    );
+
+    // Nothing is left of the path after the folder that is open.
+    rig.go("D:\\Projects\\2025");
+    rig.click(("address-chevron", 1usize));
+    assert_eq!(rig.same_places(), [""; 0]);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_drives_leads_to_the_same_place_on_another_disk_of_this_pc(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = projects(cx, false);
+    rig.click("address-roots");
+    assert_eq!(rig.same_places(), ["Same place in “Local Disk (F:)” (Shift+Enter)"]);
+    // The letter at the end of the drive's name stays in sight.
+    let name = width_of(&mut rig, "Local Disk (F:)");
+    let [row, end] = [("address-flyout-item", 3usize), ("address-flyout-same", 3)]
+        .map(|id| rig.visual.update(|window, _| window.find(id).bounds()));
+    let before_it = px(8. + 18. + 8.);
+    assert!(end.left() - row.left() > before_it + name, "{row:?} {end:?} {name:?}");
+    assert!(end.size.width > px(40.) && end.right() < row.right());
+    rig.click(("address-flyout-same", 3usize));
+    assert_eq!(rig.path(), "F:\\Projects\\2025\\Acme\\Invoices");
+    // On a network drive nothing is asked of the folders beside.
+    rig.disk.folder(
+        "N:\\Projects",
+        ["2025", "2026"].map(|year| folder("N:\\Projects", year)).to_vec(),
+    );
+    rig.disk
+        .folder("N:\\Projects\\2026", vec![folder("N:\\Projects\\2026", "Acme")]);
+    rig.go("N:\\Projects\\2025\\Acme");
+    rig.click(("address-chevron", 1usize));
+    assert_eq!(rig.roles(Role::MenuItem), ["2025", "2026"]);
+    assert_eq!(rig.same_places(), [""; 0]);
+}
+
+#[gpui_kit::test]
+fn the_same_places_come_in_without_moving_the_menu_and_not_into_another_one(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = projects(cx, true);
+    let gate = rig.disk.hold_row("D:\\Projects\\2026\\Acme\\Invoices");
+    rig.click(("address-chevron", 1usize));
+    let row = |rig: &mut Rig| rig.element("2026").expect("the row").bounds();
+    let before = row(&mut rig);
+    assert_eq!(rig.same_places(), [""; 0], "not before the disk has said so");
+    // Another menu is open by the time that the answer comes.
+    rig.press("escape");
+    rig.click(("address-chevron", 3usize));
+    drop(gate);
+    assert_eq!(rig.same_places(), [""; 0]);
+    rig.press("escape");
+    rig.click(("address-chevron", 1usize));
+    assert_eq!(rig.same_places().len(), 1);
+    assert_eq!(row(&mut rig), before);
+    // From right to left, the end of a row is at its left.
+    let end = rig
+        .visual
+        .update(|window, _| window.find(("address-flyout-same", 2usize)).bounds());
+    assert!(end.left() - before.left() < px(20.) && end.right() < before.center().x);
+    assert!(end.size.height < before.size.height);
+    testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn a_plugins_page_is_one_crumb_by_its_name_and_stands_among_the_places(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me");
+    let manifest = r#"{"name": "Package Tools", "description": "What is installed here", "main": "main.js",
+        "places": [{"label": "Programs", "call": "programs"}], "words": {"en": {"Programs": "All programs"}}}"#;
+    let plugins = Arc::from([Plugin::read("tools", manifest).expect("a manifest without a fault")]);
+    rig.explorer
+        .update(&mut rig.visual, |explorer, cx| explorer.set_plugins(&plugins, cx));
+    rig.settle();
+    rig.click("address-roots");
+    let items = rig.roles(Role::MenuItem);
+    let at = |name: &str| items.iter().position(|item| item == name);
+    assert_eq!(at("All programs"), at("Recycle Bin").map(|at| at + 1));
+    rig.press("escape");
+    rig.go("plugin:tools/Programs");
+    assert_eq!(rig.role("All programs"), Some(Role::Button));
+    assert!(!rig.has("Subfolders of All programs"));
+    // A search from there looks on every drive, and Up leads out of it.
+    let searched = rig.bar.read_with(&rig.visual, |bar, _| bar.placeholder.clone());
+    assert_eq!(searched, "Search This PC");
+    rig.click("address-up");
+    assert_eq!(rig.path(), "");
+    // Typed, it is the text that leads to it.
+    rig.go("plugin:tools/Programs");
+    rig.focus_address();
+    assert_eq!(rig.address_text(), "plugin:tools/Programs");
+}
+
 #[gpui_kit::test]
 fn a_long_menu_has_a_filter_box_that_narrows_it(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -518,10 +767,56 @@ fn a_long_menu_has_a_filter_box_that_narrows_it(cx: &mut TestAppContext) {
     let items = rig.roles(Role::MenuItem);
     assert_eq!(items.len(), 10, "{items:?}");
     assert!(items.iter().all(|i| i.starts_with("project 1")));
+    // It stays there, so a screen reader is told of the row that the arrows are on.
+    rig.press("down");
+    let told = rig.visual.update(|window, cx| {
+        window.render_frame(cx);
+        let rows = window.find_all_by_role(Role::MenuItem);
+        let told = rows.iter().filter(|row| row.live() == Some(Live::Polite));
+        told.map(|row| (row.label().map(str::to_owned), row.selected()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, Some(true));
     rig.type_text("7");
     assert_eq!(rig.roles(Role::MenuItem), ["project 17"]);
     rig.type_text("zzz");
     assert!(rig.has("No matching folders"));
+}
+
+/// The keyboard goes to the files as after a path that was typed, or their keys would do nothing.
+#[gpui_kit::test]
+fn the_files_have_the_keyboard_once_a_folder_opened_from_the_bar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me\\Documents");
+    let gone_to_files = |rig: &mut Rig| {
+        let to_files = AddressBarEvent::FocusFiles { first: false };
+        rig.events.take().contains(&to_files)
+    };
+    rig.click(("address-crumb", 2usize));
+    assert_eq!((rig.path().as_str(), gone_to_files(&mut rig)), ("C:\\Users\\me", true));
+    rig.click(("address-chevron", 1usize));
+    rig.click(("address-flyout-item", 1usize));
+    assert_eq!(
+        (rig.path().as_str(), gone_to_files(&mut rig)),
+        ("C:\\Users\\other", true)
+    );
+    rig.visual.update(|window, cx| {
+        let back = window.find("address-back").bounds().center();
+        window.pointer_down(back, MouseButton::Right, cx);
+        window.pointer_up(back, MouseButton::Right, cx);
+    });
+    rig.settle();
+    rig.click(("address-flyout-item", 0usize));
+    assert_eq!((rig.path().as_str(), gone_to_files(&mut rig)), ("C:\\Users\\me", true));
+
+    // Not out of the search box, when the folder was slow and somebody went on there.
+    let gate = rig.disk.hold("C:\\Users");
+    rig.click(("address-crumb", 1usize));
+    rig.focus_search();
+    drop(gate);
+    rig.settle();
+    assert_eq!((rig.path().as_str(), gone_to_files(&mut rig)), ("C:\\Users", false));
 }
 
 #[gpui_kit::test]
@@ -551,6 +846,61 @@ fn typing_a_path_offers_folders_and_tab_completes_one(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_name_typed_without_its_folder_is_read_from_the_folder_shown(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users");
+    let said: Rc<RefCell<Vec<String>>> = Rc::default();
+    let sink = said.clone();
+    rig.visual.update(|_, cx| {
+        cx.subscribe(&rig.explorer, move |_, event: &ExplorerEvent, _| {
+            if let ExplorerEvent::Notice(Notice::Message(message)) = event {
+                sink.borrow_mut().push(message.clone());
+            }
+        })
+        .detach();
+    });
+    rig.disk.on_resolve("C:\\Users\\me", "C:\\Users\\me", true);
+    rig.disk.on_resolve("C:\\Users\\me\\..", "C:\\Users", true);
+    rig.disk.on_resolve("C:\\Windows", "C:\\Windows", true);
+    rig.disk.on_resolve("D:", "D:\\", true);
+    for (typed, opens) in [
+        ("me", "C:\\Users\\me"),
+        ("..", "C:\\Users"),
+        ("\\Windows", "C:\\Windows"),
+        ("D:", "D:\\"),
+    ] {
+        rig.focus_address();
+        rig.type_text(typed);
+        rig.press("enter");
+        assert_eq!(rig.path(), opens, "{typed}");
+    }
+    assert!(said.borrow().is_empty(), "{:?}", said.borrow());
+    // What isn't there is named as it was typed, and the box stays for another try.
+    rig.focus_address();
+    rig.type_text("Acme");
+    rig.press("enter");
+    assert!(rig.bar.read_with(&rig.visual, |bar, _| bar.is_editing()));
+    assert!(matches!(said.borrow().as_slice(), [message] if message.contains("“Acme”")));
+}
+
+#[gpui_kit::test]
+fn a_web_address_opens_in_the_browser_only_when_it_is_typed_as_one(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users");
+    rig.focus_address();
+    rig.type_text("example.com");
+    rig.press("enter");
+    assert_eq!(rig.visual.opened_url(), None);
+    rig.press("escape");
+    rig.focus_address();
+    rig.type_text("HTTPS://example.com/a");
+    rig.press("enter");
+    assert_eq!(rig.visual.opened_url().as_deref(), Some("HTTPS://example.com/a"));
+    assert!(!rig.bar.read_with(&rig.visual, |bar, _| bar.is_editing()));
+    assert_eq!(rig.path(), "C:\\Users");
+}
+
+#[gpui_kit::test]
 fn the_arrows_pick_a_suggestion_and_enter_opens_it(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut rig = rig(cx, false, 900., "C:\\Users\\me");
@@ -561,10 +911,12 @@ fn the_arrows_pick_a_suggestion_and_enter_opens_it(cx: &mut TestAppContext) {
     // Down goes to the first, Down again to the second, Up back; Down from the last wraps round.
     rig.press("down");
     rig.press("down");
-    let selected = rig
-        .visual
-        .update(|window, _| window.find(("address-suggestion", 1usize)).selected());
-    assert_eq!(selected, Some(true));
+    let told = |rig: &mut Rig, ix: usize| {
+        let row = testing::by_id(&mut rig.visual, ("address-suggestion", ix));
+        (row.selected(), row.live())
+    };
+    assert_eq!(told(&mut rig, 0), (Some(false), None));
+    assert_eq!(told(&mut rig, 1), (Some(true), Some(Live::Polite)));
     rig.press("enter");
     assert_eq!(rig.path(), "C:\\Users\\me\\Downloads");
 }
@@ -881,6 +1233,28 @@ fn escape_clears_results_shown_with_nothing_in_the_box(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn erasing_what_narrowed_the_flat_view_keeps_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users");
+    rig.visual
+        .update(|_, cx| rig.explorer.update(cx, |e, cx| e.toggle_flat_view(cx).detach()));
+    rig.settle();
+    rig.focus_search();
+    rig.type_text("zip");
+    let shown = |rig: &Rig| {
+        rig.explorer
+            .read_with(&rig.visual, |e, _| e.active_tab().map(|tab| tab.rows.len()))
+    };
+    assert_eq!(shown(&rig), Some(1));
+    for _ in 0..3 {
+        rig.press("backspace");
+    }
+    assert_eq!(rig.search_text(), "");
+    assert_eq!(rig.events(), []);
+    assert_eq!(shown(&rig), Some(3), "every file below the folder");
+}
+
+#[gpui_kit::test]
 fn escape_never_leaves_the_box_while_an_input_method_composes(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler as _;
     let _guard = testing::lock();
@@ -942,6 +1316,76 @@ fn hints_that_escape_shut_open_again_only_when_the_box_is_asked_for(cx: &mut Tes
         .update(|window, cx| search.update(cx, |input, cx| input.focus(window, cx)));
     rig.settle();
     assert!(rig.hints());
+}
+
+/// Bug: with a long name the words ended in the middle of a letter, and where the word for "search" comes last the box
+/// said only the name.
+#[gpui_kit::test]
+fn the_search_box_says_what_it_searches_in_the_room_it_has(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me");
+    let long = "Invoices and receipts";
+    rig.disk
+        .folder("C:\\", vec![folder("C:\\", long), folder("C:\\", "Users")]);
+    rig.disk.folder(&format!("C:\\{long}"), Vec::new());
+    let says = |rig: &mut Rig| {
+        rig.settle();
+        rig.visual.update(|window, cx| {
+            window.render_frame(cx);
+            let bar = rig.bar.read(cx);
+            let (_, width) = bar.find_was_open.expect("it is drawn");
+            // The room that is reckoned with is the one that the words have.
+            let own = bar.search.read(cx).input_bounds().size.width;
+            let clears = bar.seen.tab_state.has_find;
+            let room = words_room(width, window.rem_size(), bar.find_focused || clears, clears);
+            assert!((own - room).abs() < px(1.), "{own} {room}");
+            assert!(width_at(theme::size::SM, &bar.placeholder, window) <= own);
+            bar.placeholder.replace(['\u{2068}', '\u{2069}'], "")
+        })
+    };
+    assert_eq!(says(&mut rig), "Search me");
+    rig.go(&format!("C:\\{long}"));
+    let closed = says(&mut rig);
+    assert!(closed.starts_with("Search Inv") && closed.ends_with('…'), "{closed}");
+    // More of it shows while it is typed in.
+    rig.click("address-search");
+    let open = says(&mut rig);
+    assert!(open.len() > closed.len(), "{open}");
+    rig.press("escape");
+    // The flat view is left by the button at the box's end.
+    let flat = rig.explorer.update(&mut rig.visual, Explorer::toggle_flat_view);
+    rig.visual.foreground_executor().block_test(flat);
+    assert!(says(&mut rig).ends_with('…'));
+    let whole = rig.explorer.update(&mut rig.visual, Explorer::toggle_flat_view);
+    rig.visual.foreground_executor().block_test(whole);
+    let in_german = glint_model::i18n::speaking(glint_model::i18n::Language::De, || {
+        rig.resize(1000.);
+        says(&mut rig)
+    });
+    assert!(
+        in_german.starts_with("In") && in_german.ends_with("… durchsuchen"),
+        "{in_german}"
+    );
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_in_the_search_box_are_about_what_is_typed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users");
+    rig.focus_search();
+    rig.type_text("zip");
+    rig.press("ctrl-z");
+    assert_eq!(rig.filter(), "");
+    rig.press("ctrl-y");
+    assert_eq!(rig.filter(), "zip");
+    // Not a key of the box, and not one of the files' while the keyboard is here.
+    let bound = rig.visual.update(|window, cx| {
+        let keys = [Keystroke::parse("ctrl-shift-z").unwrap()];
+        let bindings = cx.key_bindings();
+        let (bound, _) = bindings.borrow().bindings_for_input(&keys, &window.context_stack());
+        bound.len()
+    });
+    assert_eq!(bound, 0);
 }
 
 #[gpui_kit::test]
@@ -1893,4 +2337,119 @@ fn a_flyout_in_a_short_window_stays_within_the_menu_cap_and_scrolls(cx: &mut Tes
     // More rows than fit are there to scroll to, and the filter is still on top.
     assert!(rig.has("Filter folders…"));
     assert!(rig.has("dir00"));
+}
+
+#[gpui_kit::test]
+fn an_arrow_has_no_tooltip_while_its_menu_is_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me\\Documents");
+    for arrow in [0_usize, 1] {
+        let id = ("address-chevron", arrow);
+        let at = testing::by_id(&mut rig.visual, id).bounds().center();
+        assert!(testing::has_a_tip(&mut rig.visual, at), "arrow {arrow}");
+        rig.click(id);
+        assert!(
+            !testing::has_a_tip(&mut rig.visual, at),
+            "arrow {arrow}: it would lie over the menu"
+        );
+        rig.press("escape");
+        assert!(testing::has_a_tip(&mut rig.visual, at), "arrow {arrow}");
+    }
+}
+
+#[gpui_kit::test]
+fn back_and_forward_have_no_tooltip_while_their_menu_is_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users");
+    rig.go("C:\\Users\\me");
+    rig.go("C:\\Users\\me\\Documents");
+    rig.click("address-back");
+    for button in ["address-back", "address-forward"] {
+        let at = testing::by_id(&mut rig.visual, button).bounds().center();
+        assert!(testing::has_a_tip(&mut rig.visual, at), "{button}");
+        rig.visual.update(|window, cx| {
+            window.pointer_down(at, MouseButton::Right, cx);
+            window.pointer_up(at, MouseButton::Right, cx);
+        });
+        rig.settle();
+        assert_eq!(rig.roles(Role::Menu).len(), 1, "{button}");
+        assert!(
+            !testing::has_a_tip(&mut rig.visual, at),
+            "{button}: it would lie over the menu"
+        );
+        rig.press("escape");
+    }
+}
+
+#[gpui_kit::test]
+fn the_folders_come_out_of_stay_after_the_one_shown_and_lead_back_down(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        let mut rig = rig(cx, rtl, 900., "C:\\Users\\me\\Documents");
+        assert!(!rig.has("Back down to Documents"));
+        rig.click(("address-crumb", 1usize));
+        assert_eq!(rig.path(), "C:\\Users");
+        assert_eq!(rig.role("Back down to me"), Some(Role::Button));
+        let (shown, next, last) = (
+            rig.x("Users"),
+            rig.x("Back down to me"),
+            rig.x("Back down to Documents"),
+        );
+        assert!(if rtl {
+            shown > next && next > last
+        } else {
+            shown < next && next < last
+        });
+
+        // With less room they go one after the other, the furthest first, before any crumb does.
+        let mut seen = Vec::new();
+        let mut width = 900.;
+        while width > 200. {
+            rig.resize(width);
+            let below = ["me", "Documents"].map(|name| rig.has(&format!("Back down to {name}")));
+            let folded = rig.first_crumb(rtl) > 0;
+            if seen.last() != Some(&(below, folded)) {
+                seen.push((below, folded));
+            }
+            width -= 10.;
+        }
+        assert!(
+            seen.starts_with(&[([true, true], false), ([true, false], false), ([false, false], false)]),
+            "{seen:?}"
+        );
+        assert!(seen.iter().all(|(below, folded)| !(below[0] && *folded)), "{seen:?}");
+        rig.resize(900.);
+        rig.settle();
+
+        // A click goes to the one clicked. Somewhere else, there is no way down.
+        rig.click(("address-below", 1usize));
+        assert_eq!(rig.path(), "C:\\Users\\me\\Documents");
+        assert!(!rig.has("Back down to Documents"));
+        rig.click("address-this-pc");
+        assert!(rig.has("Back down to Local Disk (C:)") && rig.has("Back down to Documents"));
+        rig.go("C:\\Windows");
+        assert!(!rig.has("Back down to Documents"));
+    }
+}
+
+#[gpui_kit::test]
+fn files_dropped_on_a_folder_come_out_of_go_nowhere(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me");
+    rig.go("C:\\Users");
+    let mut over = |id: (&'static str, usize)| {
+        let position = testing::by_id(&mut rig.visual, id).bounds().center();
+        let paths = ExternalPaths(vec![PathBuf::from("D:\\new.txt")].into());
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+        ] {
+            rig.visual
+                .update(|window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+            rig.settle();
+        }
+        rig.bar.read_with(&rig.visual, |bar, _| bar.drop_over)
+    };
+    assert_eq!(over(("address-crumb", 0usize)), Some(0));
+    assert_eq!(over(("address-below", 0usize)), None);
 }

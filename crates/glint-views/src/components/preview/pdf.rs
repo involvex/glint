@@ -6,11 +6,13 @@
 //! - The scroll is the view's own (the `Scroll` handle, also the scroll bar's), because the pages' places are
 //!   known exactly and a zoom has to keep the page at the top of the box where it was.
 //! - The text of the pages is read apart from their pictures (`texts.rs`), once something needs it: it is selected
-//!   (`select.rs`) and copied (`copy.rs`), and words are found in it (`search.rs`).
+//!   (`select.rs`) and copied (`copy.rs`), and words are found in it (`search.rs`), by the list's search too
+//!   (`passage.rs`).
 
 mod copy;
 mod draw;
 mod layout;
+mod passage;
 mod places;
 mod search;
 mod select;
@@ -21,16 +23,19 @@ use super::previewer::Previewer as _;
 use super::room::Room;
 use super::sources::{ArchiveError, Ask, sources};
 use super::states::Waiting;
-use super::toolbar::ZoomCommand;
+use super::toolbar::{ZoomCommand, pinch_zoom, wheel_zoom};
 use super::trouble::Trouble;
+use crate::frames::Frames;
 use crate::keep::Keep;
 use crate::kit::prelude::*;
 use crate::t;
 use copy::Copying;
 use glint_model::entries::{FileEntry, is_archived};
 use glint_model::page_text::Area;
-use gpui_kit::{Bounds, FocusHandle, Focusable, KeyDownEvent, RenderImage, ScrollEvent, Task, point, size};
+use glint_model::text::typed_number;
+use gpui_kit::{Bounds, FocusHandle, Focusable, KeyDownEvent, PinchEvent, RenderImage, ScrollEvent, Task, point, size};
 pub use layout::{Anchor, Layout, device_size, zoom_in, zoom_out};
+use passage::Wanted;
 use places::{Place, Places};
 use search::Search;
 use select::{Drag, Selection, Spot};
@@ -220,7 +225,7 @@ pub struct PdfView {
     password_busy: bool,
     drag: Option<Drag>,
     /// Scrolls on while text is being selected.
-    pulling: Keep<Task<()>>,
+    pulling: Keep<Frames>,
     selection: Option<Selection>,
     copying: Option<Copying>,
     /// There is text under the pointer, as it was drawn last.
@@ -231,9 +236,11 @@ pub struct PdfView {
     read: Range<usize>,
     reading: Keep<Task<()>>,
     search: Option<Search>,
+    /// What the list's search found on a page, until that is shown.
+    wanted: Option<Wanted>,
     task: Keep<Task<()>>,
     pump: Keep<Task<()>>,
-    _subscriptions: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
 }
 
 impl PdfView {
@@ -243,10 +250,12 @@ impl PdfView {
         Self::with_engine(entry, Arc::new(WindowsPdf), Arc::new(CoreText), extract, window, cx)
     }
 
-    /// The pages drawn at `place`, which says how much room there is for their tools.
+    /// The pages drawn at `place`, which says how much room there is for their tools. What the list's search finds on
+    /// them is shown there.
     #[must_use]
-    pub(super) fn at(mut self, place: super::Place) -> Self {
+    pub(super) fn at(mut self, place: super::Place, cx: &mut Context<Self>) -> Self {
         self.room.is_at(place);
+        self.show_passages(place, cx);
         self
     }
 
@@ -319,9 +328,10 @@ impl PdfView {
             read: 0..0,
             reading: Keep::default(),
             search: None,
+            wanted: None,
             task: Keep::default(),
             pump: Keep::default(),
-            _subscriptions: subscriptions,
+            subscriptions,
         };
         view.start(window, cx);
         view
@@ -598,6 +608,7 @@ impl PdfView {
         let Some(moved) = self.follow_zoom() else { return };
         self.fit_column(vw, moved || self.opens_at.is_some(), anchor);
         self.opens_at = None;
+        self.show_wanted();
         self.show_match();
         self.keep_place();
         let Some(layout) = self.layout.as_ref() else { return };
@@ -777,8 +788,8 @@ impl PdfView {
     fn go_from_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.go_to.read(cx).value().to_string();
         let count = self.page_count().unwrap_or(0);
-        match text.trim().parse::<usize>() {
-            Ok(n) if n >= 1 && n <= count => {
+        match typed_number(&text) {
+            Some(n) if n >= 1 && n <= count => {
                 self.go_to_page(n, cx);
                 self.go_to.update(cx, |input, cx| input.set_value("", window, cx));
                 window.focus(&self.focus, cx);
@@ -811,15 +822,23 @@ impl PdfView {
         self.set_zoom(Zoom::Fit, cx);
     }
 
+    /// Makes the pages `factor` times as large. A wheel turned sideways makes them no larger, and leaves them fitted.
+    fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        if (factor - 1.).abs() > f32::EPSILON {
+            self.set_zoom(Zoom::Factor(self.zoom() * factor), cx);
+        }
+    }
+
+    /// Two fingers on a touchpad going apart or together.
+    fn pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+        self.zoom_by(pinch_zoom(event), cx);
+    }
+
     fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(LINE));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
         if event.modifiers.control || event.modifiers.platform {
-            if dy > 0. {
-                self.zoom_in(cx);
-            } else if dy < 0. {
-                self.zoom_out(cx);
-            }
+            self.zoom_by(wheel_zoom(&event.delta), cx);
         } else if event.modifiers.shift {
             // Shift turns the wheel sideways.
             if self.scroll.by(-(dx + dy), 0.) {
@@ -848,7 +867,7 @@ impl PdfView {
                 self.select_everything(cx);
                 false
             }
-            "c" if ctrl => {
+            "c" if ctrl && self.selected().is_some() => {
                 self.copy_selection(window, cx);
                 false
             }

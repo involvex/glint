@@ -1,4 +1,5 @@
 use super::*;
+use glint_model::style::{Fill, Palette};
 
 fn close(a: Hsla, b: Hsla) -> bool {
     (a.h - b.h).abs() < 1e-3 && (a.s - b.s).abs() < 1e-3 && (a.l - b.l).abs() < 1e-3 && (a.a - b.a).abs() < 1e-3
@@ -202,6 +203,47 @@ fn notices_can_stand_at_the_head_of_the_windows(cx: &mut gpui_kit::TestAppContex
         assert!(!at_foot(cx));
         set_notices_at(cx, NoticesAt::Foot);
         assert!(at_foot(cx));
+        // Over a panel in their corner, also after the theme was applied again, and back once it has gone.
+        set_notices_above(cx, px(300.));
+        apply(cx);
+        assert_eq!(Theme::global(cx).notification.margins.bottom, px(308.));
+        set_notices_above(cx, px(0.));
+        assert_eq!(Theme::global(cx).notification.margins, margins);
+        // The rows of a window with its tabs in the title bar are over them too.
+        let top = |cx: &App| Theme::global(cx).notification.margins.top;
+        set_rows_over_notices(cx, px(46.));
+        assert_eq!(top(cx), px(110.));
+        apply(cx);
+        assert_eq!(top(cx), px(110.));
+        set_rows_over_notices(cx, px(0.));
+        assert_eq!(Theme::global(cx).notification.margins, margins);
+    });
+}
+
+#[gpui_kit::test]
+fn over_windows_material_the_chrome_has_half_of_it_and_the_files_are_calm(cx: &mut gpui_kit::TestAppContext) {
+    let _guard = crate::testing::lock();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let mut looks = Looks {
+            backdrop: Backdrop::Mica,
+            ..Looks::from(&Settings::default())
+        };
+        for mode in [ThemeSetting::Light, ThemeSetting::Dark] {
+            looks.theme = mode;
+            set_looks(cx, looks.clone());
+            apply(cx);
+            let is_there = supported_material().is_some();
+            assert_eq!(backdrop_on(cx), is_there);
+            // Windows 10 has no material: the window is as it is with a solid one.
+            let usual = Tokens::new(mode == ThemeSetting::Dark, None);
+            let (fill, sheet) = if is_there {
+                (usual.chrome.opacity(0.5), usual.background.opacity(0.8))
+            } else {
+                (usual.chrome, usual.sheet)
+            };
+            assert_eq!((window_fill(cx), tokens(cx).sheet), (fill, sheet), "{mode:?}");
+        }
     });
 }
 
@@ -288,6 +330,54 @@ fn a_picture_behind_the_window_shows_through_the_chrome_and_the_sheet_covers_wha
     });
 }
 
+/// A light from below, or a color that goes to another, was cut by a box of one color at the sidebar's foot.
+#[gpui_kit::test]
+fn what_reaches_the_foot_of_the_window_leaves_no_one_color_there(cx: &mut gpui_kit::TestAppContext) {
+    let _guard = crate::testing::lock();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for (shape, strength, clear) in [
+            (GlowShape::Corner, 100, false),
+            (GlowShape::Lamp, 100, false),
+            (GlowShape::Horizon, 50, true),
+            (GlowShape::Whole, 1, true),
+            (GlowShape::Horizon, 0, false),
+        ] {
+            let mut settings = Settings {
+                backdrop: Backdrop::Solid,
+                ..Settings::default()
+            };
+            settings.style.glow.shape = shape;
+            settings.style.glow.strength = Percent::new(strength);
+            set_looks(cx, Looks::from(&settings));
+            apply(cx);
+            assert_eq!(chrome_clear(cx), clear, "{shape:?} at {strength}");
+        }
+        let two = Fill::parse("#1b1030 to #ff4d8d");
+        let of = |window, sidebar| Palette {
+            window,
+            sidebar,
+            ..Palette::default()
+        };
+        for (palette, rail, sheet) in [
+            (of(two, None), true, true),
+            (of(None, two), true, false),
+            (of(None, None), false, false),
+        ] {
+            let mut settings = Settings {
+                backdrop: Backdrop::Solid,
+                theme: ThemeSetting::Dark,
+                ..Settings::default()
+            };
+            settings.style.dark = palette;
+            set_looks(cx, Looks::from(&settings));
+            apply(cx);
+            let clear = |region: Region| region.within(|| chrome_clear(cx));
+            assert_eq!((clear(Region::Rail), clear(Region::Sheet)), (rail, sheet));
+        }
+    });
+}
+
 /// The headless platform has a stand-in for fonts, every one of which is there and the same. So this starts the real one,
 /// once in this binary, with no window.
 #[test]
@@ -337,4 +427,52 @@ fn text_is_written_in_the_families_and_the_weight_chosen() {
         cx.quit();
     });
     assert!(ran.get(), "the platform ran it");
+}
+
+/// The sheet's tokens with `palette` for the `dark` or for the light.
+fn dressed(dark: bool, palette: Palette) -> Tokens {
+    let mut style = Style::default();
+    *style.palette_mut(dark) = palette;
+    dress_with(dark, &style).of(Region::Sheet).clone()
+}
+
+/// Everything of a palette's tokens but its colors is as Glint has it, so what was not chosen does not move.
+#[test]
+fn a_palette_that_names_only_an_accent_leaves_the_grounds() {
+    let accent = Fill::parse("#2f9e8f");
+    for dark in [true, false] {
+        let own = Tokens::new(dark, None);
+        let plain = dress_with(dark, &Style::default());
+        assert_eq!(plain.of(Region::Sheet), &own, "an empty one changes nothing");
+        assert_eq!(plain.window(), Dress::plain(own.clone()).window());
+        // All it has besides is what is written on a mark that is all accent, for who asks for one.
+        let apart = Region::OWN.into_iter().filter(|region| plain.has(*region));
+        assert_eq!(apart.collect::<Vec<_>>(), [Region::Mark]);
+        let t = dressed(
+            dark,
+            Palette {
+                accent,
+                ..Palette::default()
+            },
+        );
+        assert_ne!(t.primary, own.primary);
+        assert_eq!(t.ring, t.primary);
+        let grounds = |t: &Tokens| [t.background, t.chrome, t.sheet, t.popover, t.foreground, t.folder];
+        assert_eq!(grounds(&t), grounds(&own));
+    }
+}
+
+#[test]
+fn a_palettes_window_keeps_its_three_depths() {
+    let window = Fill::parse("#1b1230");
+    let t = dressed(
+        true,
+        Palette {
+            window,
+            ..Palette::default()
+        },
+    );
+    assert!(t.chrome.l < t.background.l && t.background.l < t.popover.l);
+    // Hover, pressed and where you are stay see-through fills, each a step past the one before.
+    assert!(t.accent.a < t.current.a && t.accent.a < t.pressed.a && t.pressed.a < 0.3);
 }

@@ -5,11 +5,14 @@
 //! opens, and writes the ignored paths and the Big files size as they change there.
 
 use super::SettingsView;
-use super::widgets::{self, named, setting_row};
+use super::widgets::{self, named, path_line, setting_row};
 use crate::kit::prelude::*;
 use crate::{state, t, theme};
 use glint_model::format::{format_count, format_size};
 use glint_model::store::Settings;
+
+/// The name of the button that empties the list of folders to keep.
+pub(super) const REMOVE_ALL: &str = "cleanup-keep-remove-all";
 
 /// Big files' sizes to pick from: the same five the Clean up dialog offers (100 MB to 10 GB). The dialog's list is
 /// private to it (`dialogs/cleanup/rules.rs`), so it is kept here too: change both together.
@@ -26,13 +29,9 @@ const DEFAULT_SIZE: u64 = SIZES[2];
 
 impl SettingsView {
     /// The Clean up page: two switches, the Big files size, and the ignored paths.
-    pub(super) fn cleanup(s: &Settings, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn cleanup(&self, s: &Settings, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
         let keep = &s.cleanup.keep;
-        let remove_all = (!keep.is_empty()).then(|| {
-            widgets::quiet_button("cleanup-keep-remove-all", t!("Remove all"))
-                .on_click(|_, _, cx| state::update(cx, |s| s.cleanup.keep.clear()))
-                .into_any_element()
-        });
+        let remove_all = self.remove_all(REMOVE_ALL, keep.is_empty(), |s| &mut s.cleanup.keep, cx);
         let mut rows = vec![
             Self::flag(
                 "cleanup-confirm",
@@ -74,39 +73,43 @@ impl SettingsView {
                 cx,
             ),
         ];
-        rows.extend(keep_rows(keep, t));
-        widgets::section("cleanup", t!("Clean up"), remove_all, rows, t)
+        rows.extend(keep_rows(keep, remove_all, t));
+        widgets::section("cleanup", t!("Clean up"), None, rows, t)
     }
 }
 
-/// The folders and names Clean up leaves out: how many there are and one row each with a cross, or a line saying
-/// nothing is when there are none.
-fn keep_rows(keep: &[String], t: &theme::Tokens) -> Vec<AnyElement> {
-    if keep.is_empty() {
+/// The folders and names Clean up leaves out: how many there are, or a line saying nothing is when there are none, with the
+/// button that takes all of them out or puts them back at its end, and one row each with a cross.
+fn keep_rows(keep: &[String], remove_all: Option<AnyElement>, t: &theme::Tokens) -> Vec<AnyElement> {
+    let words = if keep.is_empty() {
         let empty = t!("Nothing is ignored: Clean up looks at everything below the folder.");
-        return vec![
-            div()
-                .id("settings-cleanup-nothing-ignored")
-                .role(Role::Status)
-                .aria_label(empty.clone())
-                .test_support()
-                .px(space(4.))
-                .py(space(3.))
-                .text_size(theme::size::XS)
-                .text_start()
-                .text_color(t.muted_foreground)
-                .child(empty)
-                .into_any_element(),
-        ];
-    }
-    let mut rows = vec![setting_row(
-        t!("Ignored ({n})", n = format_count(keep.len())),
-        Some(t!("Clean up never looks in these, nor in what is below them")),
-        Vec::new(),
-        t,
-    )];
-    rows.extend(keep.iter().enumerate().map(|(i, kept)| kept_row(i, kept, t)));
-    rows
+        div()
+            .id("settings-cleanup-nothing-ignored")
+            .role(Role::Status)
+            .aria_label(empty.clone())
+            .test_support()
+            .px(space(4.))
+            .py(space(3.))
+            .text_size(theme::size::XS)
+            .text_start()
+            .text_color(t.muted_foreground)
+            .child(empty)
+            .into_any_element()
+    } else {
+        setting_row(
+            t!("Ignored ({n})", n = format_count(keep.len())),
+            Some(t!("Clean up never looks in these, nor in what is below them")),
+            Vec::new(),
+            t,
+        )
+    };
+    // The button isn't in what changes with it, so the keyboard stays on it.
+    let head = row_start()
+        .id("settings-cleanup-ignored")
+        .child(div().flex_1().min_w_0().child(words))
+        .children(remove_all.map(|button| div().flex_none().pe(4.).child(button)));
+    let rows = keep.iter().enumerate().map(|(i, kept)| kept_row(i, kept, t));
+    std::iter::once(head.into_any_element()).chain(rows).collect()
 }
 
 /// One ignored folder or name, with the cross that stops ignoring it.
@@ -129,14 +132,7 @@ fn kept_row(i: usize, kept: &str, t: &theme::Tokens) -> AnyElement {
                 .flex_none()
                 .text_color(t.muted_foreground),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_start()
-                .child(isolate(shown.clone())),
-        )
+        .child(path_line(shown.clone()))
         .child(
             Button::new(widgets::id(&["settings-cleanup-keep-remove", &i.to_string()]))
                 .ghost()

@@ -1,12 +1,14 @@
 //! What the list says when it has no rows to draw: loading, errors, folders Windows keeps closed, empty folders.
 
-use super::{Archive, FileList, FileListEvent, FindInfo, Source, TabView};
-use crate::explorer::{Explorer, FindError, LoadState, NotSearched, TabId, Wider};
+use super::{FileList, FileListEvent, FindInfo, Source, TabView};
+use crate::components::command_bar::keyed;
+use crate::dialogs::history::where_it_went::WhereItWent;
+use crate::explorer::{Alike, Explorer, FindError, LoadState, NotSearched, TabId, Wider};
 use crate::kit::prelude::*;
 use crate::theme::Tokens;
-use crate::{i18n, state, t, theme};
+use crate::{actions, i18n, state, t, theme};
 use glint_core::remote::smb::Trouble;
-use glint_model::format::plural;
+use glint_model::format::{plural, plural_sentence};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{base_name, server_alone};
 use std::time::{Duration, Instant};
@@ -27,10 +29,14 @@ impl FileList {
             if let Some(left_out) = view.left_out {
                 return Some(Self::left_out_view(left_out, t));
             }
-            if view.rows.is_empty() {
-                return Some(Self::nothing_found(view, find, t, cx));
+            if !view.rows.is_empty() {
+                return None;
             }
-            return None;
+            return Some(if find.narrowed {
+                Self::no_match_view(view, t, cx)
+            } else {
+                Self::nothing_found(view, find, t, cx)
+            });
         }
         if let Some(no_access) = view.no_access.filter(|_| !view.listing.shown) {
             return Some(Self::no_access_view(view, no_access, t, cx));
@@ -62,8 +68,7 @@ impl FileList {
     ) -> AnyElement {
         let (tab, query, scope, flat) = (view.id, find.query.clone(), find.scope.clone(), find.flat);
         centered(t, "file-list-search-failed")
-            .role(Role::Alert)
-            .aria_label(t!("The search failed"))
+            .tells(Role::Alert, t!("The search failed"))
             .child(icon(IconName::TriangleAlert).size(rems(1.5)).text_color(t.destructive))
             .child(title(t, t!("The search failed")))
             .child(
@@ -98,19 +103,20 @@ impl FileList {
     /// A search that found nothing: what it left out, and a button for each way to look wider.
     fn nothing_found(view: &TabView, find: &FindInfo, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let (tab, query, scope, flat) = (view.id, find.query.clone(), find.scope.clone(), find.flat);
-        let hint = nothing_found_hint(&find.skipped, view.show_hidden, flat);
+        let hint = nothing_found_hint(&find.skipped, &find.inside.skipped, view.show_hidden, flat);
         // Where the files' contents were searched too, neither a name nor a line matched. A search inside the files
         // that failed looked for no line, and the bar over the pane says why.
         let nothing = if flat {
             t!("No files in this folder or its subfolders")
-        } else if find.inside.words.is_empty() || find.inside.failed {
-            t!("Nothing named like “{query}”", query = find.query)
-        } else {
+        } else if find.inside.lines {
             t!("No name and no line matches “{query}”", query = find.query)
+        } else {
+            t!("Nothing named like “{query}”", query = find.query)
         };
         centered(t, "file-list-nothing-found")
             .role(Role::Status)
             .aria_label(nothing.clone())
+            .child(div().flex_1())
             .child(faded(t, IconName::SearchX))
             .child(title(t, nothing))
             .child(div().max_w(rems(24.)).child(hint))
@@ -126,7 +132,8 @@ impl FileList {
                             .outline()
                             .small()
                             .icon(IconName::Eye)
-                            .label(t!("Include hidden files"))
+                            .label(t!("Show hidden items"))
+                            .tooltip(hidden_everywhere())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 state::update(cx, |settings| settings.show_hidden = true);
                                 this.search_again(
@@ -140,7 +147,7 @@ impl FileList {
                                 );
                             }))
                     }))
-                    .children((!find.skipped.is_empty()).then(|| {
+                    .children((!find.skipped.is_empty() || !find.inside.skipped.is_empty()).then(|| {
                         let scope = scope.clone();
                         let query = query.clone();
                         Button::new("file-list-search-skipped")
@@ -170,6 +177,7 @@ impl FileList {
                             }))
                     })),
             )
+            .child(WhereItWent::of(&query, &scope))
             .test_support()
             .into_any_element()
     }
@@ -182,8 +190,7 @@ impl FileList {
                 let heading = t!("Can't open this folder");
                 Some(
                     centered(t, "file-list-failed")
-                        .role(Role::Alert)
-                        .aria_label(heading.clone())
+                        .tells(Role::Alert, heading.clone())
                         .aria_description(message.clone())
                         .child(icon(IconName::TriangleAlert).size(rems(1.5)).text_color(t.destructive))
                         .child(title(t, heading))
@@ -248,14 +255,14 @@ impl FileList {
         if view.source == Source::Recent && view.entries == 0 {
             return Self::recent_empty_view(t, cx);
         }
-        if let Some(same) = view
+        if let Some(alike) = view
             .diffs
             .as_ref()
             .filter(|diffs| diffs.only)
-            .map(|diffs| diffs.comparison.same)
-            .filter(|&n| n > 0)
+            .map(|diffs| diffs.comparison.alike())
+            .filter(|alike| alike.any())
         {
-            return Self::no_differences_view(same, t, cx);
+            return Self::no_differences_view(alike, t, cx);
         }
         if view.entries > 0 {
             return centered(t, "file-list-only-hidden")
@@ -275,37 +282,25 @@ impl FileList {
                 .test_support()
                 .into_any_element();
         }
-        let text = if view.archive == Archive::Root {
-            t!("This archive is empty")
-        } else {
-            t!("This folder is empty")
-        };
-        centered(t, "file-list-empty")
-            .role(Role::Status)
-            .aria_label(text.clone())
-            .child(
-                div()
-                    .opacity(0.9)
-                    .child(crate::art::folder(px(72.), theme::folder_tone(cx), None, cx)),
-            )
-            .child(title(t, text))
-            .when(view.archive == Archive::No, |this| {
-                this.child(
-                    div()
-                        .text_size(theme::size::XS)
-                        .child(t!("Drop files here, or paste them with Ctrl+V.")),
-                )
-            })
-            .test_support()
-            .into_any_element()
+        view.bare.message(centered(t, "file-list-empty"), t, cx)
     }
 
-    /// A filter that matches nothing here.
+    /// A filter that matches nothing here, and a button that searches for it.
     fn no_match_view(view: &TabView, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let text = if view.source.recycled() {
-            t!("Nothing in the Recycle Bin matches “{filter}”.", filter = view.filter)
-        } else {
-            t!("Nothing in this folder matches “{filter}”.", filter = view.filter)
+        // For translators: said of a search's results, the Gallery and the recently opened files, when none of them has the
+        // words typed.
+        let here = || t!("Nothing here matches “{filter}”.", filter = view.filter);
+        let (text, search) = match (&view.find, view.source) {
+            (Some(find), _) => (here(), Some((t!("Search"), Wider::in_scope(find.scope.clone())))),
+            (None, Source::Folder) => (
+                t!("Nothing in this folder matches “{filter}”.", filter = view.filter),
+                Some((t!("Search subfolders too"), Wider::default())),
+            ),
+            (None, Source::RecycleBin) => (
+                t!("Nothing in the Recycle Bin matches “{filter}”.", filter = view.filter),
+                None,
+            ),
+            (None, _) => (here(), None),
         };
         let (query, tab) = (view.filter.clone(), view.id);
         centered(t, "file-list-no-match")
@@ -313,18 +308,16 @@ impl FileList {
             .aria_label(text.clone())
             .child(faded(t, IconName::SearchX))
             .child(title(t, text))
-            .when(!view.source.recycled(), |this| {
-                this.child(
-                    Button::new("file-list-search-subfolders")
-                        .outline()
-                        .small()
-                        .icon(IconName::Search)
-                        .label(t!("Search subfolders too"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.search_again(tab, &query, &Wider::default(), cx);
-                        })),
-                )
-            })
+            .children(search.map(|(label, wider)| {
+                Button::new("file-list-search-subfolders")
+                    .outline()
+                    .small()
+                    .icon(IconName::Search)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.search_again(tab, &query, &wider, cx);
+                    }))
+            }))
             .test_support()
             .into_any_element()
     }
@@ -365,7 +358,9 @@ impl FileList {
                 "It's set not to, in Settings → Personalization → Start: Show recently opened items in Start, Jump Lists and File Explorer. Turned on, the files you open in any app come here."
             )
         } else {
-            t!("The files and folders you open, here or in any app, come here, newest first.")
+            t!(
+                "The files and folders you open, here or in any app, come here, newest first. What is on a network drive isn't listed."
+            )
         };
         centered(t, "file-list-recent-empty")
             .role(Role::Status)
@@ -377,11 +372,9 @@ impl FileList {
             .into_any_element()
     }
 
-    /// Compare panes shows only the differences, and there are none: `same` items match the other pane.
-    fn no_differences_view(same: usize, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        // Compare panes with only the differences shown, and there are none.
-        let heading = t!("No differences in this pane");
-        let note = no_differences_note(same);
+    /// Compare panes shows only the differences, and there are none.
+    fn no_differences_view(alike: Alike, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let (heading, note) = no_differences_words(alike);
         centered(t, "file-list-no-differences")
             .role(Role::Status)
             .aria_label(heading.clone())
@@ -806,23 +799,73 @@ fn share_names(path: &str) -> (String, String) {
     (server, share)
 }
 
-/// What a pane that shows only the differences says when there are none: that its `same` items match the other pane.
-/// The grid says the same.
-pub(crate) fn no_differences_note(same: usize) -> SharedString {
-    if same == 1 {
+/// What a pane that shows only the differences says when there are none, as its title and under it: that its items match
+/// the other pane, or that nobody has compared some folders. The grid says the same.
+pub(crate) fn no_differences_words(alike: Alike) -> (SharedString, SharedString) {
+    if alike.uncompared > 0 {
+        return (t!("No differences found"), not_compared_note(alike).into());
+    }
+    let note = if alike.same == 1 {
         t!("The item matches the other pane.")
     } else {
-        t!("All {items} match the other pane.", items = plural(same, "item"))
-    }
+        t!("All {items} match the other pane.", items = plural(alike.same, "item"))
+    };
+    (t!("No differences in this pane"), note)
 }
 
-/// What a search that found nothing says under its title, in whole sentences: what it left out, that hidden files
-/// weren't searched (unless they were) and, for a search by name, that filters work too. The grid says the same.
-pub(crate) fn nothing_found_hint(skipped: &[NotSearched], show_hidden: bool, flat: bool) -> String {
+/// Why Compare panes knows nothing of some folders that both panes have, and what finds out where something does.
+pub(crate) fn not_compared_note(alike: Alike) -> String {
+    let folders = alike.uncompared;
+    if alike.left_out {
+        return plural_sentence(
+            folders,
+            // For translators: “Subfolders too” is the option of that name.
+            "{n} folder wasn't compared: “Subfolders too” leaves out links and the folders that searches skip.",
+            "{n} folders weren't compared: “Subfolders too” leaves out links and the folders that searches skip.",
+            &[],
+        );
+    }
+    if alike.out_of_reach {
+        return plural_sentence(
+            folders,
+            // For translators: “Folder sizes” is the command of that name.
+            "{n} folder wasn't compared, as its size isn't known here or there. “Folder sizes” measures it.",
+            "{n} folders weren't compared, as their sizes aren't known here or there. “Folder sizes” measures them.",
+            &[],
+        );
+    }
+    plural_sentence(
+        folders,
+        // For translators: “Subfolders too” is the option of that name.
+        "{n} folder wasn't compared, as its size isn't known here or there. “Subfolders too” looks inside it.",
+        "{n} folders weren't compared, as their sizes aren't known here or there. “Subfolders too” looks inside them.",
+        &[],
+    )
+}
+
+/// How much of what a search didn't look inside is told by name: Settings has dozens of kinds of files to begin with.
+const NAMES: usize = 4;
+
+/// What a search that found nothing says under its title, in whole sentences: what it left out, what of the rest it
+/// didn't look `inside`, that hidden files weren't searched (unless they were) and, for a search by name, that filters
+/// work too. The grid says the same.
+pub(crate) fn nothing_found_hint(
+    skipped: &[NotSearched],
+    inside: &[NotSearched],
+    show_hidden: bool,
+    flat: bool,
+) -> String {
     let mut hint = Vec::new();
     if !skipped.is_empty() {
         let names: Vec<SharedString> = skipped.iter().map(not_searched).collect();
         hint.push(t!("Skipped: {names}.", names = i18n::list(&names)));
+    }
+    if !inside.is_empty() {
+        let names: Vec<SharedString> = inside.iter().take(NAMES).map(not_searched).collect();
+        let names = i18n::list_with_more(&names, inside.len());
+        // For translators: the folders and files whose names were searched, and not what is written in them, in a list
+        // such as "what .gitignore files list, dist, build, bin and 40 more".
+        hint.push(t!("Not looked inside: {names}.", names = names));
     }
     if !show_hidden {
         hint.push(t!("Hidden files weren't searched."));
@@ -831,6 +874,16 @@ pub(crate) fn nothing_found_hint(skipped: &[NotSearched], show_hidden: bool, fla
         hint.push(t!("Filters work too: ext:pdf, size:>10mb, dm:7d."));
     }
     i18n::join(&hint, i18n::Separator::Sentence)
+}
+
+/// What the button of a search that found nothing says of Show hidden items: it isn't for that search alone. The grid
+/// says the same.
+pub(crate) fn hidden_everywhere() -> SharedString {
+    // For translators: the tip of the button "Show hidden items". {0} is the key that turns it off, such as Ctrl+H.
+    keyed(
+        "In every folder, until you turn it off again ({0})",
+        &[&actions::ToggleHidden],
+    )
 }
 
 /// One thing a search left out, as the hint lists it: a name or a wildcard as Settings has it, or what .gitignore
@@ -871,8 +924,8 @@ impl Waking {
 
 #[cfg(test)]
 mod tests {
-    use super::{no_differences_note, nothing_found_hint};
-    use crate::explorer::NotSearched;
+    use super::{no_differences_words, nothing_found_hint};
+    use crate::explorer::{Alike, NotSearched};
     use crate::testing;
     use glint_model::format::plural;
     use glint_model::i18n::{Language, speaking};
@@ -882,27 +935,48 @@ mod tests {
     #[test]
     fn no_differences_counts_the_matching_items_in_the_languages_own_forms() {
         let _guard = testing::lock();
-        let english = |same| speaking(Language::En, || no_differences_note(same));
+        let words = |same, uncompared, left_out| {
+            no_differences_words(Alike {
+                same,
+                uncompared,
+                left_out,
+                out_of_reach: false,
+            })
+        };
+        let english = |same| speaking(Language::En, || words(same, 0, false).1);
         assert_eq!(english(1), "The item matches the other pane.");
         assert_eq!(english(4), "All 4 items match the other pane.");
         assert_eq!(english(1204), "All 1,204 items match the other pane.");
-        let (said, two) = speaking(Language::Ar, || (no_differences_note(2), plural(2, "item")));
+        let (said, two) = speaking(Language::Ar, || (words(2, 0, true).1, plural(2, "item")));
         assert!(said.contains(&two), "{said}");
+        // Bug: folders of the same name were said to match, though nobody knew how much was in them.
+        let (title, note) = speaking(Language::En, || words(4, 2, false));
+        assert_eq!(title, "No differences found");
+        assert!(
+            note.starts_with("2 folders weren't compared, as their sizes aren't known"),
+            "{note}"
+        );
+        // Those that "Subfolders too" leaves out aren't said to need it.
+        let (_, note) = speaking(Language::En, || words(4, 1, true));
+        assert!(
+            note.starts_with("1 folder wasn't compared: “Subfolders too” leaves"),
+            "{note}"
+        );
     }
 
     #[test]
     fn a_fruitless_search_lists_what_it_skipped_as_one_list_in_the_interfaces_language() {
         let _guard = testing::lock();
         let skipped = ["node_modules", ".git", "target"].map(|name| NotSearched::Named(name.into()));
-        let english = speaking(Language::En, || nothing_found_hint(&skipped, false, false));
+        let english = speaking(Language::En, || nothing_found_hint(&skipped, &[], false, false));
         assert_eq!(
             english,
             "Skipped: node_modules, .git and target. Hidden files weren't searched. Filters work too: ext:pdf, \
              size:>10mb, dm:7d."
         );
-        assert_eq!(speaking(Language::En, || nothing_found_hint(&[], true, true)), "");
+        assert_eq!(speaking(Language::En, || nothing_found_hint(&[], &[], true, true)), "");
         // Chinese joins a list with its own comma and its own "and".
-        let chinese = speaking(Language::ZhHans, || nothing_found_hint(&skipped, true, true));
+        let chinese = speaking(Language::ZhHans, || nothing_found_hint(&skipped, &[], true, true));
         assert!(chinese.contains("node_modules、.git 和 target"), "{chinese}");
     }
 
@@ -912,9 +986,21 @@ mod tests {
     fn what_gitignore_files_list_is_said_in_the_interfaces_language() {
         let _guard = testing::lock();
         let skipped = [NotSearched::Named("node_modules".into()), NotSearched::GitIgnored];
-        let english = speaking(Language::En, || nothing_found_hint(&skipped, true, true));
+        let english = speaking(Language::En, || nothing_found_hint(&skipped, &[], true, true));
         assert_eq!(english, "Skipped: node_modules and what .gitignore files list.");
-        let pseudo = speaking(Language::Pseudo, || nothing_found_hint(&skipped, true, true));
+        // What only the search inside files left out has a sentence of its own, as its name was searched.
+        let mut inside = vec![NotSearched::GitIgnored, NotSearched::Named("packages".into())];
+        assert_eq!(
+            speaking(Language::En, || nothing_found_hint(&skipped[..1], &inside, true, true)),
+            "Skipped: node_modules. Not looked inside: what .gitignore files list and packages."
+        );
+        // There can be dozens, of which the first few are named.
+        inside.extend(["bin", "obj", "*.svg", "*.log"].map(|name| NotSearched::Named(name.into())));
+        assert_eq!(
+            speaking(Language::En, || nothing_found_hint(&[], &inside, true, true)),
+            "Not looked inside: what .gitignore files list, packages, bin, obj and 2 more."
+        );
+        let pseudo = speaking(Language::Pseudo, || nothing_found_hint(&skipped, &[], true, true));
         assert!(pseudo.contains("node_modules"), "{pseudo}");
         assert!(!pseudo.contains("what .gitignore files list"), "{pseudo}");
     }

@@ -1,18 +1,26 @@
 //! The commands Ctrl+K lists for what the window shows, group by group: find and view, tabs, panes, files, edits,
 //! the basket and the app.
 
-use super::files::{custom_commands, inspect_and_clean, marks, marks_files, share_and_files, to_the_other_pane, tools};
-use super::{Change, Closed, Command, Inputs, Kind, Listing, Run, WorkspaceDo, shortcut_of};
+use super::files::{
+    custom_commands, goes_elsewhere, inspect_and_clean, keywords, marks, marks_files, share_and_files,
+    to_the_other_pane, tools,
+};
+use super::{Change, Closed, Command, Inputs, Kind, Listing, Preview, Run, SEND_TO_FOLDER, WorkspaceDo, shortcut_of};
 use crate::actions;
-use crate::components::menus::MenuEvent;
 use crate::components::menus::kinds::{can_rotate, on_a_drive, shared_by};
+use crate::components::menus::{MenuEvent, reselect_label};
+use crate::components::plugin_pages::ways;
+use crate::components::style::is_studio_in;
 use crate::explorer::{QuarterTurn, is_disk_image};
 use crate::kit::prelude::*;
 use crate::{i18n, notices, t};
+use glint_model::aware::Algo;
 use glint_model::entries::{SortKey, is_closed};
+use glint_model::format::format_date_shared;
 use glint_model::grid::{TILE_SIZES, TileSize};
 use glint_model::groups::{GROUP_BYS, GroupBy};
 use glint_model::location::{self, Location};
+use glint_model::num::nearest_f64;
 use glint_model::paths::into_text;
 use glint_model::store::{PreviewPlace, Theme};
 use std::path::PathBuf;
@@ -27,6 +35,8 @@ pub(super) enum Shape {
     Grid,
     /// In columns.
     Columns,
+    /// The disk usage map or Time Machine stands in the files' place: each view leads back to them.
+    Covered,
 }
 
 /// Get access, Find, the Recycle Bin's selection, folder sizes, the list or grid, disk usage and Time Machine.
@@ -86,18 +96,28 @@ pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: 
         ),
     );
     push(
-        matches!(shape, Shape::Grid | Shape::Columns),
+        matches!(shape, Shape::Grid | Shape::Columns | Shape::Covered),
         Command::action("view-list", t!("Show as a list"), I::List, || {
             Box::new(actions::ListView)
         }),
     );
     push(
-        matches!(shape, Shape::List | Shape::Columns),
+        matches!(shape, Shape::List | Shape::Columns | Shape::Covered),
         Command::action(
             "view-grid",
             t!("Show as a grid, with thumbnails"),
             I::LayoutGrid,
             || Box::new(actions::GridView),
+        ),
+    );
+    push(
+        // The columns of a search and of the Recycle Bin are always the same.
+        shape == Shape::List && !inputs.listing.finding && !bin,
+        Command::action(
+            "choose-columns",
+            t!("Choose the list's columns…"),
+            I::Columns3Cog,
+            || Box::new(actions::ChooseColumns),
         ),
     );
     sort_rows(shape, push);
@@ -126,7 +146,7 @@ pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: 
 fn sort_rows(shape: Shape, push: &mut impl FnMut(bool, Command)) {
     use IconName as I;
     push(
-        matches!(shape, Shape::List | Shape::Grid),
+        matches!(shape, Shape::List | Shape::Grid | Shape::Covered),
         Command::action("view-columns", t!("Show in columns"), I::Columns3, || {
             Box::new(actions::ColumnsView)
         }),
@@ -214,7 +234,7 @@ pub(super) fn toggles_and_navigation(inputs: &Inputs, in_folder: bool, push: &mu
         ),
     );
     push(
-        inputs.tab.is_some() && !inputs.listing.finding && !inputs.listing.in_archive && !inputs.path.is_this_pc(),
+        inputs.tab.is_some() && !inputs.listing.finding && !inputs.listing.in_archive && !inputs.path.is_page(),
         Command::action(
             "freeze-order",
             t!("Freeze order: keep this folder's list where it is while files change, or sort it again"),
@@ -239,21 +259,21 @@ pub(super) fn toggles_and_navigation(inputs: &Inputs, in_folder: bool, push: &mu
         true,
         Command::action(
             "preview",
-            if inputs.look.preview.is_some() {
-                t!("Hide preview pane")
-            } else {
+            if inputs.look.preview == Preview::Hidden {
                 t!("Show preview pane")
+            } else {
+                t!("Hide preview pane")
             },
             I::PanelRight,
             || Box::new(actions::TogglePreview),
         ),
     );
     let (words, glyph) = match inputs.look.preview {
-        Some(PreviewPlace::Sidebar) => (t!("Move the preview beside the files"), I::PanelRight),
+        Preview::At(PreviewPlace::Sidebar) => (t!("Move the preview beside the files"), I::PanelRight),
         _ => (t!("Move the preview to the sidebar"), I::PanelLeft),
     };
     push(
-        inputs.look.preview.is_some(),
+        matches!(inputs.look.preview, Preview::At(_)),
         Command::action("move-preview", words, glyph, || Box::new(actions::MovePreview)),
     );
     push(
@@ -327,6 +347,11 @@ pub(super) fn places_and_windows(inputs: &Inputs, bin: bool, push: &mut impl FnM
             Location::Place(Spot::RecycleBin),
         ),
     );
+    for way in ways(&inputs.plugins) {
+        let mut command = Command::go(way.place.text(), way.name.clone(), way.icon, way.to());
+        command.detail = Some(way.about.clone());
+        push(inputs.path != way.to(), command);
+    }
     push(
         true,
         Command::new(
@@ -430,11 +455,11 @@ pub(super) fn pane_commands(inputs: &Inputs, in_folder: bool, place: &Place, pus
         } else {
             t!(
                 "Group by {label}: headers in the list",
-                label = i18n::translate(spec.label).to_lowercase()
+                label = i18n::translate(spec.label)
             )
         };
         push(
-            true,
+            lists_files(inputs),
             Command::change(
                 format!("group-{}", format!("{:?}", spec.by).to_lowercase()),
                 label,
@@ -552,6 +577,12 @@ pub(super) fn file_commands(
     for command in to_the_other_pane(inputs, place) {
         push(true, command);
     }
+    push(
+        goes_elsewhere(inputs, place).is_some(),
+        Command::action(SEND_TO_FOLDER, t!("Move or copy to a folder"), I::FolderOutput, || {
+            Box::new(actions::SendToFolder)
+        }),
+    );
     item_commands(inputs, place, push);
     for command in marks(inputs, place, labels) {
         push(true, command);
@@ -560,15 +591,26 @@ pub(super) fn file_commands(
         push(true, command);
     }
     push(
-        in_folder,
-        Command::action("copy-path", t!("Copy this folder's path"), I::ClipboardCopy, || {
-            Box::new(actions::CopyPath)
-        }),
+        inputs.selection.chosen && !place.bin || in_folder && !inputs.listing.finding,
+        Command::action(
+            "copy-path",
+            // The action copies the selection's paths, and the folder's only while nothing is selected.
+            match inputs.selected.len() {
+                0 => t!("Copy this folder's path"),
+                1 => t!("Copy path"),
+                _ => t!("Copy paths"),
+            },
+            I::ClipboardCopy,
+            || Box::new(actions::CopyPath),
+        ),
     );
     for command in tools(inputs, place) {
         push(true, command);
     }
     for command in custom_commands(inputs, place) {
+        push(true, command);
+    }
+    for command in keywords(&inputs.plugins) {
         push(true, command);
     }
 }
@@ -625,10 +667,7 @@ fn item_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Com
             ),
         );
         push(
-            !one.dir
-                && !inputs.listing.in_archive
-                && !place.closed_items
-                && glint_core::checksums::is_sums_file(&one.name),
+            !one.dir && !inputs.listing.in_archive && !place.closed_items && Algo::of_sums_file(&one.name).is_some(),
             menu(
                 "check-sums",
                 t!("Check files in this folder"),
@@ -652,12 +691,98 @@ fn item_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Com
     }
 }
 
-/// Pin, select, rename and what New makes.
-pub(super) fn edit_commands(inputs: &Inputs, in_folder: bool, writable: bool, push: &mut impl FnMut(bool, Command)) {
+/// What selects items.
+fn select_commands(inputs: &Inputs, push: &mut impl FnMut(bool, Command)) {
     use IconName as I;
-    let pinned = inputs.pinned.contains(&inputs.path);
+    let lists = lists_files(inputs);
     push(
-        in_folder,
+        lists,
+        Command::change(
+            "invert-selection",
+            t!("Invert selection"),
+            I::ListChecks,
+            Change::InvertSelection,
+        ),
+    );
+    push(
+        lists,
+        Command::action("select-all", t!("Select all"), I::ListChecks, || {
+            Box::new(actions::SelectAll)
+        }),
+    );
+    push(
+        inputs.selection.groups,
+        Command::change(
+            "select-group",
+            t!("Select the whole group"),
+            I::ListChecks,
+            Change::SelectGroup,
+        ),
+    );
+    push(
+        lists,
+        Command::action("select-newest", t!("Go to the newest item"), I::Clock, || {
+            Box::new(actions::SelectNewest)
+        }),
+    );
+    if let Some(count) = inputs.selection.can_reselect {
+        push(
+            true,
+            Command::action("reselect", reselect_label(count), I::ListChecks, || {
+                Box::new(actions::Reselect)
+            }),
+        );
+    }
+}
+
+/// The item menu's Rename, Cut, Copy and Delete, and the batch rename.
+fn selection_commands(inputs: &Inputs, place: &Place, makes: bool, push: &mut impl FnMut(bool, Command)) {
+    use IconName as I;
+    let several = inputs.selected.len() > 1;
+    let files = inputs.selection.chosen && !place.bin;
+    let change = files && !inputs.listing.in_archive && !place.closed_items && !place.shares.chosen;
+    push(
+        change && !several,
+        Command::action("rename", t!("Rename"), I::PenLine, || Box::new(actions::Rename)),
+    );
+    push(
+        // Several items are renamed wherever they are listed, and a folder's own items in the folder.
+        makes || change && several,
+        Command::action(
+            "batch-rename",
+            // What `Explorer::batch_rename` opens with: the selection when it is several items, else the folder's.
+            if several {
+                t!("Rename the selected items")
+            } else {
+                t!("Rename items in this folder")
+            },
+            I::PenLine,
+            || Box::new(actions::BatchRename),
+        ),
+    );
+    push(
+        change,
+        Command::action("cut", t!("Cut"), I::Scissors, || Box::new(actions::Cut)),
+    );
+    push(
+        files,
+        Command::action("copy", t!("Copy"), I::Copy, || Box::new(actions::Copy)),
+    );
+    push(
+        change,
+        Command::action("delete", t!("Delete"), I::Trash, || Box::new(actions::Delete)),
+    );
+}
+
+/// Pin, select, rename, copy, delete, and what New makes.
+pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Command)) {
+    use IconName as I;
+    // Things can be made in the folder shown.
+    let makes = place.writable() && !inputs.listing.finding && !place.shut();
+    let mut pins = inputs.pinned.iter().chain(&inputs.pinned_files);
+    let pinned = pins.any(|pin| *pin == inputs.path);
+    push(
+        place.in_folder,
         Command::change(
             "pin",
             if pinned {
@@ -669,43 +794,16 @@ pub(super) fn edit_commands(inputs: &Inputs, in_folder: bool, writable: bool, pu
             Change::TogglePin(inputs.path.clone()),
         ),
     );
+    select_commands(inputs, push);
+    selection_commands(inputs, place, makes, push);
     push(
-        in_folder || inputs.listing.finding,
-        Command::change(
-            "invert-selection",
-            t!("Invert selection"),
-            I::ListChecks,
-            Change::InvertSelection,
-        ),
-    );
-    push(
-        in_folder || inputs.listing.finding,
-        Command::action("select-all", t!("Select all"), I::ListChecks, || {
-            Box::new(actions::SelectAll)
-        }),
-    );
-    push(
-        writable && !inputs.listing.finding && !inputs.closed.shut,
-        Command::action(
-            "batch-rename",
-            // What `Explorer::batch_rename` opens with: the selection when it is several items, else the folder's.
-            if inputs.selected.len() > 1 {
-                t!("Rename the selected items")
-            } else {
-                t!("Rename items in this folder")
-            },
-            I::PenLine,
-            || Box::new(actions::BatchRename),
-        ),
-    );
-    push(
-        writable && !inputs.listing.finding && !inputs.closed.shut,
+        makes,
         Command::action("new-folder", t!("New folder"), I::FolderPlus, || {
             Box::new(actions::NewFolder)
         }),
     );
     push(
-        writable && !inputs.listing.finding && !inputs.closed.shut,
+        makes,
         menu(
             "new-file",
             t!("New text document"),
@@ -715,7 +813,7 @@ pub(super) fn edit_commands(inputs: &Inputs, in_folder: bool, writable: bool, pu
     );
     for (ext, name) in &inputs.new_kinds {
         push(
-            writable && !inputs.listing.finding && !inputs.closed.shut,
+            makes,
             menu(
                 &format!("new-{ext}"),
                 t!("New {kind}", kind = name),
@@ -725,7 +823,11 @@ pub(super) fn edit_commands(inputs: &Inputs, in_folder: bool, writable: bool, pu
         );
     }
     push(
-        writable && !inputs.listing.finding && !inputs.closed.shut,
+        makes,
+        Command::action("paste", t!("Paste"), I::ClipboardPaste, || Box::new(actions::Paste)),
+    );
+    push(
+        makes,
         Command::new(
             "paste-queued",
             t!("Paste with the copy queue: pause, resume, and each copy checked"),
@@ -750,19 +852,18 @@ fn basket_rows(inputs: &Inputs, writable: bool, place: &Place, push: &mut impl F
             || Box::new(actions::ToggleBasket),
         ),
     );
-    push(
-        inputs.selection.chosen && !inputs.listing.in_archive,
-        Command::new(
-            "add-to-basket",
-            t!("Add to basket: gather the selection to move, copy, zip or rename together"),
-            I::Package,
-            Kind::Action,
-            // The basket holds its items as text.
-            Run::Menu(MenuEvent::BasketAdd {
-                paths: inputs.selected.iter().map(into_text).collect(),
-            }),
-        ),
+    let mut add = Command::new(
+        "add-to-basket",
+        t!("Add to basket: gather the selection to move, copy, zip or rename together"),
+        I::Package,
+        Kind::Action,
+        // The basket holds its items as text.
+        Run::Menu(MenuEvent::BasketAdd {
+            paths: inputs.selected.iter().map(into_text).collect(),
+        }),
     );
+    add.shortcut = shortcut_of(|| Box::new(actions::AddToBasket));
+    push(inputs.selection.chosen && !inputs.listing.in_archive, add);
     // Its drawer calls these "Zip" or "Move here". Here they stand among the selection's own commands, so each says that
     // it is the basket's.
     let holds = inputs.basket > 0;
@@ -851,8 +952,8 @@ pub(super) fn basket_and_properties(
         );
     }
     push(
-        // A server has none, but what it shares does.
-        writable || (place.shares.listed && inputs.selection.chosen),
+        // A server has none, nor a place such as Recent, but what they list does.
+        writable || inputs.selection.chosen && !place.bin && !inputs.listing.in_archive,
         Command::action("properties", t!("Properties"), I::Info, || {
             Box::new(actions::Properties)
         }),
@@ -912,7 +1013,7 @@ fn wallpaper_rows(inputs: &Inputs, push: &mut impl FnMut(bool, Command)) {
     );
 }
 
-/// Undo, Settings, shortcuts, remote connections and workspaces.
+/// Undo, Redo, Settings, shortcuts, remote connections and workspaces.
 pub(super) fn app_commands(inputs: &Inputs, push: &mut impl FnMut(bool, Command)) {
     use IconName as I;
     if let Some(what) = &inputs.undo {
@@ -923,10 +1024,38 @@ pub(super) fn app_commands(inputs: &Inputs, push: &mut impl FnMut(bool, Command)
             }),
         );
     }
+    for (nth, step) in inputs.undo_earlier.iter().enumerate() {
+        let label = notices::undo::command(&step.what);
+        let when = format_date_shared(step.at, inputs.now, i18n::language());
+        let item = step.first.as_deref().filter(|&name| !label.contains(name));
+        let run = Run::Undo(step.id);
+        let mut undo = Command::new(format!("undo-{}", step.id.0), label, I::Undo2, Kind::Action, run);
+        undo.detail = Some(i18n::join(&[item.unwrap_or_default(), &when], i18n::Separator::Dot).into());
+        // They stay in this order, behind the one that Ctrl+Z takes back.
+        undo.weight = -nearest_f64(nth + 1);
+        undo.search_only = true;
+        push(true, undo);
+    }
+    if let Some(what) = &inputs.redo {
+        let mut redo = Command::action("redo", t!("Redo"), I::Redo2, || Box::new(actions::Redo));
+        redo.detail = Some(notices::undo::done(what));
+        push(true, redo);
+    }
     push(
         true,
         Command::action("settings", t!("Settings"), I::Settings, || {
             Box::new(actions::OpenSettings)
+        }),
+    );
+    push(
+        true,
+        Command::action("themes", t!("Themes"), I::Palette, || Box::new(actions::OpenThemes)),
+    );
+    // Once it is here, its page is among those of the plugins.
+    push(
+        !is_studio_in(&inputs.plugins),
+        Command::action("theme-studio", t!("Theme Studio"), I::Paintbrush, || {
+            Box::new(actions::OpenStudio)
         }),
     );
     push(
@@ -937,8 +1066,26 @@ pub(super) fn app_commands(inputs: &Inputs, push: &mut impl FnMut(bool, Command)
     );
     push(
         true,
+        Command::action("explorers-pins", t!("Add File Explorer's pins"), I::Pin, || {
+            Box::new(actions::AddExplorersPins)
+        }),
+    );
+    push(
+        true,
         Command::action("shortcuts", t!("Keyboard shortcuts"), I::Keyboard, || {
             Box::new(actions::ShowShortcuts)
+        }),
+    );
+    push(
+        true,
+        Command::action("plugins", t!("Plugin marketplace"), I::Blocks, || {
+            Box::new(actions::OpenPlugins)
+        }),
+    );
+    push(
+        true,
+        Command::action("make-plugin", t!("Make a plugin"), I::Hammer, || {
+            Box::new(actions::MakePlugin)
         }),
     );
     push(
@@ -951,6 +1098,12 @@ pub(super) fn app_commands(inputs: &Inputs, push: &mut impl FnMut(bool, Command)
             Run::AddRemote,
         ),
     );
+    workspace_commands(inputs, push);
+}
+
+/// The window as it is now, kept under a name, and those kept before.
+fn workspace_commands(inputs: &Inputs, push: &mut impl FnMut(bool, Command)) {
+    use IconName as I;
     push(
         true,
         Command::new(
@@ -1023,6 +1176,11 @@ pub(super) struct Place {
     pub(super) closed: Closed,
     /// The other pane's folder, when things can go into it.
     pub(super) other: Option<Location>,
+}
+
+/// Whether files are listed: a folder's, a place's or a search's. This PC and the pages of plugins have none.
+pub(super) fn lists_files(inputs: &Inputs) -> bool {
+    !inputs.path.is_page() || inputs.listing.finding
 }
 
 impl Place {

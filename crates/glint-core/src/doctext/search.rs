@@ -24,6 +24,8 @@ pub struct DocSearch {
     pub matching: MatchOptions,
     /// Globs of files and folders to leave out. Ignored when `everything` is set.
     pub exclusions: Vec<String>,
+    /// Hidden files and folders too, less the exclusions.
+    pub hidden: bool,
     /// Searching again without skipping anything, so hidden files, what .gitignore files list and the exclusions count
     /// too.
     pub everything: bool,
@@ -161,6 +163,15 @@ fn read_all(queue: mpsc::Receiver<PathBuf>, run: u64, found: &mpsc::SyncSender<D
     failed.into_inner()
 }
 
+/// The lines of a document, each with its number among those at its place: the first line of page 3, the second.
+pub(super) fn counted_by_place(lines: &Lines) -> impl Iterator<Item = (usize, &str, &str)> {
+    let places = lines.chunk_by(|(one, _), (next, _)| one == next);
+    places.flat_map(|lines| {
+        let lines = lines.iter().enumerate();
+        lines.map(|(i, (label, text))| (i + 1, label.as_str(), text.as_str()))
+    })
+}
+
 /// A line of a document that matched: its number, the place in the document as its label ("p. 3"; none for a
 /// plain text file's line, which the window then shows by its number), and the hits, byte ranges of `text`.
 pub(super) fn text_match(
@@ -176,6 +187,7 @@ pub(super) fn text_match(
         text: Some(format!("{text}\n")),
         line_number: Some(line as u64),
         hits: spans.to_vec(),
+        first: spans.first().map(|&(start, end)| start..end),
         label: (!label.is_empty()).then(|| label.to_string()),
     }
 }
@@ -205,10 +217,10 @@ pub fn search(
             if !current(run) {
                 break;
             }
-            for (i, (label, text)) in document.lines.iter().enumerate() {
+            for (line, label, text) in counted_by_place(&document.lines) {
                 let spans: Vec<_> = pattern.find_iter(text).map(|m| (m.start(), m.end())).collect();
                 if !spans.is_empty() {
-                    batch.push(text_match(&document.path, i + 1, label, text, &spans));
+                    batch.push(text_match(&document.path, line, label, text, &spans));
                     matches += 1;
                     if matches >= max {
                         break;

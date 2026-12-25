@@ -3,12 +3,24 @@
 
 use super::{
     Arc, ContentPoint, Context, DRAG_AFTER, FileEntry, FileGrid, FileGridEvent, Instant, MARQUEE_AFTER, MARQUEE_EDGE,
-    MARQUEE_TICK, Marquee, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuf, PinchEvent,
-    Pixels, Point, Press, ScrollEvent, Window, i18n, is_archive_file, is_archived, is_recycled, marquee_hits,
-    nearest_f32, scrub,
+    Marquee, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuf, PinchEvent, Pixels, Point,
+    Press, ScrollEvent, Window, is_archive_file, is_archived, is_recycled, marquee_hits, nearest_f32, scrub,
 };
+use crate::components::file_list::pointer::EDGE_ROWS;
+use crate::components::file_list::{goes_up, open_pressed};
+use crate::frames::each_frame;
+use glint_model::paths::into_text;
+use std::time::Duration;
 
 impl FileGrid {
+    /// Selects the item `path` as well, or takes it out of the selection, as Ctrl and a click on its tile do.
+    pub(super) fn pick(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.activate_pane(cx);
+        self.explorer
+            .update(cx, |explorer, cx| explorer.toggle_selected(path, cx));
+    }
+
     /// A press on tile `index`, and the double-click that opens.
     pub(super) fn tile_down(
         &mut self,
@@ -65,9 +77,8 @@ impl FileGrid {
                     narrow_to: keep.then(|| entry.path.clone()),
                 });
                 self.sync_busy();
-                if event.click_count == 2 {
-                    self.explorer
-                        .update(cx, |explorer, cx| explorer.open_entry(&entry, cx).detach());
+                if window.clicks_on(into_text(&entry.path), event.click_count) == 2 {
+                    open_pressed(&self.explorer, &entry, event.modifiers, window, cx);
                 }
             }
             MouseButton::Navigate(_) => {}
@@ -129,7 +140,7 @@ impl FileGrid {
     }
 
     /// A press on the empty part: without Ctrl or Shift it clears the selection, and dragging draws a marquee that
-    /// selects what it covers, added to what was selected with Ctrl.
+    /// selects what it covers, added to what was selected with Ctrl or Shift.
     pub(super) fn background_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.dragging = None;
         window.focus(&self.focus, cx);
@@ -137,17 +148,15 @@ impl FileGrid {
         if event.button == MouseButton::Middle {
             self.middle_down(None, event.position, window, cx);
         }
-        if event.button != MouseButton::Left {
+        if event.button != MouseButton::Left || goes_up(&self.explorer, event, window, cx) {
             return;
         }
-        if !event.modifiers.control && !event.modifiers.shift {
-            self.explorer.update(cx, |explorer, cx| explorer.select_only(None, cx));
-        }
-        let base = if event.modifiers.control {
+        let base = if event.modifiers.control || event.modifiers.shift {
             self.snapshot(cx)
                 .map(|(_, selection)| selection.iter().map(Path::to_path_buf).collect())
                 .unwrap_or_default()
         } else {
+            self.explorer.update(cx, |explorer, cx| explorer.select_only(None, cx));
             Vec::new()
         };
         self.marquee = Some(Marquee {
@@ -158,14 +167,7 @@ impl FileGrid {
             last: None,
         });
         // Held near the top or bottom, the body scrolls, and what comes into view is covered too.
-        self.marquee_scroll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(MARQUEE_TICK).await;
-                if this.update(cx, FileGrid::marquee_scroll_tick).is_err() {
-                    break;
-                }
-            }
-        }));
+        self.marquee_scroll = Some(each_frame(FileGrid::scroll_at_edge, window, cx));
         self.sync_busy();
     }
 
@@ -203,7 +205,7 @@ impl FileGrid {
     }
 
     /// Selects what the marquee covers now: the tiles under its rectangle, with what was selected at the start when
-    /// Ctrl was held. The first tile it covers is the anchor, the last the focus.
+    /// Ctrl or Shift was held. The first tile it covers is the anchor, the last the focus.
     fn marquee_apply(&mut self, cx: &mut Context<Self>) {
         let (Some(metrics), Some((rows, _))) = (self.metrics, self.snapshot(cx)) else {
             return;
@@ -212,15 +214,13 @@ impl FileGrid {
             return;
         };
         let (a, b) = (marquee.start, self.content_point(marquee.pointer));
-        // Tiles run from the right in Arabic: the columns are counted from there.
-        let rtl = i18n::is_rtl();
-        let mirrored = |p: ContentPoint| ContentPoint {
-            x: if rtl { metrics.content_w - p.x } else { p.x },
+        let along = |p: ContentPoint| ContentPoint {
+            x: metrics.left_of(p.x, 0.),
             y: p.y,
         };
         let hits = marquee_hits(
-            mirrored(a),
-            mirrored(b),
+            along(a),
+            along(b),
             rows.len(),
             metrics.row_height,
             metrics.cols,
@@ -244,8 +244,8 @@ impl FileGrid {
         });
     }
 
-    /// Every so often while a marquee is held near the top or bottom: scroll that way by half a row.
-    fn marquee_scroll_tick(&mut self, cx: &mut Context<Self>) {
+    /// One step of the grid scrolling under a marquee that is held near the top or bottom.
+    fn scroll_at_edge(&mut self, since: Duration, _: &mut Window, cx: &mut Context<Self>) {
         let (Some(metrics), Some(marquee)) = (self.metrics, &self.marquee) else {
             return;
         };
@@ -266,7 +266,8 @@ impl FileGrid {
         let rows = self.snapshot(cx).map_or(0, |(rows, _)| rows.len());
         let content = nearest_f32(rows.div_ceil(metrics.cols.max(1))) * metrics.row_height;
         let most = (content - f32::from(body.size.height)).max(0.0);
-        let to = (self.scroll_top() + step * metrics.row_height / 2.0).clamp(0.0, most);
+        let by = step * metrics.row_height * EDGE_ROWS * since.as_secs_f32();
+        let to = (self.scroll_top() + by).clamp(0.0, most);
         if (to - self.scroll_top()).abs() > f32::EPSILON {
             self.set_scroll_top(to);
             self.marquee_apply(cx);
@@ -325,16 +326,16 @@ impl FileGrid {
         cx.emit(FileGridEvent::DragStart { paths, from_archive });
     }
 
-    /// A button went up anywhere: a press on a multi-selection that wasn't a drag narrows to its item, and a
-    /// marquee ends.
-    pub(super) fn pointer_released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    /// A button went up anywhere: a press on a multi-selection that wasn't a drag narrows to its item, a pen's second one
+    /// on a name renames, and a marquee ends.
+    pub(super) fn pointer_released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
             return;
         }
         if self.marquee.as_ref().is_some_and(|marquee| marquee.shown) {
             self.marquee_apply(cx);
         }
-        let narrow = self.press.take().and_then(|press| press.narrow_to);
+        let press = self.press.take();
         let had_marquee = self.marquee.is_some();
         self.marquee = None;
         self.marquee_scroll = None;
@@ -342,10 +343,12 @@ impl FileGrid {
         if had_marquee {
             cx.notify();
         }
-        if let Some(path) = narrow {
+        let Some(press) = press else { return };
+        if let Some(path) = press.narrow_to {
             self.explorer
                 .update(cx, |explorer, cx| explorer.select_only(Some(path.as_path()), cx));
         }
+        self.name_click.update(cx, |click, cx| click.release(window, cx));
     }
 
     /// Ctrl+wheel over the grid: bigger tiles (wheel up, away from you, as in Explorer) or smaller ones, and out

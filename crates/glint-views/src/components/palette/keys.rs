@@ -1,4 +1,5 @@
-//! The keys that work inside the palette: the arrows through the results, Enter to take one, Escape to give up.
+//! The keys that work inside the palette: the arrows through the results, Enter to take one (with Ctrl in a new
+//! tab, or to copy instead of moving), Escape to give up.
 //!
 //! Bound here, not in `actions::BINDINGS`: they only mean something while the palette has the focus, and the
 //! shortcut sheet lists commands, not what a text field does with Tab. Each names the palette's key context
@@ -16,7 +17,9 @@ actions!(
         PaletteUp,
         /// Enter: take the highlighted result.
         PaletteAccept,
-        /// Escape, or Ctrl+K again: close.
+        /// Ctrl+Enter: open the highlighted folder in a new tab, or copy to it what would be moved.
+        PaletteAcceptAside,
+        /// Escape, or Ctrl+K or Ctrl+P again: close.
         PaletteCancel,
         /// Tab: nothing. The box keeps the keyboard.
         PaletteKeep,
@@ -43,8 +46,10 @@ pub(super) fn ensure_bound(cx: &mut App) {
             KeyBinding::new("down", PaletteDown, Some(context)),
             KeyBinding::new("up", PaletteUp, Some(context)),
             KeyBinding::new("enter", PaletteAccept, Some(context)),
+            KeyBinding::new("ctrl-enter", PaletteAcceptAside, Some(context)),
             KeyBinding::new("escape", PaletteCancel, Some(context)),
             KeyBinding::new("ctrl-k", PaletteCancel, Some(context)),
+            KeyBinding::new("ctrl-p", PaletteCancel, Some(context)),
             KeyBinding::new("tab", PaletteKeep, Some(context)),
         ]);
     }

@@ -11,14 +11,13 @@
 //! says what to do with its result.
 
 use super::archive_types::{
-    ArchiveFailure, ArchiveNotice, CompressFormat, Doing, OpenHow, ProgressSink, Skipped, SkippedVerb, StageProgress,
-    StagePurpose, Staged, Subject,
+    ArchiveFailure, ArchiveNotice, CompressFormat, Doing, OpenHow, ProgressSink, Promise, Skipped, SkippedVerb,
+    StageProgress, StagePurpose, Staged, Subject,
 };
 use super::errors::ArchiveError;
 use super::model::Explorer;
-use super::nav::same_item;
 use super::open::{could_not_open, open_with};
-use super::ops_types::ArchiveJob;
+use super::ops_types::{ArchiveJob, DropAction};
 use super::source::{CompressRequest, Fut, Source};
 use super::types::{ExplorerEvent, Handoff, NavOptions, TabId};
 use super::undo_types::{UndoAction, UndoWhat};
@@ -28,6 +27,7 @@ use glint_model::paths::{base_name, into_text, parent_path, same_path, server_al
 use gpui_kit::{AsyncApp, Context, Task, WeakEntity};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// One archive job in progress.
 struct Run {
@@ -289,6 +289,36 @@ pub(super) async fn extracting(
     .await
 }
 
+/// Has the files made that another program offers without a path, for Windows' file engine to copy, with progress once it
+/// takes a moment and a Stop button. What can't be had is told.
+///
+/// # Errors
+///
+/// [`ArchiveError::Cancelled`] when it was stopped; otherwise why there are none.
+pub(super) async fn fetching(
+    this: &WeakEntity<Explorer>,
+    cx: &mut AsyncApp,
+    promise: Promise,
+) -> Result<Staged, ArchiveError> {
+    let (verb, failure) = match promise {
+        Promise::Copied => (SkippedVerb::Pasted, ArchiveFailure::Paste),
+        Promise::Dropped => (SkippedVerb::Copied, ArchiveFailure::Drop),
+    };
+    let doing = Doing::Fetching(promise);
+    staging(this, cx, doing, Lane::Own, verb, failure, move |source, lane, sink| {
+        source.stage_promised(promise, lane, sink)
+    })
+    .await
+}
+
+/// Removes the staged copies in `folder`: they are done with, whether or not they went. A folder that stays is only disk
+/// space.
+pub(super) async fn unstage(source: &dyn Source, folder: &str) {
+    if let Err(error) = source.unstage(Path::new(folder)).await {
+        glint_core::crash::note(format_args!("couldn't remove the staging folder {folder}: {error}"));
+    }
+}
+
 impl Explorer {
     /// The entries of the paths in the tab, in the order of `paths` (`None` for one the tab doesn't list): its
     /// listing's and a search's results. The paths are text, so an entry whose path isn't valid Unicode is never
@@ -321,7 +351,8 @@ impl Explorer {
     /// 7z can have a `password`, which the caller asks for. Ctrl+Z takes it back.
     ///
     /// Items in an archive say the archive is read-only; items in a folder Windows keeps closed say
-    /// so. Where the archive is made outside the folder on screen, [`ArchiveNotice::Compressed`] says so.
+    /// so. Where the archive is made outside the folder on screen, or the person has turned to another item there
+    /// meanwhile, [`ArchiveNotice::Compressed`] says so.
     #[must_use = "dropping the task stops waiting for it; `.detach()` it to let it run"]
     pub fn compress(
         &mut self,
@@ -368,6 +399,7 @@ impl Explorer {
         } else {
             Subject::Many(paths.len())
         };
+        let seen = self.seen_in(tab, Path::new(&folder));
         let request = CompressRequest {
             paths,
             folder: folder.clone(),
@@ -390,50 +422,39 @@ impl Explorer {
             let Some(zip) = staged.ok().and_then(|s| s.paths.first().map(PathBuf::from)) else {
                 return;
             };
-            let navigation = this
-                .update(cx, |this, cx| {
-                    this.remember_undo(
-                        UndoWhat::Compress(into_text(zip.file_name().unwrap_or_default())),
-                        UndoAction::Recycle(vec![zip.clone()]),
-                        cx,
-                    );
-                    // The folder is the first item's, named as text like the items.
-                    let made_in = Location::parse(&folder);
-                    let shown = this
-                        .tabs
-                        .get(&tab)
-                        .is_some_and(|t| t.find.is_none() && t.location.same(&made_in));
-                    if shown {
-                        Some(this.show_in(tab, made_in, Some(vec![zip.clone()]), cx))
-                    } else {
-                        cx.emit(ExplorerEvent::Archive(ArchiveNotice::Compressed {
-                            what: subject,
-                            zip: zip.clone(),
-                        }));
-                        None
-                    }
-                })
-                .ok()
-                .flatten();
+            let showing = this.update(cx, |this, cx| {
+                this.remember_undo(
+                    UndoWhat::Compress(into_text(zip.file_name().unwrap_or_default())),
+                    UndoAction::Recycle(vec![zip.clone()]),
+                    cx,
+                );
+                // The folder is the first item's, named as text like the items.
+                this.show_made(tab, seen, Location::parse(&folder), Some(vec![zip.clone()]), cx)
+            });
+            let Ok(showing) = showing else {
+                return;
+            };
+            showing.await;
             // Named in place, like a new folder, once it is shown: not if the person has moved on meanwhile.
-            if let Some(navigation) = navigation
-                && navigation.await
-            {
-                this.update(cx, |this, cx| this.rename_made(tab, &zip, cx)).ok();
-            }
+            this.update(cx, |this, cx| {
+                if !this.rename_made(tab, &zip, cx) {
+                    cx.emit(ExplorerEvent::Archive(ArchiveNotice::Compressed { what: subject, zip }));
+                }
+            })
+            .ok();
         })
     }
 
     /// Pack archive (items dropped on a zip or a 7z): `paths` on disk added at the top of `archive`, a name already
-    /// there numbered, then the archive selected where its folder is shown. Where it isn't shown,
-    /// [`ArchiveNotice::Added`] says what was added. An add that fails or is stopped leaves the archive as it was.
+    /// there numbered, then the archive selected where its folder is shown. Where it isn't shown, or the person has turned
+    /// to another item there meanwhile, [`ArchiveNotice::Added`] says what was added. An add that fails or is stopped leaves the archive as it was.
     /// There is no undo step, since the archive is rewritten in place.
     #[must_use = "dropping the task stops waiting for it; `.detach()` it to let it run"]
     pub fn add_to_archive(&mut self, paths: Vec<PathBuf>, archive: PathBuf, cx: &mut Context<Self>) -> Task<()> {
         if paths.is_empty() {
             return Task::ready(());
         }
-        let tab = self.active_tab_id();
+        let (tab, began) = (self.active_tab_id(), Instant::now());
         // Names are only shown.
         let name_of = |path: &Path| into_text(path.file_name().unwrap_or_default());
         let what = match paths.as_slice() {
@@ -462,32 +483,29 @@ impl Explorer {
             if added.is_err() {
                 return;
             }
-            let reading = this
-                .update(cx, |this, cx| {
-                    let folder = archive.parent().unwrap_or(&archive);
-                    let reading = this.show_again(tab, folder, vec![archive.clone()], cx);
-                    if reading.is_none() {
-                        cx.emit(ExplorerEvent::Archive(ArchiveNotice::Added {
-                            what,
-                            archive: archive.clone(),
-                        }));
-                    }
-                    reading
-                })
-                .ok()
-                .flatten();
-            if let Some(reading) = reading {
+            let reading = this.update(cx, |this, cx| {
+                let folder = archive.parent().unwrap_or(&archive);
+                this.show_again(tab, folder, vec![archive.clone()], began, cx)
+            });
+            if let Ok(Some(reading)) = reading {
                 reading.await;
             }
+            this.update(cx, |this, cx| {
+                if !this.is_on(tab, &archive) {
+                    cx.emit(ExplorerEvent::Archive(ArchiveNotice::Added { what, archive }));
+                }
+            })
+            .ok();
         })
     }
 
     /// Extract here: the archive file at `path` (on disk, not in another archive) into a new folder next to it, named
     /// after it (Explorer's Extract All); a single compressed file (.gz…) comes out as the file itself. Ctrl+Z takes
-    /// it back. Shown selected where the archive is; elsewhere [`ArchiveNotice::Extracted`] offers to open it.
+    /// it back. Shown selected where the archive is; elsewhere, and where the person has turned to another item meanwhile,
+    /// [`ArchiveNotice::Extracted`] offers to open it.
     #[must_use = "dropping the task stops waiting for it; `.detach()` it to let it run"]
     pub fn extract_here(&mut self, path: &Path, cx: &mut Context<Self>) -> Task<()> {
-        let tab = self.active_tab_id();
+        let (tab, began) = (self.active_tab_id(), Instant::now());
         let path = path.to_path_buf();
         // The name is only shown.
         let name = into_text(path.file_name().unwrap_or_default());
@@ -507,44 +525,28 @@ impl Explorer {
             let Ok(staged) = staged else {
                 return;
             };
-            let navigation = this
-                .update(cx, |this, cx| {
-                    this.remember_undo(
-                        UndoWhat::Extract(name),
-                        // The folder extracted into is named as text.
-                        UndoAction::Recycle(vec![PathBuf::from(&staged.folder)]),
-                        cx,
-                    );
-                    // One file out of a .gz is shown where it is; a folder is opened.
-                    let file =
-                        staged.paths.len() == 1 && staged.paths.first().is_some_and(|p| same_path(p, &staged.folder));
-                    let here = this
-                        .tabs
-                        .get(&tab)
-                        .filter(|t| {
-                            t.find.is_none()
-                                && path
-                                    .parent()
-                                    .is_some_and(|folder| same_item(Path::new(&t.location.os_text()), folder))
-                        })
-                        .map(|t| t.location.clone());
-                    if let Some(folder) = here {
-                        Some(this.show_in(tab, folder, Some(vec![staged.folder.clone().into()]), cx))
-                    } else {
-                        cx.emit(ExplorerEvent::Archive(ArchiveNotice::Extracted {
-                            archive: path.clone(),
-                            // glint-core names what it made as text.
-                            folder: PathBuf::from(&staged.folder),
-                            file,
-                        }));
-                        None
-                    }
-                })
-                .ok()
-                .flatten();
-            if let Some(navigation) = navigation {
-                navigation.await;
+            // One file out of a .gz is shown where it is; a folder is opened.
+            let file = staged.paths.len() == 1 && staged.paths.first().is_some_and(|p| same_path(p, &staged.folder));
+            // glint-core names what it made as text.
+            let folder = PathBuf::from(&staged.folder);
+            let reading = this.update(cx, |this, cx| {
+                this.remember_undo(UndoWhat::Extract(name), UndoAction::Recycle(vec![folder.clone()]), cx);
+                this.show_again(tab, path.parent()?, vec![folder.clone()], began, cx)
+            });
+            if let Ok(Some(reading)) = reading {
+                reading.await;
             }
+            this.update(cx, |this, cx| {
+                if !this.is_on(tab, &folder) {
+                    let archive = path;
+                    cx.emit(ExplorerEvent::Archive(ArchiveNotice::Extracted {
+                        archive,
+                        folder,
+                        file,
+                    }));
+                }
+            })
+            .ok();
         })
     }
 
@@ -588,17 +590,14 @@ impl Explorer {
                 };
                 // The staged copies are named as text.
                 let copies = staged.paths.iter().map(PathBuf::from).collect();
-                let copying = this.update(cx, |this, cx| this.copy_staged(copies, target_tab, target, cx));
+                let copying = this.update(cx, |this, cx| match target_tab {
+                    Some(tab) => this.copy_staged(copies, tab, target, cx),
+                    None => Self::drop_files(copies, &target, DropAction::Copy, cx),
+                });
                 if let Ok(copying) = copying {
                     copying.await;
                 }
-                // The copies are done with, whether or not they went. A folder that stays is only disk space.
-                if let Err(error) = source.unstage(Path::new(&staged.folder)).await {
-                    glint_core::crash::note(format_args!(
-                        "couldn't remove the staging folder {}: {error}",
-                        staged.folder
-                    ));
-                }
+                unstage(&*source, &staged.folder).await;
             }
             ArchiveJob::ToClipboard { paths } => {
                 if paths.is_empty() {
@@ -655,6 +654,12 @@ impl Explorer {
     pub fn drag_released(&mut self, paths: &[String], copies: Vec<String>, cx: &mut Context<Self>) {
         self.archives.ready_drag = Some((drag_key(paths), copies));
         cx.emit(ExplorerEvent::Archive(ArchiveNotice::ReadyToDrag));
+    }
+
+    /// Forgets the copies kept by [`Explorer::drag_released`], once something was unblocked: they have the
+    /// "downloaded" mark that their archive had when they were extracted. The next drag extracts them again.
+    pub fn forget_ready_drag(&mut self) {
+        self.archives.ready_drag = None;
     }
 
     /// The drag of the extracted copies failed: says `Couldn't drag these items` with the message.

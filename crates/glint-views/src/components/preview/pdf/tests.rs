@@ -2,21 +2,21 @@
 
 mod copying;
 mod finding;
+mod passage;
 mod selecting;
 
 use super::texts::PageReader;
 use super::worker::{Bitmap, PageError, readable_size};
 use super::*;
-use crate::components::preview::tests::setup as preview_setup;
+use crate::components::preview::tests::{Env, setup as preview_setup};
 use crate::explorer::fake::file;
+use crate::testing::written::on_letter;
 use crate::testing::{self, Scratch, has};
 use glint_core::doctext::WorkerError;
 use glint_core::ocr;
-use glint_model::num::nearest_f64;
-use glint_model::page_text::{Glyph, PageText, Vector};
-use glint_model::text::is_rtl_letter;
+use glint_model::page_text::PageText;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext};
+use gpui_kit::{InputEvent as _, PlatformInput, ScrollDelta, TestAppContext, VisualTestContext};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -160,7 +160,7 @@ impl PdfText for FakeText {
         }
         let number = usize::from(page.bgra[0]);
         let words = self.pictures.iter().find(|(page, _)| *page == number);
-        Ok(saying(words.map_or("", |(_, words)| words)))
+        Ok(on_letter(words.map_or("", |(_, words)| words)))
     }
 }
 
@@ -173,7 +173,7 @@ impl PageReader for FakeText {
         lock(&self.read).push(page);
         match self.unread {
             Some(why) => Err(WorkerError::Unread(why.into())),
-            None => Ok(saying(self.pages.get(page).unwrap_or(&""))),
+            None => Ok(on_letter(self.pages.get(page).unwrap_or(&""))),
         }
     }
 }
@@ -184,27 +184,6 @@ fn texts(pages: &[&'static str]) -> FakeText {
         pages: pages.to_vec(),
         ..FakeText::default()
     }
-}
-
-/// `text` on a letter page: each line 20 high and 40 under the one before, its characters 10 wide, from 100 on.
-fn saying(text: &str) -> PageText {
-    let lines = text.lines().enumerate().map(|(n, line)| {
-        let mut words: Vec<&str> = line.split(' ').collect();
-        if line.contains(is_rtl_letter) {
-            words.reverse();
-        }
-        let mut x = 100.;
-        let word = |word: &str| {
-            let (at, width) = (
-                Vector::new(x, 100. + 40. * nearest_f64(n)),
-                10. * nearest_f64(word.chars().count()),
-            );
-            x += width + 10.;
-            Glyph::word(word.to_owned(), at, Vector::new(1., 0.), width, 20.)
-        };
-        words.into_iter().map(word).collect()
-    });
-    PageText::read(lines.collect::<Vec<Vec<_>>>(), Vector::new(816., 1056.))
 }
 
 fn open_named(
@@ -609,6 +588,52 @@ fn zoom_buttons_and_keys_redraw_the_pages_at_the_new_size_and_keep_the_place(cx:
     assert!(has(&mut visual, "Zoom: 10%"));
 }
 
+/// A touchpad says each small movement of the fingers, so a movement is no whole step.
+#[gpui_kit::test]
+fn the_fingers_and_the_wheel_with_ctrl_zoom_by_as_much_as_they_move(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let (view, mut visual) = open(cx, Fake::letter(3));
+    ready(&view, &mut visual);
+    let zoom = |visual: &VisualTestContext| view.read_with(visual, |v, _| v.zoom());
+    let send = |visual: &mut VisualTestContext, event: &dyn Fn(Point<Pixels>) -> PlatformInput| {
+        visual.update(|window, cx| {
+            let at = window.find("pdf-pages").bounds().center();
+            window.dispatch_event(event(at), cx);
+        });
+        frames(visual);
+    };
+    let turned = |by: Point<Pixels>, at| {
+        ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(by),
+            modifiers: Modifiers::control(),
+            ..ScrollEvent::default()
+        }
+        .to_platform_input()
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 0.001;
+    let fitted = zoom(&visual);
+    send(&mut visual, &|at| turned(point(px(20.), px(0.)), at));
+    assert!(
+        view.read_with(&visual, |v, _| v.is_fit()),
+        "a sideways turn zooms nothing"
+    );
+    send(&mut visual, &|at| {
+        PinchEvent {
+            position: at,
+            delta: 0.1,
+            ..PinchEvent::default()
+        }
+        .to_platform_input()
+    });
+    let pinched = zoom(&visual);
+    assert!(close(pinched, fitted * 1.1), "{fitted}, then {pinched}");
+    send(&mut visual, &|at| turned(point(px(0.), px(-10.)), at));
+    let now = zoom(&visual);
+    assert!(close(now, pinched * 1.2_f32.powf(-0.1)), "{pinched}, then {now}");
+}
+
 #[gpui_kit::test]
 fn the_wheel_scrolls_and_the_page_box_and_buttons_go_to_pages(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -937,6 +962,34 @@ fn a_pages_picture_is_as_large_as_its_place(cx: &mut TestAppContext) {
     }
 }
 
+/// A pane whose edge is dragged has another room in each frame, and pages that are a frame late wobble beside it.
+#[gpui_kit::test]
+fn the_pages_fit_their_pane_in_the_very_frame_that_the_pane_is_resized_in(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let (view, mut visual) = open(cx, Fake::letter(3));
+    ready(&view, &mut visual);
+    for width in [700., 640., 760.] {
+        visual.simulate_resize(size(px(width), px(700.)));
+        let (page, pages) = visual.update(|window, cx| {
+            window.render_frame(cx);
+            (
+                window.find_by_label("Page 1").bounds(),
+                window.find("pdf-pages").bounds(),
+            )
+        });
+        let (before, after) = (page.left() - pages.left(), pages.right() - page.right());
+        assert!(
+            (f32::from(before) - PAD).abs() < 1.,
+            "{before:?} before it in a window {width} wide"
+        );
+        assert!(
+            (f32::from(after) - PAD).abs() < 1.,
+            "{after:?} after it in a window {width} wide"
+        );
+    }
+}
+
 /// Going on while a page is drawn leaves the pages in between undrawn: only the last list of wanted pages counts.
 #[gpui_kit::test]
 fn pages_scrolled_past_while_one_is_drawn_are_not_drawn(cx: &mut TestAppContext) {
@@ -1113,6 +1166,45 @@ fn in_quick_look_the_find_bar_is_typed_in_and_the_file_stays(cx: &mut TestAppCon
     assert!(!env.has_id("quick-look-find"));
     env.press("escape");
     assert_eq!(env.looked_at(), None);
+}
+
+#[gpui_kit::test]
+fn ctrl_g_goes_to_a_page_in_the_digits_that_the_keyboard_has(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut env = preview_setup(cx);
+    env.open_files("pages", &[("a.pdf", &written_pdf(20, 200, 100))]);
+    env.select("a.pdf");
+    env.look();
+    let pdf = env.looked_as::<PdfView>();
+    let page = |env: &Env| pdf.read_with(&env.visual, |pdf, _| pdf.current_page());
+    env.press("ctrl-g");
+    env.type_in("١٢");
+    env.press("enter");
+    env.settle();
+    assert_eq!(page(&env), Some(12));
+    env.press("ctrl-g");
+    env.type_in("٩٩");
+    env.press("enter");
+    env.settle();
+    assert_eq!(page(&env), Some(12), "it has no such page");
+}
+
+/// A press on the pages gives them the keyboard. With nothing selected on them the key is Quick Look's still.
+#[gpui_kit::test]
+fn ctrl_c_copies_the_file_while_the_pages_have_the_keyboard(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut env = preview_setup(cx);
+    env.open_files("pages", &[("a.pdf", &written_pdf(3, 200, 100))]);
+    env.select("a.pdf");
+    env.look();
+    let pdf = env.looked_as::<PdfView>();
+    env.focus(&pdf);
+    env.press("ctrl-c");
+    env.settle();
+    let copied = env.disk.clipboard().expect("a file is on the clipboard");
+    assert_eq!(copied.paths, [PathBuf::from(env.path("a.pdf"))]);
 }
 
 /// A PDF written here: `pages` pages, each `width` by `height` points with a blue rectangle in it.

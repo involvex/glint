@@ -9,20 +9,27 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    LineFragment as WrapLineFragment, ObjectFit, Pixels, Refineable as _, ShapedLine, SharedString,
-    Size, StatefulInteractiveElement as _, StyleRefinement, Styled, StyledImage as _, TextAlign,
-    TextRun, TextStyle, WhiteSpace, Window, point, prelude::FluentBuilder as _, px, relative, size,
+    LineFragment as WrapLineFragment, ObjectFit, Pixels, Refineable as _, Role, ShapedLine,
+    SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, StyledImage as _,
+    TextAlign, TextRun, TextStyle, WhiteSpace, Window, WrapPiece, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 
 use crate::text::text_view::{LinkClickHandlerFn, handle_link_click};
 
 use super::{
     image_content::ImageContent,
-    inline::{Inline, InlineHighlight, InlineState, code_insets, text_runs, text_size_ranges},
+    inline::{
+        Inline, InlineHighlight, InlineState, aligned_row_left, code_insets, text_runs,
+        text_size_ranges,
+    },
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
     range_highlight::RevealAt,
+    spoken::is_heard,
+    utils::has_rtl_text,
 };
+use crate::TestSupportExt as _;
 
 const IMAGE_LEN: usize = 1;
 pub(super) const INLINE_CODE_PADDING: f32 = 4.;
@@ -34,6 +41,8 @@ pub(super) struct InlineFlow {
     /// The block editor leaf this flow renders (design D3): its fragments
     /// and atoms are reported to the editor sink as pieces.
     editor_key: Option<u64>,
+    /// Glint: whether its rows are read from the right, where that is known. Else their alignment says it.
+    mirrored: Option<bool>,
 }
 
 /// Bytes an image or custom inline node occupies in an editor leaf (one
@@ -69,6 +78,8 @@ pub(super) enum InlineFlowItem {
         source: ImageContent,
         link: Option<LinkMark>,
         title: String,
+        /// Glint: what a screen reader says for it, where the paragraph isn't read as a whole.
+        words: Option<SharedString>,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -170,6 +181,8 @@ impl FlowLayoutKey {
 /// and rem stacks are still active.
 #[derive(Clone, PartialEq)]
 struct InlineFlowTypography {
+    /// Glint: whether a row is placed by its width: one that isn't at the left, or is read from the right.
+    by_width: bool,
     text_style: TextStyle,
     rem_size: Pixels,
     line_height: Pixels,
@@ -178,6 +191,8 @@ struct InlineFlowTypography {
 #[derive(Default)]
 struct InlineFlowLayout {
     fragments: Vec<PositionedFragment>,
+    /// Glint: for each fragment, how wide its row is without the spaces that nobody sees at its end.
+    row_widths: Vec<Pixels>,
     empty_lines: Vec<(usize, Bounds<Pixels>)>,
     size: Size<Pixels>,
     wrap_width: Option<Pixels>,
@@ -284,7 +299,14 @@ impl InlineFlow {
             items,
             link_click_handler,
             editor_key: None,
+            mirrored: None,
         }
+    }
+
+    /// Glint: says whether the rows are read from the right, wherever they are set.
+    pub(super) fn mirrored(mut self, mirrored: bool) -> Self {
+        self.mirrored = Some(mirrored);
+        self
     }
 
     pub(super) fn editor_key(mut self, key: Option<u64>) -> Self {
@@ -300,6 +322,7 @@ impl InlineFlow {
         source: &ImageContent,
         link: &Option<LinkMark>,
         _title: &str,
+        words: Option<SharedString>,
         size: Size<Pixels>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> AnyElement {
@@ -310,6 +333,13 @@ impl InlineFlow {
             .max_w(relative(1.))
             .w(size.width)
             .h(size.height)
+            .when_some(words, |this, words| {
+                let role = match link {
+                    Some(_) => Role::Link,
+                    None => Role::Image,
+                };
+                this.role(role).aria_label(words)
+            })
             .when_some(link.clone(), |this, link| {
                 let aux_link = link.clone();
                 let aux_link_click_handler = link_click_handler.clone();
@@ -337,6 +367,7 @@ impl InlineFlow {
                         );
                     })
             })
+            .test_support()
             .into_any_element()
     }
 }
@@ -372,12 +403,14 @@ impl Element for InlineFlow {
             let state: Rc<RefCell<InlineFlowFrameState>> = state.flatten().unwrap_or_default();
             (state.clone(), Some(state))
         });
-        let measure_items = self.items.iter().map(MeasureItem::from).collect::<Vec<_>>();
+        let measure_items = measured_items(&self.items, window, cx);
         // A measured-layout callback runs after the parent's text-style stack
         // is gone. Capture every resolved typography input while this element
         // is still requested under its Markdown block (notably headings).
+        let text_style = window.text_style();
         let typography = InlineFlowTypography {
-            text_style: window.text_style(),
+            by_width: self.mirrored == Some(true) || text_style.text_align != TextAlign::Left,
+            text_style,
             rem_size: window.rem_size(),
             line_height: window.line_height(),
         };
@@ -442,6 +475,7 @@ impl Element for InlineFlow {
                                 &key.image_sizes,
                                 &objects,
                                 &typography.text_style,
+                                typography.by_width,
                                 wrap_width,
                                 window,
                                 cx,
@@ -481,11 +515,15 @@ impl Element for InlineFlow {
         // like any other and then mirrored in its own width: each line's
         // fragments swap ends, so the first fragment sits at the right edge
         // and the line's short end is on the left, as right-to-left text is
-        // set.
-        let mirrored = text_style.text_align == TextAlign::Right;
+        // set. Glint: a line is where the alignment sets it, whichever way it
+        // is read.
+        let align = text_style.text_align;
+        let mirrored = self.mirrored.unwrap_or(align == TextAlign::Right);
         let flow_width = bounds.size.width;
-        let mirror_x = |x: Pixels, width: Pixels| {
-            if mirrored { flow_width - x - width } else { x }
+        let place_x = |fragment_ix: usize, x: Pixels, width: Pixels| {
+            let row_width = layout.row_widths[fragment_ix];
+            let x = if mirrored { row_width - x - width } else { x };
+            aligned_row_left(align, flow_width, row_width) + x
         };
 
         // A reveal goes to the fragment it starts in. A line break lays out
@@ -601,10 +639,15 @@ impl Element for InlineFlow {
                         continue;
                     };
                     let object_size = object.metrics.size;
-                    let origin = &point(mirror_x(origin.x, object_size.width), origin.y);
+                    let origin =
+                        &point(place_x(fragment_ix, origin.x, object_size.width), origin.y);
                     let selection_bounds = &Bounds::new(
                         point(
-                            mirror_x(selection_bounds.origin.x, selection_bounds.size.width),
+                            place_x(
+                                fragment_ix,
+                                selection_bounds.origin.x,
+                                selection_bounds.size.width,
+                            ),
                             selection_bounds.origin.y,
                         ),
                         selection_bounds.size,
@@ -627,6 +670,7 @@ impl Element for InlineFlow {
                         ),
                     )
                     .link(link.clone(), self.link_click_handler.clone())
+                    .reads_from_right(mirrored)
                     .into_any_element();
                     element.prepaint_as_root(
                         bounds.origin + *origin,
@@ -665,7 +709,10 @@ impl Element for InlineFlow {
                         continue;
                     };
                     let (origin, fragment_size, font_size) = (*origin, *fragment_size, *font_size);
-                    let origin = point(mirror_x(origin.x, fragment_size.width), origin.y);
+                    let origin = point(
+                        place_x(fragment_ix, origin.x, fragment_size.width),
+                        origin.y,
+                    );
                     let state = frame_state.borrow_mut().fragment_state(text_fragment_count);
                     text_fragment_count += 1;
                     if let Ok(mut state) = state.lock() {
@@ -675,8 +722,11 @@ impl Element for InlineFlow {
                     let insets = code_insets(highlights, font_size, window.rem_size());
                     let background = code_background.as_ref().map(|code| {
                         let mut code = code.clone();
-                        code.bounds.origin.x =
-                            mirror_x(code.bounds.origin.x, code.bounds.size.width);
+                        code.bounds.origin.x = place_x(
+                            fragment_ix,
+                            code.bounds.origin.x,
+                            code.bounds.size.width,
+                        );
                         code.offset(bounds.origin)
                     });
                     // The fragment's typography: the flow's style at the
@@ -687,6 +737,12 @@ impl Element for InlineFlow {
                     fragment_style.line_height =
                         (fragment_size.height - insets.top - insets.bottom).into();
                     fragment_style.white_space = WhiteSpace::Nowrap;
+                    // Glint: a fragment is read the way its paragraph is, whatever letter it begins with: a
+                    // Latin word that begins a row of Arabic is at its right end. Code is a text of its own.
+                    let is_code = highlights
+                        .iter()
+                        .any(|(_, highlight)| highlight.font_size_scale.is_some());
+                    fragment_style.reads_from_right = self.mirrored.filter(|_| !is_code);
                     let element = Inline::new(
                         state,
                         links.clone(),
@@ -713,6 +769,7 @@ impl Element for InlineFlow {
                             .map(|(key, _)| (*key, item_starts[*item_ix] + source_range.start)),
                     );
                     let mut element = element
+                        .reads_from_right(mirrored)
                         .selection_bounds(Bounds::new(
                             point(bounds.left(), bounds.top() + selection_bounds.top()),
                             size(bounds.size.width, selection_bounds.size.height),
@@ -757,20 +814,29 @@ impl Element for InlineFlow {
                         source,
                         link,
                         title,
+                        words,
                         ..
                     } = &self.items[*item_ix]
                     else {
                         continue;
                     };
                     let (origin, fragment_size) = (*origin, *fragment_size);
-                    let origin = point(mirror_x(origin.x, fragment_size.width), origin.y);
+                    let origin = point(
+                        place_x(fragment_ix, origin.x, fragment_size.width),
+                        origin.y,
+                    );
                     let overlays =
                         report_box(*item_ix, Bounds::new(bounds.origin + origin, fragment_size));
+                    // What stands in for an image says its words itself.
+                    let words = words
+                        .clone()
+                        .filter(|_| is_heard(window) && !source.is_missing(window, cx));
                     let mut element = Self::image_element(
                         elements.len(),
                         source,
                         link,
                         title.as_str(),
+                        words,
                         fragment_size,
                         self.link_click_handler.clone(),
                     );
@@ -924,13 +990,36 @@ impl MeasureItem {
     }
 }
 
+/// Glint: what `items` are laid out from. What stands in for an image has the size of its words, not the
+/// one that the document gives the image.
+fn measured_items(
+    items: &[InlineFlowItem],
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<MeasureItem> {
+    let mut items = items.iter().map(MeasureItem::from).collect::<Vec<_>>();
+    for item in &mut items {
+        if let MeasureItem::Image {
+            source,
+            width,
+            height,
+        } = item
+            && (width.is_some() || height.is_some())
+            && source.is_missing(window, cx)
+        {
+            (*width, *height) = (None, None);
+        }
+    }
+    items
+}
+
 /// Intrinsic width for table sizing, using the same objects and wrapping inputs as painting.
 pub(super) fn intrinsic_width(
     items: &[InlineFlowItem],
     window: &mut Window,
     cx: &mut App,
 ) -> Pixels {
-    let items = items.iter().map(MeasureItem::from).collect::<Vec<_>>();
+    let items = measured_items(items, window, cx);
     let line_height = window.line_height();
     let rem_size = window.rem_size();
     let images = items
@@ -1012,6 +1101,8 @@ fn layout_flow(
         image_sizes,
         &objects,
         text_style,
+        // Only its size is asked for.
+        false,
         wrap_width,
         window,
         cx,
@@ -1029,6 +1120,7 @@ fn layout_measured_flow(
     image_sizes: &[Option<Size<Pixels>>],
     prepared_objects: &[Option<MeasuredInlineObject>],
     text_style: &TextStyle,
+    by_width: bool,
     wrap_width: Option<Pixels>,
     window: &mut Window,
     _cx: &mut App,
@@ -1054,8 +1146,23 @@ fn layout_measured_flow(
     // objects.
     let image_sizes = image_sizes
         .iter()
-        .map(|image_size| {
+        .zip(items)
+        .map(|(image_size, item)| {
             image_size.map(|mut size| {
+                // Glint: a width in percent is a part of the row's. The image keeps its ratio, if it
+                // has one yet.
+                if let MeasureItem::Image {
+                    width: Some(DefiniteLength::Fraction(part)),
+                    ..
+                } = item
+                    && let Some(wrap_width) = wrap_width
+                {
+                    let width = wrap_width * *part;
+                    if size.width > Pixels::ZERO {
+                        size.height *= width / size.width;
+                    }
+                    size.width = width;
+                }
                 if let Some(wrap_width) = wrap_width
                     && size.width > wrap_width
                 {
@@ -1077,11 +1184,16 @@ fn layout_measured_flow(
     );
     let font_size = text_style.font_size.to_pixels(rem_size);
     let mut fragments = Vec::new();
+    let mut row_widths = Vec::new();
     let mut empty_lines = Vec::new();
     let mut max_width = Pixels::ZERO;
     let mut y = Pixels::ZERO;
 
-    for line_range in line_ranges {
+    for (line_ix, line_range) in line_ranges.iter().enumerate() {
+        // Glint: a row that the next one goes on from, not one that ends at a line break of the text.
+        let is_wrapped = line_ranges
+            .get(line_ix + 1)
+            .is_some_and(|next| next.start == line_range.end);
         let mut line_fragments = Vec::new();
         let mut line_width = Pixels::ZERO;
         // `LineLayout` is the metric source used by the text paint path. Its
@@ -1129,8 +1241,21 @@ fn layout_measured_flow(
                             continue;
                         }
                         let subtext = SharedString::from(text[start..end].to_string());
+                        // Glint: a line under the row or through it ends with its last word, not with the
+                        // spaces behind that. Code keeps them, as its box is drawn around them.
+                        let is_code = highlights.iter().any(|(range, highlight)| {
+                            highlight.font_size_scale.is_some()
+                                && range.start < end
+                                && start < range.end
+                        });
+                        let ends_row = is_wrapped && item_start + end == line_range.end;
+                        let styled_end = if ends_row && !is_code {
+                            start + subtext.trim_end_matches(' ').len()
+                        } else {
+                            end
+                        };
                         let mut highlights =
-                            slice_ranges(highlights, start, end, |range, style| {
+                            slice_ranges(highlights, start, styled_end, |range, style| {
                                 (range, style.clone())
                             });
                         let links =
@@ -1139,7 +1264,6 @@ fn layout_measured_flow(
                         let segment_font_size = font_size * scale;
                         let shaped_line =
                             shape_line(subtext.clone(), segment_font_size, &runs, window);
-                        let is_code = highlights.iter().any(|(_, h)| h.font_size_scale.is_some());
                         let insets = code_insets(&highlights, segment_font_size, window.rem_size());
                         let width = shaped_line.width() + insets.left + insets.right;
                         // Measure the run by its glyph box. The body strut already
@@ -1233,6 +1357,11 @@ fn layout_measured_flow(
                 ),
             ));
         }
+        let hanging = match line_fragments.last() {
+            Some(last) if by_width => last.hanging_spaces(text_style, window),
+            _ => Pixels::ZERO,
+        };
+        row_widths.extend(line_fragments.iter().map(|_| line_width - hanging));
         let mut x = Pixels::ZERO;
         for mut fragment in line_fragments {
             // Give a text run's glyph box equal leading on both sides, as
@@ -1295,9 +1424,36 @@ fn layout_measured_flow(
 
     InlineFlowLayout {
         fragments,
+        row_widths,
         empty_lines,
         size: size(max_width, y),
         wrap_width,
+    }
+}
+
+impl LineFragmentLayout {
+    /// Glint: how much room the spaces take that the fragment ends with. Those of code are in its box.
+    fn hanging_spaces(&self, text_style: &TextStyle, window: &mut Window) -> Pixels {
+        let LineFragmentKind::Text {
+            font_size,
+            text,
+            highlights,
+            code_background: None,
+            ..
+        } = &self.kind
+        else {
+            return Pixels::ZERO;
+        };
+        let seen = text.trim_end_matches(' ');
+        if seen.len() == text.len() {
+            return Pixels::ZERO;
+        }
+        let highlights = slice_ranges(highlights, 0, seen.len(), |range, style| {
+            (range, style.clone())
+        });
+        let runs = text_runs(seen.len(), text_style, &highlights);
+        let seen = shape_line(SharedString::from(seen.to_string()), *font_size, &runs, window);
+        self.size.width - seen.width()
     }
 }
 
@@ -1455,6 +1611,7 @@ fn line_ranges(
         // Check each line against the shaped spans and re-wrap it tighter when
         // it overflows, so the painted line never exceeds `wrap_width`.
         let spans = shaped_spans(items, image_sizes, objects, text_style, &hard_line, window);
+        let wrap_fragments = with_shaped_widths(wrap_fragments, &spans, hard_line.start);
         let mut start = hard_line.start;
         while start < hard_line.end {
             let rest = fragments_from(&wrap_fragments, start - hard_line.start);
@@ -1497,6 +1654,74 @@ fn line_ranges(
     ranges
 }
 
+/// Glint: `fragments` (which start at byte `start`) with the text of spans that have right-to-left letters
+/// in its pieces, each as wide as it is shaped. The wrapper would add up the widths of single letters, and
+/// joined ones are narrower: a row ended although the next word had room. All other text stays as it is.
+fn with_shaped_widths<'a>(
+    fragments: Vec<WrapLineFragment<'a>>,
+    spans: &[ShapedSpan],
+    start: usize,
+) -> Vec<WrapLineFragment<'a>> {
+    let mut pieces = spans
+        .iter()
+        .flat_map(|span| match span {
+            ShapedSpan::Text { range, pieces, .. } => {
+                pieces.iter().map(|(_, piece)| (range.start, piece)).collect()
+            }
+            ShapedSpan::Fixed { .. } => Vec::new(),
+        })
+        // The wrapper has to see which characters are spaces.
+        .filter(|(_, piece)| !piece.space)
+        .map(|(offset, piece)| {
+            let range = offset + piece.range.start..offset + piece.range.end;
+            (range, piece.width)
+        })
+        .peekable();
+    if pieces.peek().is_none() {
+        return fragments;
+    }
+
+    let mut out = Vec::with_capacity(fragments.len());
+    let mut fragment_start = start;
+    for fragment in fragments {
+        let text = match fragment {
+            WrapLineFragment::Text { text } => text,
+            WrapLineFragment::Element { len_utf8, .. } => {
+                fragment_start += len_utf8;
+                out.push(fragment);
+                continue;
+            }
+            WrapLineFragment::Shaped { text, .. } => {
+                fragment_start += text.len();
+                out.push(fragment);
+                continue;
+            }
+        };
+        let fragment_end = fragment_start + text.len();
+        let mut done = fragment_start;
+        while let Some((range, width)) = pieces.next_if(|(range, _)| range.end <= fragment_end) {
+            // One of code, which has been measured already.
+            if range.start < done {
+                continue;
+            }
+            if done < range.start {
+                let between = done - fragment_start..range.start - fragment_start;
+                out.push(WrapLineFragment::text(&text[between]));
+            }
+            done = range.end;
+            out.push(WrapLineFragment::Shaped {
+                text: &text[range.start - fragment_start..range.end - fragment_start],
+                width,
+            });
+        }
+        if done < fragment_end {
+            out.push(WrapLineFragment::text(&text[done - fragment_start..]));
+        }
+        fragment_start = fragment_end;
+    }
+    out
+}
+
 /// Where the first line of `fragments` (which start at byte `start`) wraps at
 /// `wrap_width`; `end` when it all fits.
 fn next_wrap(
@@ -1524,6 +1749,7 @@ fn fragments_from<'a>(
         let len = match fragment {
             WrapLineFragment::Text { text } => text.len(),
             WrapLineFragment::Element { len_utf8, .. } => *len_utf8,
+            WrapLineFragment::Shaped { text, .. } => text.len(),
         };
         if offset + len <= skip {
             offset += len;
@@ -1536,6 +1762,11 @@ fn fragments_from<'a>(
             WrapLineFragment::Element { width, len_utf8 } => {
                 WrapLineFragment::element(*width, *len_utf8)
             }
+            // A row never ends inside of one.
+            WrapLineFragment::Shaped { text, width } => WrapLineFragment::Shaped {
+                text: *text,
+                width: *width,
+            },
         });
         offset += len;
     }
@@ -1549,6 +1780,9 @@ enum ShapedSpan {
         range: Range<usize>,
         line: Box<ShapedLine>,
         padding: Pixels,
+        /// Glint: where the text has right-to-left letters, its pieces in reading order, each with the
+        /// width of those before it. Its ranges are offsets into the span.
+        pieces: Vec<(Pixels, WrapPiece)>,
     },
     Fixed {
         range: Range<usize>,
@@ -1596,10 +1830,20 @@ fn shaped_spans(
                         ));
                         let insets = code_insets(&highlights, font_size * scale, window.rem_size());
                         let padding = insets.left + insets.right;
+                        let mut pieces = Vec::new();
+                        if has_rtl_text(&line.text) {
+                            let mut before = Pixels::ZERO;
+                            for piece in line.wrap_pieces(&line.text) {
+                                let width = piece.width;
+                                pieces.push((before, piece));
+                                before += width;
+                            }
+                        }
                         spans.push(ShapedSpan::Text {
                             range: item_start + start..item_start + end,
                             line,
                             padding,
+                            pieces,
                         });
                     }
                 }
@@ -1632,15 +1876,23 @@ fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
                 range: span_range,
                 line,
                 padding,
+                pieces,
             } => {
                 let start = range.start.max(span_range.start);
                 let end = range.end.min(span_range.end);
                 if start >= end {
                     return Pixels::ZERO;
                 }
-                line.x_for_index(end - span_range.start)
-                    - line.x_for_index(start - span_range.start)
-                    + *padding
+                // Glint: the width of what is seen of the range. Text that is read from the right ends at
+                // the left of where it begins.
+                let range = start - span_range.start..end - span_range.start;
+                if !pieces.is_empty() {
+                    return width_before(pieces, range.end) - width_before(pieces, range.start)
+                        + *padding;
+                }
+                line.x_ranges_for_index_range(range)
+                    .iter()
+                    .fold(*padding, |width, seen| width + (seen.end - seen.start))
             }
             ShapedSpan::Fixed {
                 range: span_range,
@@ -1654,6 +1906,20 @@ fn spans_width(spans: &[ShapedSpan], range: Range<usize>) -> Pixels {
             }
         })
         .sum()
+}
+
+/// Glint: how wide the text before `index` is, which `pieces` are of.
+fn width_before(pieces: &[(Pixels, WrapPiece)], index: usize) -> Pixels {
+    let next = pieces.partition_point(|(_, piece)| piece.range.end <= index);
+    match (pieces.get(next), pieces.last()) {
+        // Letters that share a glyph share its width.
+        (Some((before, piece)), _) => {
+            let part = index.saturating_sub(piece.range.start) as f32 / piece.range.len() as f32;
+            *before + piece.width * part
+        }
+        (None, Some((before, piece))) => *before + piece.width,
+        (None, None) => Pixels::ZERO,
+    }
 }
 
 /// Appends the wrap fragments for `range` of `text`. The line wrapper
@@ -1778,6 +2044,14 @@ fn image_size(
 ) -> Size<Pixels> {
     let base_size = AbsoluteLength::Pixels(line_height);
     match (width, height) {
+        // Glint: how much a part of the row's width is, `layout_measured_flow` knows. Without a width
+        // here the height stays as it is.
+        (Some(DefiniteLength::Fraction(_)), Some(height)) => {
+            size(Pixels::ZERO, height.to_pixels(base_size, rem_size))
+        }
+        (Some(DefiniteLength::Fraction(_)), None) => {
+            intrinsic_size.unwrap_or_else(|| size(Pixels::ZERO, line_height))
+        }
         (Some(width), Some(height)) => size(
             width.to_pixels(base_size, rem_size),
             height.to_pixels(base_size, rem_size),

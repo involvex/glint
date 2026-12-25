@@ -1,131 +1,63 @@
 //! The window's own parts: the bar, the rail, the sheet and its panes, and how the window draws.
 
+mod behind;
+mod docked;
 mod escape;
+mod gallery;
 mod handlers;
 mod layout;
+mod sheet;
+mod slim;
 mod staging;
+mod titled;
 
-use super::{
-    ADDRESS_FIRST, BAR_START_LEAST, LIGHT_TURNS_IN, Light, MARK_MENU_GAP, MARK_MENU_UNPLACED, MARK_SIZE,
-    TITLE_BAR_ENDS, TITLE_BAR_HEIGHT, Workspace,
-};
+pub(super) use behind::Light;
+pub(super) use docked::{Docked, Wide};
+pub(super) use gallery::Open as Gallery;
+pub(super) use slim::SlimRail;
+
+use super::{ADDRESS_FIRST, BAR_START_LEAST, MARK_MENU_GAP, MARK_MENU_UNPLACED, MARK_SIZE, TITLE_BAR_ENDS, Workspace};
 use crate::components::address_bar::AddressBar;
 use crate::components::command_bar::keys_of;
 use crate::components::hop;
-use crate::components::menus::{self, Entry, MenuHost, Node};
+use crate::components::menus::{Entry, MenuHost, Node};
 use crate::components::palette;
 use crate::components::preview;
 use crate::components::tab_strip::menu as tab_menu;
-use crate::components::wallpaper;
+use crate::components::theme_gallery::Presses;
 use crate::explorer;
-use crate::explorer::{Explorer, KnownFolder, Tab};
+use crate::explorer::{Explorer, Tab};
+use crate::kit::parts::{self, Part};
 use crate::kit::prelude::*;
+use crate::theme::{Ground, Region, region};
 use crate::{actions, dialogs, state, t, theme};
-use glint_model::location::Location;
-use glint_model::paths::{KnownId, into_text};
 use glint_model::store::ViewMode;
+use glint_model::style::{SidebarAt, StickOn};
 use std::sync::Arc;
-use std::time::Instant;
 
 impl Workspace {
     /// The bar: the kit's title bar (the window's buttons, the snap layouts, the drag area), taller for the address
-    /// field and with no fill or rule of its own: it is chrome, like the rail.
-    fn title_bar() -> TitleBar {
-        TitleBar::new().h(TITLE_BAR_HEIGHT).bg(transparent_black()).border_b_0()
-    }
-
-    /// The color of the place the active pane shows: a special place's own, the nearest known folder's it is in
-    /// (Documents, and everything under it), else the accent.
-    pub(super) fn place_tone(&mut self, cx: &App) -> Hsla {
-        use glint_model::location::Place;
-        let explorer = explorer::explorer(cx).read(cx);
-        // The light turns by itself, once, to the accent there will be.
-        let accent = theme::settled(cx).primary;
-        let Some(tab) = explorer.active_tab() else {
-            return accent;
-        };
-        let place = match &tab.location {
-            Location::Place(Place::ThisPc) => return accent,
-            Location::Place(Place::RecycleBin) => theme::Place::RecycleBin,
-            Location::Place(Place::Recent) => theme::Place::Recent,
-            Location::Place(Place::Gallery) => theme::Place::Gallery,
-            Location::Disk(_) | Location::Archive { .. } => {
-                match self.known_place.of(&tab.location, explorer.known_folders()) {
-                    Some(id) => theme::Place::Known(id),
-                    None => return accent,
-                }
-            }
-        };
-        theme::place_tone(place, cx)
-    }
-
-    /// The light behind the window: a wash of the place's color from the top, fullest over the rail, under
-    /// everything (the sheet is a veil over it, so nothing cuts it off). When the place changes the light turns to
-    /// its color; while another window is in front it dims.
-    fn light(&mut self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-        use gpui_kit::{Animation, AnimationExt as _};
-        crate::art::set_scale(window.scale_factor());
-        let (dark, rtl) = (theme::tokens(cx).dark, crate::i18n::is_rtl());
-        let hue = self.place_tone(cx).h;
-        match self.light.hue {
-            // A few degrees is the same light (pictures are shared within 3°), wrapping cleanly across red (0 / 1).
-            Some(now) => {
-                let d = (now - hue).rem_euclid(1.);
-                if d.min(1. - d) >= 0.008 {
-                    self.light = Light {
-                        hue: Some(hue),
-                        from: Some(now),
-                        turn: self.light.turn + 1,
-                        turned_at: Some(Instant::now()),
-                    };
-                }
-            }
-            None => self.light.hue = Some(hue),
-        }
-        // Drop the leaving layer once the transition completes so at rest only a single aurora image is drawn.
-        if self.light.from.is_some() && self.light.turned_at.is_some_and(|at| at.elapsed() >= LIGHT_TURNS_IN) {
-            self.light.from = None;
-            self.light.turned_at = None;
-        }
-        let active = window.is_window_active() || menus::has_windows_menu(cx);
-
-        let picture = |hue: f32| {
-            img(crate::art::aurora(hue, dark, rtl))
-                .size_full()
-                .object_fit(ObjectFit::Fill)
-        };
-        let layer = || div().absolute().inset_0();
-        let turn = self.light.turn;
-        let lights = match self.light.from.filter(|_| !cx.reduce_motion()) {
-            // Turning: the old light goes as the new one comes.
-            Some(from) => layer()
-                .child(layer().child(picture(from)).with_animation(
-                    ("light-going", turn),
-                    Animation::new(LIGHT_TURNS_IN).with_easing(ease_in_out),
-                    |old, delta| old.opacity(1. - delta),
-                ))
-                .child(layer().child(picture(hue)).with_animation(
-                    ("light-coming", turn),
-                    Animation::new(LIGHT_TURNS_IN).with_easing(ease_in_out),
-                    Styled::opacity,
-                )),
-            None => layer().child(picture(hue)),
-        };
-        // While another window is in front the light is at half. It goes there, and comes back, from wherever
-        // it is: a window that is given the keyboard again half way through its dimming doesn't jump.
-        let lit = base::transition(
-            "light-active",
-            if active { 1. } else { 0.5 },
-            base::Transition::new(theme::motion::BASE).ease(ease_in_out),
-            window,
-            cx,
-        );
-        lights.opacity(lit).into_any_element()
+    /// field or the tabs and with no fill or rule of its own: it is chrome, like the rail.
+    fn title_bar(&self, cx: &App) -> TitleBar {
+        let own = theme::stands_apart(Region::Title, cx);
+        let ground = Region::Title.within(|| theme::tokens(cx).ground);
+        TitleBar::new()
+            .h(self.title_high(cx))
+            .bg(if own {
+                ground
+            } else {
+                Ground::plain(transparent_black())
+            })
+            .border_b_0()
+            .text_color(theme::tokens(cx).foreground)
+            .dots(theme::button_dots(cx))
     }
 
     pub(super) fn mark_nodes() -> Vec<Node> {
         vec![
             MarkItem::Settings.row(),
+            MarkItem::Themes.row(),
+            MarkItem::Studio.row(),
             MarkItem::Palette.row(),
             MarkItem::Shortcuts.row(),
             Node::Separator,
@@ -138,12 +70,6 @@ impl Workspace {
     fn toggle_mark_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mark_menu.take().is_some() {
             cx.notify();
-            return;
-        }
-        if self
-            .mark_dismissed
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300))
-        {
             return;
         }
         self.menus.update(cx, MenuHost::close);
@@ -162,13 +88,16 @@ impl Workspace {
             cx,
             |this, chose: Option<MarkItem>, window, cx| {
                 this.mark_menu = None;
-                this.mark_dismissed = Some(Instant::now());
                 cx.notify();
                 let Some(item) = chose else {
                     return;
                 };
+                // The menu had it. What opens now gives it back to whatever has it.
+                this.take_keyboard(window, cx);
                 match item {
                     MarkItem::Settings => Self::open_settings(window, cx),
+                    MarkItem::Themes => this.toggle_gallery(window, cx),
+                    MarkItem::Studio => this.toggle_studio(window, cx),
                     MarkItem::Palette => palette::toggle(window, cx),
                     MarkItem::Shortcuts => dialogs::shortcuts::open(window, cx),
                     MarkItem::NewWindow => Self::explorer(cx, |e, cx| e.open_in_new_window(None, cx)),
@@ -199,7 +128,13 @@ impl Workspace {
             .selected(open)
             .accessibility_label(name.clone())
             .when(!open, |b| b.tooltip(name))
-            .child(img(MARK.with(Clone::clone)).size(MARK_SIZE).flex_none())
+            .child(match Self::emblem(cx) {
+                Some(emblem) => emblem,
+                None => img(MARK.with(Clone::clone))
+                    .size(MARK_SIZE)
+                    .flex_none()
+                    .into_any_element(),
+            })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_mark_menu(window, cx)));
         let bounds = self.mark_bounds.clone();
         let measure = canvas(move |box_bounds, _, _| bounds.set(box_bounds), |_, (), _, _| {})
@@ -213,7 +148,16 @@ impl Workspace {
             .flex_none()
             .me(1.)
             .child(measure)
+            .child(parts::probe(Part::Mark))
             .child(button)
+    }
+
+    /// What the theme has in the place of Glint's mark, in a square as large.
+    fn emblem(cx: &App) -> Option<AnyElement> {
+        let color = theme::tokens(cx).primary;
+        let (drawn, _) = crate::art::motif(theme::emblem(cx)?, MARK_SIZE, crate::art::Pose::UPRIGHT, color, cx)?;
+        let place = row_start().flex_none().h(MARK_SIZE).min_w(MARK_SIZE).justify_center();
+        Some(place.child(drawn).into_any_element())
     }
 
     /// The start of the bar, over the rail: Glint's mark, and beside it nothing at all. That empty room is the title
@@ -221,19 +165,32 @@ impl Workspace {
     /// everything else in the bar take the pointer. A window that answers a dialog has the program that asks there,
     /// and its dialog's title, which take no pointer either.
     fn bar_start(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The address begins where the sheet does. With the rail at the other side that is where the window does.
+        let at_start = state::settings(cx).style.sidebar == SidebarAt::Start;
+        let rail = if at_start { self.rail_room() } else { px(0.) };
         let width = bar_start_width(
             f32::from(window.viewport_size().width),
-            f32::from(self.sidebar_width),
+            f32::from(rail),
             f32::from(theme::rem_size(cx)),
             crate::i18n::is_rtl(),
             title_bar_ends(window),
         );
-        let start = row_start().id("bar-start").test_support().flex_none().w(px(width));
-        match &self.dialog {
+        let start = row_start().id("bar-start").test_support().flex_none();
+        // Tabs begin beside the mark.
+        let start = if self.has_tabs_in_title(cx) {
+            start
+        } else {
+            start.w(px(width))
+        };
+        if let Some(dialog) = &self.dialog {
             // Its icon where the mark's picture is, inside the mark's button.
-            Some(dialog) => start.ps(1.5).pe(3.).child(dialog.asking.clone()),
-            None => start.child(self.mark(cx)),
+            return start.ps(1.5).pe(3.).child(dialog.asking.clone());
         }
+        // One column with the icons of a sidebar that is a strip under it.
+        let middle = TITLE_BAR_ENDS.0 + f32::from(space(2.).to_pixels(theme::rem_size(cx)) + MARK_SIZE / 2.);
+        let strip = self.slim_now().filter(|_| at_start && !crate::i18n::is_rtl());
+        let aside = strip.map(|strip| strip.middle - px(middle));
+        start.child(div().when_some(aside, Styled::ml).child(self.mark(cx)))
     }
 
     /// The end of the bar, before the window's own buttons: what is being shared, and Update while a newer Glint
@@ -249,27 +206,72 @@ impl Workspace {
             // 'Update' while a newer Glint is ready (a spinner while it downloads).
             .children(crate::updater::update_button(cx))
     }
+
+    /// The bar: the mark and the room that moves the window at the start edge (before the address in English, after it in
+    /// Arabic), the address or the tabs, then what the window has to say at the end.
+    ///
+    /// They are laid over the title bar's drag area, not in it: the kit's area is as wide as what is in it asks, and a long
+    /// path asked for more than the window, pushing the window's own buttons out of it. Its start is over the rail, and on
+    /// the rail's color where that has one and the bar has none; at the window's right so are the window's own buttons.
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let own = theme::stands_apart(Region::Title, cx);
+        let over_rail = Self::rail_stands_apart(cx) && !own && !self.has_tabs_in_title(cx);
+        let part = |on_rail: bool| if on_rail { Region::Rail } else { Region::Title };
+        let at_start = state::settings(cx).style.sidebar == SidebarAt::Start;
+        let start = region::on(part(over_rail && at_start), || self.bar_start(window, cx));
+        let middle = region::on(Region::Title, || {
+            if self.has_tabs_in_title(cx) {
+                self.tabs_in_title(cx).into_any_element()
+            } else {
+                self.address.clone().into_any_element()
+            }
+        });
+        let end = region::on(Region::Title, || Self::bar_end(cx));
+        region::on(part(over_rail && Self::rail_is_right(cx)), || {
+            let over = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(parts::probe(Part::Title));
+            self.title_bar(cx).child(if crate::i18n::is_rtl() {
+                over.child(end).child(middle).child(start)
+            } else {
+                over.child(start).child(middle).child(end)
+            })
+        })
+    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span = crate::perf::span("workspace");
+        parts::begin(window);
         self.cue_stages(window, cx);
         self.follow_active_pane(cx);
+        self.follow_slim(window, cx);
+        // Its room changes with the window's width and with what else is in it.
+        self.sync_preview(window, cx);
         // Pictures of previews that are gone leave memory and the GPU's atlas here too: a preview's own frame does
         // it, but with the pane hidden, the picture a closed Quick Look showed (a photo is hundreds of MB decoded)
         // stayed until the next preview was drawn.
         preview::picture::release_retired(window);
         release_images(window, crate::art::take_evicted());
-        let t = theme::tokens(cx).clone();
-        // The window is chrome all over (over Mica, the material with a veil); the sheet lies on it.
-        let fill = theme::window_fill(cx);
         // Pixels in a rem follow the text-size setting; rem-based sizes (the type scale, `space`) scale with it.
         let rem = theme::rem_size(cx);
         if window.rem_size() != rem {
             window.set_rem_size(rem);
         }
+        if let Some(gallery) = self.gallery_over(cx) {
+            // Nor is the copy queue's panel there, which they stand above.
+            cx.defer(|cx| theme::set_notices_above(cx, px(0.)));
+            return gallery;
+        }
+        let t = theme::tokens(cx).clone();
         let in_dialog = self.dialog.is_some();
+        let fills = self.has_tabs_in_title(cx);
+        self.address.update(cx, |address, cx| address.fill(fills, cx));
         let root = col()
             .id("workspace")
             // The keys of a dialog's window are bound in its own context.
@@ -277,17 +279,15 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(fill)
+            .bg(theme::window_ground(cx))
             .text_color(t.foreground)
             .text_size(theme::size::SM)
             // Text starts at the reading direction's start edge (text alignment is inherited by everything below).
             .text_start()
-            // Under everything: the wallpaper, when one shows, and else the light, in the color of the place shown. A
-            // picture is the window's light: the place's color over it would only muddy it.
-            .child({
-                let light = self.light(window, cx).into_any_element();
-                wallpaper::backdrop(window, cx).unwrap_or(light)
-            });
+            .children(self.presses.as_ref().map(Presses::in_window))
+            // The window is chrome all over (over Mica, the material with a veil); the sheet lies on it. Under everything:
+            // the wallpaper, or the light, a scene and a pattern.
+            .child(self.behind(window, cx));
         let root = Self::window_actions(root, cx);
         let root = Self::tab_actions(root, cx);
         let root = Self::moving_actions(root, cx);
@@ -301,43 +301,37 @@ impl Render for Workspace {
             Self::tool_actions(root, cx)
         };
         let root = Self::escape_fallback(root, cx);
-        root
-            // The bar: the mark and the room that moves the window at the start edge (before the address in English,
-            // after it in Arabic), the address, then what the window has to say at the end.
-            // They are laid over the title bar's drag area, not in it: the kit's area is as wide as what is in it
-            // asks, and a long path asked for more than the window, pushing the window's own buttons out of it.
+        let root = self.trial_keys(root, cx);
+        root.child(self.bar(window, cx))
+            // Under tabs in the bar, the address and what else is over all of the window.
+            .children(self.rows_under_title(cx))
             .child({
-                let over = div().absolute().inset_0().flex().flex_row().items_center();
-                Self::title_bar().child(if crate::i18n::is_rtl() {
-                    over.child(Self::bar_end(cx))
-                        .child(self.address.clone())
-                        .child(self.bar_start(window, cx))
-                } else {
-                    over.child(self.bar_start(window, cx))
-                        .child(self.address.clone())
-                        .child(Self::bar_end(cx))
-                })
+                let body = self.body(window, cx).into_any_element();
+                div().flex_1().min_h_0().child(self.with_docked(body, window, cx))
             })
-            // The window's content stands back while a dialog, the palette or Quick Look is over it.
-            .child({
-                let behind = window.has_active_dialog(cx);
-                div().flex_1().min_h_0().child(self.body(&t, window, cx)).with_spring(
-                    "workspace-depth",
-                    SpringAnimation::new(theme::motion::DEPTH_SPRING)
-                        .to(if behind { theme::motion::RECEDE } else { 1. })
-                        .with_epsilon(0.0005),
-                    |body, scale: f32| body.paint_scale(scale),
-                )
+            // The room of the bar that a theme is tried on with.
+            .child(div().flex_none().h(self.trial_high(cx)))
+            // Over everything: the copy queue (in a dialog's window, over the files, clear of the strip and of the bar
+            // that a theme is tried on with), then any open menu above it.
+            .when(!in_dialog, |root| {
+                let over = div().absolute().inset_0().bottom(self.trial_high(cx));
+                root.child(over.child(self.queue.clone()))
             })
-            // Over everything: the copy queue (in a dialog's window, over the files, clear of the strip), then any open
-            // menu above it.
-            .when(!in_dialog, |root| root.child(self.queue.clone()))
             .child(self.menus.clone())
             .when_some(self.mark_menu.as_ref(), |root, menu| root.child(menu.element()))
             // Above all of it: hop mode's badges, while the mode is on.
             .child(self.hop.clone())
-            // And last, what has just closed, on its way out.
+            // What has just closed, on its way out.
             .child(afterimages())
+            // What is stuck over everything, and last, what the window is seen through.
+            .children(
+                crate::art::stickers(theme::stickers(cx), StickOn::Top, Corners::default(), cx)
+                    .map(|stuck| self.beside_docked(stuck, window).bottom(self.trial_high(cx))),
+            )
+            .children(crate::art::film(theme::film(cx), Corners::default(), cx))
+            .children(self.docked_overlay(window, cx))
+            .children(self.trial_bar(cx))
+            .into_any_element()
     }
 }
 
@@ -362,50 +356,12 @@ fn title_bar_ends(window: &Window) -> (f32, f32) {
     }
 }
 
-/// The deepest known folder a folder is, or is in, kept until the folder or the list of known folders changes. The
-/// light asks on every frame, and each answer compares the folder with every known folder's path.
-#[derive(Default)]
-pub(super) struct KnownPlace {
-    /// The folder and the list the answer is for. Holding the list keeps its allocation from being reused by a
-    /// newer list, which would then look like this one.
-    asked: Option<(Location, Arc<[KnownFolder]>)>,
-    answer: Option<KnownId>,
-}
-
-impl KnownPlace {
-    /// The deepest of `known` that `folder` is, or is in.
-    pub(super) fn of(&mut self, folder: &Location, known: &Arc<[KnownFolder]>) -> Option<KnownId> {
-        let fresh = self
-            .asked
-            .as_ref()
-            .is_some_and(|(asked, list)| asked == folder && Arc::ptr_eq(list, known));
-        if !fresh {
-            self.answer = deepest_known(folder, known);
-            self.asked = Some((folder.clone(), Arc::clone(known)));
-        }
-        self.answer
-    }
-}
-
-/// The deepest of `known` that `folder` is, or is in.
-fn deepest_known(folder: &Location, known: &[KnownFolder]) -> Option<KnownId> {
-    // The known folders are compared with the folder's text, in any case.
-    let lower = folder.text().to_lowercase();
-    known
-        .iter()
-        .filter(|known| {
-            let base = into_text(&known.path).to_lowercase();
-            let base = base.trim_end_matches('\\');
-            lower == base || lower.strip_prefix(base).is_some_and(|rest| rest.starts_with('\\'))
-        })
-        .max_by_key(|known| known.path.as_os_str().len())
-        .map(|known| known.id)
-}
-
 /// What the menu under Glint's mark offers. A row carries its item, which comes back when the row is chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MarkItem {
     Settings,
+    Themes,
+    Studio,
     Palette,
     Shortcuts,
     NewWindow,
@@ -416,6 +372,8 @@ impl MarkItem {
     fn row(self) -> Node {
         let (label, icon, action): (SharedString, IconName, &dyn Action) = match self {
             Self::Settings => (t!("Settings"), IconName::Settings, &actions::OpenSettings),
+            Self::Themes => (t!("Themes"), IconName::Palette, &actions::OpenThemes),
+            Self::Studio => (t!("Theme Studio"), IconName::Paintbrush, &actions::OpenStudio),
             Self::Palette => (t!("Command palette"), IconName::Command, &actions::CommandPalette),
             Self::Shortcuts => (t!("Keyboard shortcuts"), IconName::Keyboard, &actions::ShowShortcuts),
             Self::NewWindow => (t!("New window"), IconName::AppWindow, &actions::NewWindow),

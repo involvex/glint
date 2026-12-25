@@ -1,8 +1,9 @@
 //! Glint's views: every pane, bar, list, preview, dialog and notice, which the window's top places and wires.
 //!
 //! `components` has the views the workspace places, `dialogs` the dialogs, `notices` what the file operations tell
-//! the person, `marking` the label, tag and comment commands, `drops` the files dragged in from other apps, and
-//! `clipboard` the text copied to the clipboard.
+//! the person, `marking` the label, tag and comment commands, `drops` the files dragged in from other apps,
+//! `clipboard` the text copied to the clipboard, `frame` the frame that Windows draws round a window, and `plugins` the
+//! pages that plugins show.
 //! glint-ui re-exports each module at its root under the same name. docs/architecture/ui.md says how views are built.
 
 // A test panics when it fails. clippy.toml's check-private-items, there so that private unsafe functions document
@@ -17,13 +18,15 @@ pub mod clipboard;
 pub mod components;
 pub mod dialogs;
 pub mod drops;
+pub mod frame;
 pub mod marking;
 pub mod notices;
+pub mod plugins;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
 // The kit's modules keep their paths here (`crate::kit`, `crate::theme`, `crate::t!`).
-pub(crate) use glint_kit::{actions, art, i18n, interface_size, keep, kit, perf, stage, t, theme, unheard};
+pub(crate) use glint_kit::{actions, art, frames, i18n, interface_size, keep, kit, perf, stage, t, theme, unheard};
 // So do the explorer's (`crate::explorer`, `crate::core_bridge`, `crate::state`).
 pub(crate) use glint_explorer::{aware, core_bridge, explorer, persistence, platform, state};

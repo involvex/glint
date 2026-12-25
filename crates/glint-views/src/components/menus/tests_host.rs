@@ -3,6 +3,7 @@
 //! The window tests start the app's pieces as `tests.rs`'s `open` does, plus a saved state and an Aware entity whose
 //! probe is a fake the test holds both ends of.
 
+use super::spec::HeadPicture;
 use super::tests::*;
 use super::*;
 use crate::explorer::fake::{FakeDisk, file, folder};
@@ -159,6 +160,66 @@ fn a_files_menu_starts_with_a_head_named_for_it_and_then_the_strip(cx: &mut Test
         labels(&nodes)
     );
     assert!(matches!(&nodes[1], Node::Strip(_)), "{:?}", labels(&nodes));
+}
+
+/// The date of a photo in the Gallery is when it was taken, so its menu there says nothing of when it changed.
+#[gpui_kit::test]
+fn a_photos_menu_in_the_gallery_doesnt_say_it_changed_the_day_it_was_taken(cx: &mut TestAppContext) {
+    let _guard = english();
+    let disk = host_disk();
+    let photo = file("C:\\x", "beach.jpg", 100, 1_590_000_000_000);
+    disk.folder("C:\\x", vec![photo.clone()]);
+    disk.folder(glint_model::paths::GALLERY, vec![photo]);
+    let mut rig = rig_on(cx, &disk, "C:\\x");
+    for (place, says) in [("C:\\x", true), (glint_model::paths::GALLERY, false)] {
+        rig.ui.visual.update(|_, cx| {
+            crate::explorer::explorer(cx).update(cx, |e, cx| {
+                e.navigate(Location::parse(place), NavOptions::default(), cx);
+            });
+        });
+        rig.ui.frame();
+        rig.opened_on("C:\\x\\beach.jpg");
+        let head = rig.head();
+        assert_eq!(head.title, "beach.jpg");
+        assert_eq!(head.changed.is_some(), says, "{place}: {head:?}");
+        rig.ui.press("escape");
+    }
+}
+
+/// Bug: the head of a labeled folder's menu drew it in the color of any other folder, over its own row in the label's.
+#[gpui_kit::test]
+fn a_labeled_folders_menu_draws_it_in_the_color_of_its_label(cx: &mut TestAppContext) {
+    use crate::components::row_facts::{self, fake};
+    use glint_model::marks::Marks;
+    let _guard = english();
+    let red = Marks {
+        label: Some("Red".into()),
+        ..Marks::default()
+    };
+    let backend = fake::MarksBackend::with(&[(DOCS, red)]);
+    let mut rig = rig(cx, "C:\\x");
+    rig.ui.visual.update(|_, cx| {
+        crate::explorer::tags::init_with(cx, backend.clone());
+        row_facts::init_with(cx, fake::Media::with(vec![]));
+    });
+    // Nothing is read for a menu: the marks are those that the rows have.
+    rig.opened_on(DOCS);
+    assert_eq!(rig.head().picture, HeadPicture::Folder(None));
+    rig.ui.press("escape");
+    let facts = rig.ui.visual.update(|_, cx| row_facts::shared(cx));
+    facts.update(&mut rig.ui.visual, |facts, cx| {
+        facts.ask_tags_of("dir:C:\\x", [DOCS], cx);
+    });
+    fake::settle(&mut rig.ui.visual, |cx| {
+        facts.read_with(cx, |facts, _| facts.marks_anywhere(DOCS).is_some())
+    });
+    let label = Some(crate::theme::label_tone(0x00ef_4444));
+    rig.opened_on(DOCS);
+    assert_eq!(rig.head().picture, HeadPicture::Folder(label));
+    rig.ui.press("escape");
+    // Its own menu, as the sidebar opens it.
+    rig.ui.open_folder(DOCS, at(100., 10.));
+    assert_eq!(rig.head().picture, HeadPicture::Folder(label));
 }
 
 #[gpui_kit::test]
@@ -738,6 +799,13 @@ fn a_picture_on_disk_can_have_its_text_copied_and_other_things_cannot() {
     let _guard = english();
     let picture = item_menu(&[text("shot.png")], &ctx());
     assert_eq!(
+        find(&picture, "Copy picture").map(|e| e.run.clone()),
+        Some(Run::Ask(MenuEvent::CopyPicture {
+            path: "C:\\x\\shot.png".into()
+        }))
+    );
+    assert!(find(&item_menu(&[text("notes.txt")], &ctx()), "Copy picture").is_none());
+    assert_eq!(
         find(&picture, "Copy the text in it").map(|e| e.run.clone()),
         Some(Run::Ask(MenuEvent::CopyTextIn {
             path: "C:\\x\\shot.png".into()
@@ -797,6 +865,80 @@ fn a_greyed_row_says_why() {
         find(&item_menu(&[text("a.txt")], &ctx()), "Cut").map(|e| (e.disabled, e.why_not.clone())),
         Some((false, None))
     );
+}
+
+/// The explorer says of which folder everything can be taken out. Not of a link: that would empty the folder it leads to.
+#[gpui_kit::test]
+fn a_folders_menu_takes_everything_out_of_it_and_a_links_does_not(cx: &mut TestAppContext) {
+    let _guard = english();
+    let docs = folder("C:\\x", "docs");
+    let link = FileEntry {
+        attrs: attr::REPARSE_POINT,
+        ..folder("C:\\x", "link")
+    };
+    let disk = host_disk();
+    disk.folder("C:\\x", vec![docs.clone(), link]);
+    let mut rig = rig_on(cx, &disk, "C:\\x");
+    rig.opened_on("C:\\x\\link");
+    assert!(find(&rig.ui.nodes(), "Take everything out of “link”").is_none());
+    rig.ui.press("escape");
+    rig.opened_on(DOCS);
+    rig.ui.click("Take everything out of “docs”");
+    assert_eq!(rig.ui.events(), [MenuEvent::TakeOut { folder: docs }]);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_usb_drive_ejects_it_and_no_other_place_offers_that(cx: &mut TestAppContext) {
+    let _guard = english();
+    let disk = host_disk();
+    let stick = Drive {
+        label: "Photos".into(),
+        kind: DriveKind::Removable,
+        ..drive("E:\\")
+    };
+    disk.set_drives(vec![drive("C:\\"), stick]);
+    let mut rig = rig_on(cx, &disk, "C:\\x");
+    let mut menu_of = |place: &str| {
+        let (menus, place) = (rig.ui.menus.clone(), Location::parse(place));
+        rig.ui.visual.update(|window, cx| {
+            menus.update(cx, |m, cx| m.open_folder_menu(&place, at(100., 10.), window, cx));
+        });
+        rig.ui.frame();
+        find(&rig.ui.nodes(), "Safely eject Photos (E:)").is_some()
+    };
+    assert!(!menu_of("C:\\"));
+    assert!(!menu_of("E:\\2026"));
+    assert!(menu_of("E:\\"));
+    rig.ui.click("Safely eject Photos (E:)");
+    rig.ui.frame();
+    assert_eq!(disk.ejected(), ["E:\\"]);
+}
+
+/// Bug: it went by the panes' numbers, which stay with them when they are swapped.
+#[gpui_kit::test]
+fn of_two_compared_files_the_one_in_the_pane_that_reads_first_is_on_the_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = host_disk();
+    disk.folder("C:\\y", vec![file("C:\\y", "alpha.txt", 1, 0)]);
+    let mut rig = rig_on(cx, &disk, "C:\\x");
+    let explorer = rig.ui.explorer.clone();
+    let beside = explorer.update(&mut rig.ui.visual, |e, cx| {
+        e.open_in_other_pane(Location::from_path("C:\\y"), None, cx)
+    });
+    rig.ui.visual.foreground_executor().block_test(beside);
+    rig.ui.visual.run_until_parked();
+    let mut left = || {
+        rig.opened_on(ALPHA);
+        let menu = rig.ui.nodes();
+        let compare = find(&menu, "Compare with “alpha.txt” in the other pane").expect("the row");
+        let Run::Ask(MenuEvent::Compare { left, .. }) = &compare.run else {
+            panic!("{:?}", compare.run);
+        };
+        let left = left.clone();
+        explorer.update(&mut rig.ui.visual, Explorer::swap_panes);
+        left
+    };
+    assert_eq!([left(), left(), left()], [ALPHA, "C:\\y\\alpha.txt", ALPHA]);
 }
 
 #[test]

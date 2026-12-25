@@ -1,15 +1,20 @@
 //! Pictures: how sharp they are held, zooming and moving them, their tools, and the ones nobody can draw.
 
+mod words;
+
 use super::*;
 use crate::components::preview::MIN_WIDTH;
-use crate::components::preview::picture::stet;
+use crate::components::preview::look::Look;
+use crate::components::preview::picture::{ahead, stet};
 use crate::components::preview::trouble::Trouble;
 use crate::components::settings::tests::Fake as Installs;
+use crate::explorer::{Drive, DriveKind};
 use crate::testing::around::{Around, turn_wheel};
 use crate::testing::pictures::{png, psd};
 use glint_core::postscript;
 use gpui_kit::{PinchEvent, ScrollEvent};
 use std::sync::LazyLock;
+use std::sync::atomic::Ordering;
 
 /// A photo, all black, whose own size is more both ways than the tests' windows have.
 static PHOTO: LazyLock<Vec<u8>> = LazyLock::new(|| png(2400, 1800, |_, _| [0, 0, 0, 255]));
@@ -150,6 +155,56 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[gpui_kit::test]
+fn gif_controls_in_the_pane_and_quick_look_leave_stills_and_space_alone(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let moving = testing::pictures::gif((60, 34), (60, 34), 5, &[]);
+    let still = testing::pictures::gif((60, 34), (60, 34), 1, &[]);
+    env.open_files("motion", &[("moving.gif", &moving), ("still.gif", &still)]);
+    env.select("moving.gif");
+    let button = "preview-gif-play";
+    assert!(env.has_id(button));
+    let label = |env: &mut Env| testing::by_id(&mut env.visual, button).label().unwrap().to_string();
+    let initial = label(&mut env);
+    assert!(matches!(initial.as_str(), "Play" | "Pause"));
+    env.click(button);
+    assert_ne!(label(&mut env), initial);
+    env.click(button);
+    assert_eq!(label(&mut env), initial);
+    env.look();
+    env.click_in_look(button);
+    env.press("space");
+    assert!(env.looked_at().is_none());
+    env.select("still.gif");
+    assert!(!env.has_id(button));
+    env.select("moving.gif");
+    assert!(env.has_id(button), "reopening should still animate");
+}
+
+#[gpui_kit::test]
+fn switching_back_or_opening_quick_look_reuses_the_decoded_gif(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let animated = testing::pictures::gif((64, 40), (64, 40), 9, &[]);
+    let still = testing::pictures::gif((20, 14), (20, 14), 1, &[]);
+    env.open_files("reuse", &[("active.gif", &animated), ("static.gif", &still)]);
+    env.select("active.gif");
+    assert!(env.has_id("preview-gif-play"));
+    // A second disk access would fail. Only the harness's temporary fixture goes away.
+    std::fs::remove_file(env.path("active.gif")).expect("remove temporary test file");
+    env.look();
+    env.click_in_look("preview-gif-play");
+    env.press("space");
+    env.select("static.gif");
+    assert!(!env.has_id("preview-gif-play"));
+    env.select("active.gif");
+    assert!(
+        env.has_id("preview-gif-play"),
+        "the cached animation must survive switching away"
+    );
+}
+
+#[gpui_kit::test]
 fn a_picture_is_drawn_here_and_says_its_size(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut picture = Picture::small(cx);
@@ -164,6 +219,7 @@ fn a_picture_is_drawn_here_and_says_its_size(cx: &mut TestAppContext) {
     for id in [
         "preview-rotate",
         "preview-colors",
+        "preview-copy-picture",
         "preview-copy-text",
         "preview-wallpaper",
     ] {
@@ -211,13 +267,13 @@ fn a_photo_that_is_gone_when_it_is_zoomed_stays_as_sharp_as_it_is(cx: &mut TestA
     std::fs::remove_file(picture.env.path("photo.png")).expect("the photo is deleted");
     picture.env.focus(&picture.view);
     picture.press("1");
+    picture
+        .env
+        .until("Windows is asked for it", |env| env.fake.count("thumbnail") > 0);
     let (held, drawn) = picture.held_and_drawn();
     assert_eq!((held, drawn), (fitted, PHOTO_SIZE));
-    assert_eq!(
-        picture.env.fake.count("thumbnail"),
-        1,
-        "it was asked for once, not at each frame"
-    );
+    picture.env.settle();
+    assert_eq!(picture.env.fake.count("thumbnail"), 1, "once, not at each frame");
 }
 
 #[gpui_kit::test]
@@ -383,10 +439,13 @@ fn a_press_takes_hold_of_a_photo_and_two_go_to_its_own_size_and_back(cx: &mut Te
             .update(|window, cx| window.double_click("preview-picture", cx));
         picture.rest();
     };
+    let middle = picture.space().center();
+    testing::second_click_at(&mut picture.env.visual, middle);
+    picture.rest();
+    assert_eq!(picture.placed(), fitted, "the photo had one click");
     double_click(&mut picture);
     assert_eq!(picture.zoom(), "Zoom: 100%");
     let before = picture.placed();
-    let middle = picture.space().center();
     picture
         .env
         .visual
@@ -436,6 +495,25 @@ fn a_photo_stays_fitted_as_its_pane_grows_and_a_zoomed_one_fills_it(cx: &mut Tes
     assert_eq!(picture.placed(), narrow);
 }
 
+/// A pane whose edge is dragged has another room in each frame, and a picture that is a frame late wobbles beside it.
+#[gpui_kit::test]
+fn a_photo_fits_its_pane_in_the_very_frame_that_the_pane_is_resized_in(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut picture = Picture::photo(cx);
+    picture.give_room(size(px(200.), px(300.)));
+    let window = picture.env.visual.update(|window, _| window.viewport_size());
+    for wider in [40., 90., 10.] {
+        picture.env.visual.simulate_resize(window + size(px(wider), px(0.)));
+        picture.env.visual.update(TestWindowExt::render_frame);
+        let (placed, space) = (picture.placed(), picture.space());
+        assert_eq!(
+            (placed.left(), placed.right()),
+            (space.left(), space.right()),
+            "{wider}"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn the_zoom_keys_work_in_quick_look(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -482,6 +560,7 @@ fn the_row_has_the_zoom_the_size_and_then_as_many_tools_as_fit(cx: &mut TestAppC
         [
             "Rotate",
             "Colors",
+            "Copy picture",
             "Copy text",
             "Wallpaper",
             "Fit to pane",
@@ -515,6 +594,8 @@ fn the_row_never_outgrows_its_space(cx: &mut TestAppContext) {
         Language::Ru,
         Language::Es,
         Language::Pl,
+        Language::PtBr,
+        Language::He,
     ] {
         speaking(language, || {
             for width in [180., 224., 300., 345., 420., 560., 700., 900.] {
@@ -596,6 +677,20 @@ fn rotate_and_wallpaper_ask_windows_and_a_turned_photo_is_read_again(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn copy_picture_asks_windows_for_it_and_says_how_it_went(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut picture = Picture::small(cx);
+    for (notices, busy) in [(1, false), (2, true)] {
+        picture.env.fake.clipboard_busy.set(busy);
+        picture.click("preview-copy-picture");
+        picture
+            .env
+            .until("a notice", |env| testing::notices(&mut env.visual) == notices);
+    }
+    assert_eq!(picture.env.fake.count("copy"), 2);
+}
+
+#[gpui_kit::test]
 fn copy_text_puts_the_text_on_the_clipboard(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut picture = Picture::small(cx);
@@ -632,6 +727,41 @@ fn the_text_in_a_picture_reaches_the_clipboard_after_its_window_closes(cx: &mut 
     release.try_send(()).expect("the gate opens");
     env.visual.run_until_parked();
     assert_eq!(testing::clipboard_text(&mut env.visual).as_deref(), Some("Invoice"));
+}
+
+#[gpui_kit::test]
+fn colors_on_a_reduced_gif_copies_original_pixels_and_releases_them_afterwards(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    // The playback limit halves the width. Every pair of columns gets blended.
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for background in [0, 255] {
+            let stripes = image::RgbaImage::from_fn(8192, 64, |x, _| {
+                image::Rgba(match x {
+                    4000 => [255, 0, 0, 255],
+                    4001 => [0, 0, 255, 255],
+                    _ => [background, background, background, 255],
+                })
+            });
+            encoder.encode_frame(image::Frame::new(stripes)).unwrap();
+        }
+    }
+    let mut picture = Picture::open(cx, "stripes.gif", &bytes);
+    let fitted = picture.held_and_drawn().0;
+    assert_eq!(fitted, size(4096., 32.));
+    picture.click("preview-colors");
+    let placed = picture.placed();
+    for (column, color) in [(4000., "#FF0000"), (4001., "#0000FF")] {
+        let at = placed.origin + point(placed.size.width * ((column + 0.5) / 8192.), placed.size.height / 2.);
+        picture.env.visual.simulate_mouse_move(at, None, Modifiers::default());
+        assert!(picture.env.has(color), "column {column}");
+        picture.env.visual.simulate_click(at, Modifiers::default());
+        assert_eq!(testing::clipboard_text(&mut picture.env.visual).as_deref(), Some(color));
+    }
+    assert_eq!(picture.held_and_drawn().0, size(8192., 64.));
+    picture.click("preview-colors");
+    assert_eq!(picture.held_and_drawn().0, fitted);
 }
 
 /// A photo drawn smaller than it is has fewer pixels on screen. The lens names its own, not a mix of them.
@@ -706,6 +836,57 @@ fn a_picture_gpui_cannot_decode_is_shown_from_windows_thumbnail(cx: &mut TestApp
     });
     assert_eq!(view.read_with(&env.visual, |p, _| p.dimensions()), Some((6., 3.)));
     assert_eq!(env.fake.count("thumbnail"), 1);
+}
+
+/// A photo of 2400 x 1800 that only Windows' codecs read, with a thumbnail of `small`.
+fn codec_photo(cx: &mut TestAppContext, small: (u32, u32), is_broken: bool) -> Picture {
+    let mut env = setup(cx);
+    env.visual.simulate_resize(size(px(1000.), px(500.)));
+    *env.fake.thumbnail.borrow_mut() = Some(thumbnail_answer(small.0, small.1, [1, 2, 3]));
+    *env.fake.codecs.size.lock().unwrap() = Some((2400, 1800));
+    env.fake.codecs.is_broken.store(is_broken, Ordering::Relaxed);
+    // A RAW file begins as a TIFF does.
+    env.open_files("photos", &[("shot.nef", b"II*\0 and what only a camera's maker knows")]);
+    env.select("shot.nef");
+    let view = env.picture();
+    Picture { env, view }
+}
+
+#[gpui_kit::test]
+fn a_codecs_photo_has_its_own_size_and_all_its_pixels_when_it_is_zoomed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for is_broken in [false, true] {
+        let small = size(1024., 768.);
+        let mut picture = codec_photo(cx, (1024, 768), is_broken);
+        let read = |picture: &Picture| picture.env.fake.codecs.read.load(Ordering::Relaxed);
+        assert!(picture.env.has("2400 × 1800 px"));
+        assert_eq!((picture.held_and_drawn().0, read(&picture)), (small, 0));
+        picture.env.focus(&picture.view);
+        picture.press("1");
+        assert_eq!(picture.zoom(), "Zoom: 100%");
+        assert_eq!(read(&picture), 0, "one that is only passed by isn't read");
+        let reads = picture.env.fake.codecs.clone();
+        picture
+            .env
+            .until("it is read", |_| reads.read.load(Ordering::Relaxed) > 0);
+        picture.env.settle();
+        let held = if is_broken { small } else { PHOTO_SIZE };
+        assert_eq!(picture.held_and_drawn(), (held, PHOTO_SIZE), "broken: {is_broken}");
+        assert_eq!(read(&picture), 1);
+    }
+}
+
+/// A camera may put a picture of another shape in its RAW file, which would be drawn too wide.
+#[gpui_kit::test]
+fn a_thumbnail_of_another_shape_doesnt_stand_in_for_a_codecs_photo(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut picture = codec_photo(cx, (1024, 576), false);
+    let (held, drawn) = picture.held_and_drawn();
+    assert!(
+        held.width >= drawn.width && close(held.width / held.height, 4. / 3.),
+        "{held:?}"
+    );
+    assert!(picture.env.has("2400 × 1800 px"));
 }
 
 /// The picture of its layers that is in a Photoshop document is read here. Windows has no thumbnail of one.
@@ -980,6 +1161,192 @@ fn going_back_to_a_photo_doesnt_read_it_again(cx: &mut TestAppContext) {
         "a picture read before is shown again from what was kept"
     );
     assert_eq!(env.fake.count("thumbnail"), 0, "it is not asked of Windows again");
+}
+
+/// The files in a folder on a drive in this PC, with the first of them in Quick Look.
+fn photos_in_quick_look(cx: &mut TestAppContext, names: &[&str], kind: DriveKind) -> Env {
+    let mut env = setup(cx);
+    let photo = png(40, 20, |_, _| [200, 10, 10, 255]);
+    let files = Vec::from_iter(names.iter().map(|name| (*name, photo.as_slice())));
+    env.open_files("pictures", &files);
+    on_a_drive(&mut env, kind);
+    env.select(names[0]);
+    env.look();
+    env
+}
+
+/// Has the drive that the folder is on be one of this kind.
+fn on_a_drive(env: &mut Env, kind: DriveKind) {
+    let root = env.folder.get(..3).expect("a folder on a drive").to_owned();
+    env.disk.set_drives(vec![Drive {
+        path: root,
+        label: String::new(),
+        kind,
+        fs: String::new(),
+        total: 1000,
+        free: 100,
+    }]);
+    let reading = env.explorer.update(&mut env.visual, Explorer::refresh_drives);
+    env.visual.foreground_executor().block_test(reading);
+}
+
+/// Where the picture in Quick Look is drawn, once it is there.
+fn placed(env: &mut Env) -> Bounds<Pixels> {
+    env.settle();
+    let picture = env.looked_as::<PictureView>();
+    picture.read_with(&env.visual, |picture, _| picture.placed().expect("it is shown"))
+}
+
+/// The next picture is there before it is gone on to, so it shows even once its file is gone.
+#[gpui_kit::test]
+fn the_next_photo_is_read_while_this_one_is_looked_at(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = photos_in_quick_look(cx, &["a.png", "b.png", "c.png", "d.gif"], DriveKind::Removable);
+    for (key, looked_at, next) in [
+        ("", "a.png", Some("b.png")),
+        ("right", "b.png", Some("c.png")),
+        // One that may move is not.
+        ("right", "c.png", None),
+        // Back, both are kept from before.
+        ("left", "b.png", None),
+    ] {
+        if !key.is_empty() {
+            std::fs::remove_file(env.path(looked_at)).ok();
+            env.press(key);
+        }
+        env.settle();
+        assert_eq!(env.looked_at().as_deref(), Some(looked_at));
+        let shown = env.looked_as::<PictureView>();
+        assert!(shown.read_with(&env.visual, |picture, _| picture.failure().is_none()));
+        env.executor.advance_clock(Duration::from_millis(300));
+        env.until("the next one is here", |_| {
+            ahead::now() == next.map(|name| (name.to_owned(), true))
+        });
+    }
+    assert_eq!(env.fake.count("thumbnail"), 0, "Windows was asked for none");
+    env.press("left");
+    env.settle();
+    env.press("right");
+    env.press("escape");
+    env.settle();
+    assert_eq!(ahead::now(), None, "nothing is held once it is closed");
+}
+
+/// Bug: every arrow went back to the whole photo, so one face in five photos of a group took five zooms and drags.
+#[gpui_kit::test]
+fn the_next_photo_of_the_same_size_shows_the_part_that_was_looked_at(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let photo = |width, height| png(width, height, |x, _| [x.to_le_bytes()[0], 10, 10, 255]);
+    let (wide, tall) = (photo(400, 300), photo(300, 400));
+    env.open_files(
+        "pictures",
+        &[("a.png", &wide), ("b.png", &wide), ("c.png", &tall), ("d.png", &wide)],
+    );
+    env.select("a.png");
+    env.look();
+    let whole = placed(&mut env);
+    for _ in 0..12 {
+        env.press("=");
+    }
+    let from = whole.center();
+    env.visual
+        .update(|window, cx| window.drag(from, from + point(px(100.), px(-60.)), cx));
+    let part = placed(&mut env);
+    assert_eq!(
+        part.size,
+        size(px(1600.), px(1200.)),
+        "8 times its size, on a screen with two pixels to one"
+    );
+    assert_ne!(part.center(), whole.center());
+    env.press("right");
+    assert_eq!(env.looked_at().as_deref(), Some("b.png"));
+    assert_eq!(placed(&mut env), part);
+    // One of another size is shown whole, and so is the one after it.
+    env.press("right");
+    assert_eq!(env.looked_at().as_deref(), Some("c.png"));
+    assert_eq!(placed(&mut env).center(), whole.center());
+    env.press("right");
+    assert_eq!(placed(&mut env), whole);
+    // It is over once Quick Look closed.
+    env.press("=");
+    env.press("=");
+    assert_ne!(placed(&mut env), whole);
+    env.press("escape");
+    env.settle();
+    env.select("a.png");
+    env.look();
+    assert_eq!(placed(&mut env), whole);
+    env.press("escape");
+    env.settle();
+    // Bug: what was looked at in Time Machine's own look was where the next Quick Look began.
+    let path = env.path("b.png");
+    let entry = env.explorer.read_with(&env.visual, |explorer, _| {
+        let rows = &explorer.active_tab().expect("a tab").rows;
+        rows.iter()
+            .find(|row| row.path == Path::new(&path))
+            .expect("b.png")
+            .clone()
+    });
+    env.visual.update(|window, cx| {
+        let look = cx.new(|cx| Look::new("time-machine-look", &entry, window, cx));
+        Look::open(&look, look.clone(), |_, _| None, window, cx);
+    });
+    env.settle();
+    env.press("=");
+    env.press("=");
+    env.press("escape");
+    env.settle();
+    env.look();
+    assert_eq!(placed(&mut env), whole);
+}
+
+/// Bug: in a photo that was still being read when it came, a part near an edge was out of sight. Until its size is known
+/// the box is as wide as there is room for, and in that the edge can't be gone to.
+#[gpui_kit::test]
+fn the_part_that_was_looked_at_is_kept_while_the_next_photo_is_read(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let tall = png(300, 400, |x, _| [x.to_le_bytes()[0], 10, 10, 255]);
+    env.open_files("pictures", &[("a.png", &tall), ("b.png", &tall)]);
+    // None is read ahead there.
+    on_a_drive(&mut env, DriveKind::Network);
+    env.select("a.png");
+    env.look();
+    let whole = placed(&mut env).center();
+    for _ in 0..12 {
+        env.press("=");
+    }
+    env.visual
+        .update(|window, cx| window.drag(whole, whole + point(px(300.), px(0.)), cx));
+    let part = placed(&mut env);
+    assert_eq!(part.center(), whole + point(px(300.), px(0.)));
+    env.press("right");
+    assert_eq!(env.looked_at().as_deref(), Some("b.png"));
+    assert_eq!(placed(&mut env), part);
+}
+
+#[gpui_kit::test]
+fn no_photo_is_read_ahead_over_a_network_or_while_an_arrow_key_is_held(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = photos_in_quick_look(cx, &["a.png", "b.png"], DriveKind::Network);
+    env.executor.advance_clock(Duration::from_secs(1));
+    env.visual.run_until_parked();
+    assert_eq!(ahead::now(), None);
+    env.press("escape");
+    drop(env);
+
+    let mut env = photos_in_quick_look(cx, &["a.png", "b.png", "c.png", "d.png", "e.png"], DriveKind::Fixed);
+    for _ in 0..3 {
+        env.press("right");
+        env.executor.advance_clock(Duration::from_millis(70));
+        env.visual.run_until_parked();
+        assert_eq!(ahead::now(), None, "at {:?}", env.looked_at());
+    }
+    env.settle();
+    env.until("the last one is read", |_| {
+        ahead::now() == Some(("e.png".to_owned(), true))
+    });
 }
 
 /// The same file listed with a newer date is another picture: what was kept of the old one is not shown.

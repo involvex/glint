@@ -8,7 +8,7 @@ use super::model::{self, Ask, Fut, Source};
 use super::*;
 use crate::core_bridge::CallError;
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{self, ExplorerEvent, Notice};
+use crate::explorer::{self, ExplorerEvent, Notice, Request};
 use crate::platform::dragdrop::DropEffect;
 use crate::testing;
 use glint_model::entries::attr;
@@ -327,6 +327,15 @@ impl Env {
         });
     }
 
+    /// The tab goes to `path`.
+    fn go(&mut self, path: &str) {
+        let task = self.explorer.update(&mut self.visual, |e, cx| {
+            e.navigate_task(Location::parse(path), NavOptions::default(), cx)
+        });
+        self.visual.foreground_executor().block_test(task);
+        self.settle();
+    }
+
     fn run(&mut self) -> Option<model::Run> {
         let tab = self.tab;
         self.usage.read_with(&self.visual, |u, _| u.run(tab).cloned())
@@ -396,6 +405,15 @@ impl Env {
                 cx,
             );
         });
+        self.settle();
+    }
+
+    /// The second click of a double click on `path`'s tile, whose first went to something else.
+    fn second_click_node(&mut self, path: &str) {
+        let node = self.node(path);
+        let at = self.middle_of(node);
+        let origin = self.view.read_with(&self.visual, |v, _| v.body.get().origin);
+        testing::second_click_at(&mut self.visual, origin + at);
         self.settle();
     }
 
@@ -738,6 +756,32 @@ fn a_file_at_the_top_is_selected_by_a_click_and_opened_by_the_second(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_second_click_opens_only_a_file_that_the_first_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let maps = vec![data_map(UsageEngine::Pdu), photos_map(UsageEngine::Pdu)];
+    let mut env = setup(cx, false, Fake::with(maps));
+    env.show_map();
+    env.second_click_node("C:\\data\\movie.mp4");
+    assert_eq!(env.selection(), ["C:\\data\\movie.mp4"]);
+    assert!(env.tried.borrow().is_empty(), "the file had one click");
+
+    // The first click went to the file's folder, whose map has the file somewhere else.
+    env.click_node("C:\\data\\photos\\a.png", 1);
+    env.settle_until("photos is mapped", |env| {
+        env.run()
+            .is_some_and(|r| r.folder == Location::parse("C:\\data\\photos") && r.current().is_some() && !r.running)
+    });
+    env.wait_drawn();
+    let node = env.node("C:\\data\\photos\\a.png");
+    let at = env.view.read_with(&env.visual, |v, _| v.body.get().origin) + env.middle_of(node);
+    testing::press_at(&mut env.visual, at, 2);
+    env.settle();
+    assert_eq!(env.path(), "C:\\data\\photos");
+    assert_eq!(env.selection(), ["C:\\data\\photos\\a.png"]);
+    assert!(env.tried.borrow().is_empty(), "the first click only went to it");
+}
+
+#[gpui_kit::test]
 fn the_keys_step_through_the_items_open_and_clear(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut env = setup(cx, false, Fake::with(vec![data_map(UsageEngine::Pdu)]));
@@ -766,6 +810,48 @@ fn the_keys_step_through_the_items_open_and_clear(cx: &mut TestAppContext) {
     assert_eq!(env.selection(), ["C:\\data\\movie.mp4"]);
     env.press("enter");
     assert_eq!(*env.tried.borrow(), ["C:\\data\\movie.mp4"]);
+}
+
+/// Of several items the files open, and many are asked about.
+#[gpui_kit::test]
+fn enter_opens_many_as_the_list_does(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let names = [
+        "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt", "j.txt", "k.txt",
+    ];
+    let mut nodes: Vec<Node> = vec![("data", true, 1200., NO_PARENT, 0.), ("photos", true, 100., 0, 0.)];
+    nodes.extend(names.map(|name| (name, false, 100., 0, 0.)));
+    let mut env = setup(
+        cx,
+        false,
+        Fake::with(vec![build_map("C:\\data", UsageEngine::Pdu, &nodes)]),
+    );
+    env.show_map();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let sink = asked.clone();
+    let _watch = env.visual.update(|_, cx| {
+        cx.subscribe(&env.explorer, move |_, event: &ExplorerEvent, _| {
+            if let ExplorerEvent::Request(Request::OpenMany { files }) = event {
+                sink.borrow_mut().push(files.len());
+            }
+        })
+    });
+    let enter_on = |env: &mut Env, files: usize| {
+        let files = names.iter().take(files).map(|name| format!("C:\\data\\{name}"));
+        let paths: Vec<PathBuf> = files.chain(["C:\\data\\photos".into()]).map(PathBuf::from).collect();
+        env.visual.update(|window, cx| {
+            env.explorer.update(cx, |e, cx| e.set_selection(&paths, None, None, cx));
+            let focus = env.view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        env.press("enter");
+    };
+    enter_on(&mut env, 11);
+    assert_eq!(*asked.borrow(), [11]);
+    assert!(env.tried.borrow().is_empty(), "asked first");
+    enter_on(&mut env, 2);
+    assert_eq!(env.tried.borrow().len(), 2);
+    assert_eq!(env.path(), "C:\\data", "the folder among them stays closed");
 }
 
 #[gpui_kit::test]
@@ -908,6 +994,81 @@ fn stop_ends_a_slow_measurement_and_measure_again_runs_it_again(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_stopped_map_is_not_measured_again_because_its_folder_changed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Fake::with(vec![data_map(UsageEngine::Pdu), photos_map(UsageEngine::Pdu)]);
+    fake.hold("C:\\data");
+    let mut env = setup(cx, false, fake.clone());
+    let tab = env.tab;
+    env.visual.update(|_, cx| set(cx, tab, true));
+    env.settle();
+    env.click("disk-usage-stop");
+    // The folder is read again, as it is when something in it changes.
+    let reading = env.explorer.update(&mut env.visual, |e, cx| e.reload(Some(tab), cx));
+    env.visual.foreground_executor().block_test(reading);
+    env.settle();
+    assert_eq!(fake.asked_paths(), ["C:\\data"]);
+    assert_eq!(env.role_of("Measuring stopped."), Some(Role::Status));
+    // Another folder is measured as ever, and so is this one on the way back.
+    env.go("C:\\data\\photos");
+    env.go("C:\\data");
+    assert_eq!(fake.asked_paths(), ["C:\\data", "C:\\data\\photos", "C:\\data"]);
+    // The window put away in the tray stops it as well.
+    env.usage.update(&mut env.visual, Usage::stop_all);
+    env.settle();
+    assert_eq!(env.role_of("Measuring stopped."), Some(Role::Status));
+}
+
+#[gpui_kit::test]
+fn leaving_a_folder_stops_pdu_where_nothing_else_is_measured_instead(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Fake::with(vec![data_map(UsageEngine::Pdu), photos_map(UsageEngine::Pdu)]);
+    let mut env = setup(cx, false, fake.clone());
+    env.disk.folder(glint_model::paths::RECYCLE_BIN, Vec::new());
+    let lane = env.tab.to_string();
+    env.show_map();
+    fake.hold("C:\\data\\photos");
+    env.go("C:\\data\\photos");
+    env.go("C:\\data");
+    assert_eq!(
+        fake.cancelled(),
+        [lane.as_str()],
+        "its map is known, so it is only shown again"
+    );
+    env.go("C:\\data\\photos");
+    env.go(glint_model::paths::RECYCLE_BIN);
+    assert_eq!(fake.cancelled(), [lane.as_str(); 2], "the Recycle Bin has no map");
+    fake.release("C:\\data\\photos");
+    env.go("C:\\data\\photos");
+    assert!(
+        env.run().is_some_and(|run| run.current().is_some()),
+        "measured on the way back"
+    );
+}
+
+#[gpui_kit::test]
+fn the_status_line_is_read_from_the_right_in_arabic_after_the_engines_name(cx: &mut TestAppContext) {
+    use glint_model::i18n::{Language, speaking};
+    let _guard = testing::lock();
+    let fake = Fake::with(vec![data_map(UsageEngine::Pdu)]);
+    fake.hold("C:\\data");
+    let mut env = setup(cx, false, fake.clone());
+    let tab = env.tab;
+    env.visual.update(|_, cx| set(cx, tab, true));
+    env.settle();
+    let said =
+        |env: &mut Env| speaking(Language::Ar, || env.visual.update(|_, cx| status(cx, tab))).expect("a status line");
+    let measuring = said(&mut env);
+    fake.release("C:\\data");
+    env.wait_drawn();
+    let measured = said(&mut env);
+    assert!(measuring.busy && !measured.busy);
+    for line in [measuring, measured] {
+        assert!(line.text.starts_with("\u{200F}pdu · "), "{:?}", line.text);
+    }
+}
+
+#[gpui_kit::test]
 fn a_failed_measurement_says_why_and_try_again_works(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let fake = Fake::with(vec![data_map(UsageEngine::Pdu)]);
@@ -1040,6 +1201,22 @@ fn right_click_selects_the_item_and_asks_for_its_menu(cx: &mut TestAppContext) {
     env.events.borrow_mut().clear();
 }
 
+/// F7 takes what the map has selected, as Enter does: the tab doesn't list an item deeper than the folder's own.
+#[gpui_kit::test]
+fn f7_puts_an_item_deeper_down_in_a_new_folder_beside_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx, false, Fake::with(vec![data_map(UsageEngine::Pdu)]));
+    env.show_map();
+    env.right_click_node("C:\\data\\photos\\b.jpg");
+    env.visual.update(|window, cx| {
+        let focus = env.view.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    env.press("f7");
+    assert_eq!(env.disk.names("C:\\data\\photos\\b"), ["b.jpg"]);
+    assert_eq!(env.path(), "C:\\data");
+}
+
 #[gpui_kit::test]
 fn right_click_where_no_item_is_asks_for_the_folder_s_menu(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1124,6 +1301,36 @@ fn free_up_space_and_the_instant_search_buttons_ask_the_window(cx: &mut TestAppC
     );
 }
 
+#[gpui_kit::test]
+fn a_tight_map_keeps_what_is_in_its_bar_whole_and_leaves_the_name_out(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx, false, Fake::with(vec![data_map(UsageEngine::Pdu)]));
+    env.show_map();
+    for (wide, named) in [(640., true), (240., false)] {
+        env.visual.simulate_resize(size(px(wide), px(600.)));
+        // The first frame tells how wide the map is.
+        env.has("Free up space");
+        assert_eq!(env.has_id("disk-usage-folder"), named, "{wide}");
+        let button = testing::bounds_of(&mut env.visual, "disk-usage-free-up");
+        assert!(button.right() <= px(wide), "{wide}: {button:?}");
+        let (legend, kind) = env.visual.update(|window, _| {
+            let kind = window.try_find(("disk-usage-legend", 0_usize));
+            (
+                window.find("disk-usage-legend").bounds(),
+                kind.map(|kind| kind.bounds()),
+            )
+        });
+        // What has no room is on a second line, which the legend doesn't show.
+        let seen = kind.filter(|kind| kind.intersects(&legend));
+        assert_eq!(
+            seen.is_some(),
+            named,
+            "{wide}: a kind of files has no room in the narrow one"
+        );
+        assert!(seen.is_none_or(|kind| kind.left() >= legend.left()), "{wide}: {kind:?}");
+    }
+}
+
 /// A portable copy can't change the service it uses, so its map has no button for that.
 #[gpui_kit::test]
 fn a_portable_copys_map_has_no_button_for_instant_search(cx: &mut TestAppContext) {
@@ -1151,6 +1358,7 @@ fn run_of(map: UsageMap, folder: &str) -> model::Run {
         started: std::time::Instant::now(),
         shown_in: None,
         preview: false,
+        stopped: false,
     }
 }
 

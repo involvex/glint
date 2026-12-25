@@ -1,20 +1,118 @@
-//! One folder's picture by itself, larger than any tile has it: for the preview of a folder.
+//! A folder's picture: in the color of its label, as every view draws it, and by itself for the preview of a folder,
+//! larger than any tile has it.
 
 use super::covers::{FolderCovers, PrintSize};
 use super::thumbnail::{self, Thumbnails, Want};
+use crate::art::Print;
+use crate::components::row_facts::{self, on_this_disk};
+use crate::dialogs::tags::label_color;
 use crate::explorer;
 use crate::kit::prelude::*;
 use crate::{art, state, theme};
 use glint_model::entries::FileEntry;
+use glint_model::location::Location;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-/// A folder as its tile in the grid draws it: in its own color with its sign for Documents or Pictures, and otherwise with
-/// the first of the pictures that are in it standing in its pocket, once they are read.
+/// A folder `across` wide in the color of its `label`, if it has one, with the first two of `prints` in its pocket.
+pub(crate) fn labeled_folder(label: Option<Hsla>, prints: &[Print], across: Pixels, cx: &App) -> Div {
+    let color = label.unwrap_or_else(|| theme::folder_tone(cx));
+    let folder = match prints {
+        [front, behind @ ..] => art::folder_holding(across, color, front, behind.first(), cx),
+        [] => art::folder(across, color, None, cx),
+    };
+    folder.when(label.is_some(), |folder| {
+        folder.child(div().id(labeled_in(color)).test_support().absolute())
+    })
+}
+
+/// The id by which a test finds a labeled folder that is drawn in `color`.
+pub(crate) fn labeled_in(color: Hsla) -> ElementId {
+    ("folder-labeled", u32::from(Rgba::from(color))).into()
+}
+
+/// The folder that is open at `place`, for the head of its pane and its card in the preview. They follow [`RowFacts`].
+///
+/// [`RowFacts`]: row_facts::RowFacts
+pub(crate) fn open_folder(place: &Location, across: Pixels, cx: &mut App) -> Div {
+    let label = match place {
+        Location::Disk(path) => label_of(path, cx),
+        Location::Archive { .. } | Location::Place(_) => None,
+    };
+    labeled_folder(label, &[], across, cx)
+}
+
+/// The color of the label of the folder at `path`. Its marks are read for it, and until they are those of its row or tile
+/// count. Documents and the like have none: they keep their own color.
+fn label_of(path: &Path, cx: &mut App) -> Option<Hsla> {
+    let text = with_label(path, cx)?;
+    row_facts::shared(cx).update(cx, |facts, cx| facts.ask_by_itself(text, cx));
+    label_read(path, cx)
+}
+
+/// The color of the label of the folder at `path`, as far as its marks are read: nothing is read for it.
+pub(crate) fn label_read(path: &Path, cx: &App) -> Option<Hsla> {
+    let path = with_label(path, cx)?;
+    let facts = row_facts::try_shared(cx)?;
+    label_color(&state::try_settings(cx)?.labels, facts.read(cx).marks_anywhere(path)?)
+}
+
+/// `path` as text, if the folder there can be drawn in the color of a label.
+fn with_label<'a>(path: &'a Path, cx: &App) -> Option<&'a str> {
+    let known = explorer::try_explorer(cx).and_then(|explorer| explorer.read(cx).known_id_of(path));
+    path.to_str().filter(|_| known.is_none())
+}
+
+/// The labels of the folders that a view shows as small icons, for the sidebar and the tabs. Each folder's marks are
+/// read once, and again when they change or the drives do.
+#[derive(Default)]
+pub(crate) struct SmallFolders {
+    /// What was drawn in the last frame.
+    drawn: RefCell<HashMap<PathBuf, Option<Hsla>>>,
+}
+
+impl SmallFolders {
+    /// A frame begins.
+    pub(crate) fn begin(&self) {
+        self.drawn.borrow_mut().clear();
+    }
+
+    /// The color of the label of the folder at `place`, which is being drawn.
+    pub(crate) fn label_of(&self, place: &Location, cx: &mut App) -> Option<Hsla> {
+        let Location::Disk(path) = place else {
+            return None;
+        };
+        let label = Self::read(path, cx);
+        self.drawn.borrow_mut().insert(path.clone(), label);
+        label
+    }
+
+    /// Whether a folder has another color than it was drawn in. The marks that changed are asked for.
+    pub(crate) fn changed(&self, cx: &mut App) -> bool {
+        self.drawn.borrow().iter().fold(false, |changed, (path, was)| {
+            let is = Self::read(path, cx);
+            changed || is != *was
+        })
+    }
+
+    fn read(path: &Path, cx: &mut App) -> Option<Hsla> {
+        let path = with_label(path, cx)?;
+        let facts = row_facts::shared(cx);
+        facts.update(cx, |facts, cx| facts.ask_in_passing(path, cx));
+        let marks = facts.read(cx).marks_in_passing(path)?;
+        label_color(&state::settings(cx).labels, marks)
+    }
+}
+
+/// A folder as its tile in the grid draws it: in its own color with its sign for Documents or Pictures, and otherwise in
+/// the color of its label with the first of the pictures that are in it standing in its pocket, once they are read.
 pub struct FolderPicture {
     folder: FileEntry,
     across: Rems,
     covers: Entity<FolderCovers>,
     thumbs: Entity<Thumbnails>,
-    _redraws: [Subscription; 2],
+    _redraws: [Subscription; 3],
 }
 
 impl FolderPicture {
@@ -22,12 +120,14 @@ impl FolderPicture {
     pub fn new(folder: FileEntry, across: Rems, cx: &mut Context<Self>) -> Self {
         let covers = cx.new(|cx| FolderCovers::new(explorer::explorer(cx)));
         let thumbs = thumbnail::thumbnails(cx);
+        let facts = row_facts::shared(cx);
         if state::settings(cx).grid.folder_pictures {
             covers.update(cx, |covers, cx| covers.show(0, std::iter::once(&folder), cx));
         }
         let redraws = [
             cx.observe(&covers, |_, _, cx| cx.notify()),
             cx.observe(&thumbs, |_, _, cx| cx.notify()),
+            cx.observe(&facts, |_, _, cx| cx.notify()),
         ];
         let (viewer, asked) = (cx.entity_id(), thumbs.clone());
         cx.on_release(move |_, cx| asked.update(cx, |thumbs, cx| thumbs.release(viewer, cx)))
@@ -42,12 +142,25 @@ impl FolderPicture {
     }
 }
 
+impl FolderPicture {
+    /// Makes the picture `across` wide and high, for the frame that is being drawn and those after it.
+    pub const fn resize(&mut self, across: Rems) {
+        self.across = across;
+    }
+}
+
 impl Render for FolderPicture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let across = self.across.to_pixels(window.rem_size()).round();
         let known = explorer::explorer(cx).read(cx).known_id_of(&self.folder.path);
         if let Some(known) = known {
             return art::known_folder(known, across, cx);
+        }
+        let readable = on_this_disk(&self.folder);
+        let label = readable.then(|| label_of(&self.folder.path, cx)).flatten();
+        // This large, a theme's own drawing is to be seen, and not what is stuck on it.
+        if art::has_own_folder(cx) {
+            return labeled_folder(label, &[], across, cx);
         }
         let size = PrintSize {
             square: f32::from(across),
@@ -66,10 +179,6 @@ impl Render for FolderPicture {
         if prints.iter().any(|print| print.out < 1.) {
             window.request_animation_frame();
         }
-        let color = theme::folder_tone(cx);
-        match prints.as_slice() {
-            [front, behind @ ..] => art::folder_holding(across, color, front, behind.first(), cx),
-            [] => art::folder(across, color, None, cx),
-        }
+        labeled_folder(label, &prints, across, cx)
     }
 }

@@ -9,18 +9,23 @@ use crate::components::preview::previewer::Previewer as _;
 use crate::components::preview::toolbar::{ZoomCommand, tool_button, zoom_level};
 use crate::kit::prelude::*;
 use crate::{t, theme};
+use glint_core::ocr;
 use glint_model::entries::is_archived;
 use glint_model::file_types::{is_photoshop, is_postscript};
+use glint_model::format::format_dimensions;
 use gpui_kit::{AvailableSpace, size};
 
 /// The room between two things in the row, in quarters of a rem.
 const GAP: f32 = 1.5;
+/// The room at each end of the row in Quick Look, where the picture goes to the edges.
+pub(super) const ENDS: f32 = 2.5;
 
 /// What can be done with the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tool {
+pub(super) enum Tool {
     Rotate,
     Colors,
+    Copy,
     CopyText,
     Wallpaper,
     Backdrop,
@@ -83,6 +88,13 @@ impl PictureView {
     /// The row under the picture, and what it has room for.
     pub(super) fn tools(&self, ready: &Ready, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, InRow) {
         let tools = self.tools_for(ready);
+        // Like the overflow menu, keep playback reachable even in a narrow pane.
+        let gap = space(GAP).to_pixels(window.rem_size());
+        let ends = if self.room.is_quick_looks() { ENDS * 2. } else { 0. };
+        let row_width = self.space_for(window).width - space(ends).to_pixels(window.rem_size());
+        let player_width = self
+            .play_button(cx)
+            .map_or(px(0.), |button| width_of(button, window, cx) + gap);
         let in_row = Widths {
             zoom: width_of(self.zoom_buttons(ready, cx), window, cx),
             size: width_of(size_of(ready), window, cx),
@@ -91,9 +103,9 @@ impl PictureView {
                 .map(|&tool| width_of(self.chip(tool, cx), window, cx))
                 .collect(),
             menu: width_of(self.menu_button(cx), window, cx),
-            gap: space(GAP).to_pixels(window.rem_size()),
+            gap,
         }
-        .fit(self.space_for(window).width);
+        .fit(row_width - player_width);
         let row = row_start()
             .id("preview-picture-tools")
             .role(Role::Toolbar)
@@ -102,6 +114,7 @@ impl PictureView {
             .size_full()
             .justify_center()
             .gap(space(GAP))
+            .children(self.play_button(cx))
             .when(in_row.size, |row| row.child(size_of(ready)))
             .when(in_row.zoom, |row| row.child(self.zoom_buttons(ready, cx)))
             .children(tools[..in_row.tools].iter().map(|&tool| self.chip(tool, cx)))
@@ -117,8 +130,11 @@ impl PictureView {
             tools.push(Tool::Rotate);
         }
         tools.push(Tool::Colors);
-        // Windows reads the file for it, and reads none of Photoshop's and no EPS drawing.
+        // Windows reads the file for these, and reads none of Photoshop's and no EPS drawing.
         if !is_archived(&self.entry) && !is_photoshop(&self.entry) && !is_postscript(&self.entry) {
+            if ocr::PICTURES.contains(&self.entry.ext()) {
+                tools.push(Tool::Copy);
+            }
             tools.push(Tool::CopyText);
         }
         if self.can_be_wallpaper() {
@@ -186,7 +202,7 @@ impl PictureView {
     fn busy(&self, tool: Tool) -> bool {
         match tool {
             Tool::Rotate => self.rotating,
-            Tool::CopyText => self.copying,
+            Tool::Copy | Tool::CopyText => self.copying == Some(tool),
             Tool::Colors | Tool::Wallpaper | Tool::Backdrop => false,
         }
     }
@@ -195,7 +211,11 @@ impl PictureView {
     fn look(&self, tool: Tool) -> (IconName, SharedString) {
         let (glyph, name) = match tool {
             Tool::Rotate => (IconName::RotateCwSquare, t!("Rotate")),
+            Tool::Colors if self.colors && self.playback.is_some() && self.sharpening.is_some() => {
+                (IconName::LoaderCircle, t!("Colors"))
+            }
             Tool::Colors => (IconName::Pipette, t!("Colors")),
+            Tool::Copy => (IconName::Copy, t!("Copy picture")),
             Tool::CopyText => (IconName::ScanText, t!("Copy text")),
             Tool::Wallpaper => (IconName::Wallpaper, t!("Wallpaper")),
             Tool::Backdrop => (IconName::Layers, t!("Backdrop: {name}", name = self.backdrop.label())),
@@ -213,6 +233,10 @@ impl PictureView {
             Tool::Colors => (
                 "preview-colors",
                 t!("A magnifier that shows each pixel's color: click the picture to copy it (#RRGGBB)"),
+            ),
+            Tool::Copy => (
+                "preview-copy-picture",
+                t!("Copy the picture itself, to paste it in a chat or a document"),
             ),
             Tool::CopyText => (
                 "preview-copy-text",
@@ -250,6 +274,7 @@ impl PictureView {
                 self.pointer = None;
                 cx.notify();
             }
+            Tool::Copy => self.copy(window, cx),
             Tool::CopyText => self.copy_text(window, cx),
             Tool::Wallpaper => self.set_wallpaper(window, cx),
             Tool::Backdrop => {
@@ -329,7 +354,7 @@ impl PictureView {
 /// The picture's own size, as the row says it.
 fn size_of(ready: &Ready) -> impl IntoElement {
     let own = ready.own.size.map(f32::round);
-    let words = t!("{size} px", size = format!("{} × {}", own.width, own.height));
+    let words = t!("{size} px", size = format_dimensions(own.width, own.height));
     div()
         .id("preview-dimensions")
         .role(Role::Status)

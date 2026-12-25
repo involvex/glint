@@ -1,29 +1,44 @@
 //! Ctrl+K: commands, and folders by frecency.
 //!
-//! Type a few letters of a folder you have been to or of a command and Enter takes you there or does it. Text that
-//! looks like a path gets a "Go to" line first. [`Palette`] is opened with [`open`] / [`toggle`]; `commands` holds the
-//! commands, their ranking and highlights; [`Sources`] finds the editors. It is a dialog of the kit's dialog layer; its
-//! keys are bound here, not in `actions::BINDINGS`. A command that does things to files tells the window a
+//! Type a few letters of a folder you have been to or of a command and Enter takes you there or does it. A setting is
+//! found as in Settings' own search, and opens there. Text that looks like a path gets a "Go to" line first. A folder
+//! that is open in another tab has a line for that tab too. When nothing matches, the text is read as the person's other
+//! keyboards type its keys (`read_as`). Its second list has folders alone: the one that is chosen gets what is selected
+//! ([`send_selection`]). [`Palette`] is opened with [`open`] / [`toggle`]; `commands` holds the commands, their ranking
+//! and highlights; [`Sources`] finds the editors. It is a dialog of the kit's dialog layer; its keys are bound here, not
+//! in `actions::BINDINGS`. A command that does things to files tells the window a
 //! [`MenuEvent`](crate::components::menus::MenuEvent) through the menus' host ([`crate::components::menus::run`]); one
 //! that only changes the explorer or a setting is a [`commands::Change`].
 
 pub mod commands;
 mod keys;
+mod searches;
+mod select;
 
 #[cfg(test)]
 mod tests;
 
-use self::commands::{Closed, Command, History, Inputs, Kind, Listing, Look, Panes, Run, Selection, Tiles, View};
-use self::keys::{PaletteAccept, PaletteCancel, PaletteDown, PaletteKeep, PaletteUp};
+use self::commands::{
+    Around, Closed, Command, History, Inputs, Kind, Listing, Look, OtherTab, OtherTabIs, Panes, Preview, Run,
+    Selection, Sending, Tiles, View,
+};
+use self::keys::{PaletteAccept, PaletteAcceptAside, PaletteCancel, PaletteDown, PaletteKeep, PaletteUp};
+use self::searches::Searches;
+use self::select::Shown;
 use crate::aware::{self, Aware};
 use crate::components::command_bar::Facts;
-use crate::components::tab_strip::glyph_at;
-use crate::explorer::{Explorer, NavOptions, explorer};
+use crate::components::menus::{can_reselect, custom};
+use crate::components::shown::{choose_view, cover};
+use crate::components::tab_strip::{glyph_at, glyph_of, name_of};
+use crate::components::{disk_usage, preview, read_as};
+use crate::explorer::{Destination, Explorer, JobKind, NavOptions, explorer};
 use crate::keep::Keep;
 use crate::kit::DialogView;
 use crate::kit::prelude::*;
 use crate::notices::report;
-use crate::{persistence, state, t, theme};
+use crate::{dialogs, persistence, state, t, theme};
+use glint_model::format::plural_sentence;
+use glint_model::keyboard::readings;
 use glint_model::location::Location;
 use glint_model::paths::into_text;
 use gpui_kit::{HighlightStyle, ScrollStrategy, StyledText, Task, UniformListScrollHandle};
@@ -37,7 +52,7 @@ const WIDTH: f32 = 640.;
 /// How far from the top it sits, of the window's height.
 const TOP: f32 = 0.12;
 /// Rows seen at once before the list scrolls.
-const MOST_ROWS: usize = 11;
+const MOST_ROWS: f32 = 11.5;
 
 /// What the tools of the folder are, read in the background: the editors.
 #[derive(Clone, Debug, Default)]
@@ -54,10 +69,12 @@ pub type ToolsSource = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Tools> 
 pub struct Sources {
     /// The editors, asked for when the palette opens.
     pub tools: ToolsSource,
+    /// What the keys type on each of the person's keyboards, asked for when nothing matches.
+    pub keyboards: fn() -> Vec<Vec<String>>,
 }
 
 impl Sources {
-    /// glint-core's openers.
+    /// glint-core's openers, and Windows' keyboards.
     #[must_use]
     pub fn core() -> Self {
         Sources {
@@ -69,15 +86,17 @@ impl Sources {
                     }
                 })
             }),
+            keyboards: glint_win::input::keyboards,
         }
     }
 
-    /// Sources that find no editors, so a test asks nothing of this PC.
+    /// Sources that find no editors and no other keyboard, so a test asks nothing of this PC.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn none() -> Self {
         Sources {
             tools: Arc::new(|_| Box::pin(async { Tools::default() })),
+            keyboards: Vec::new,
         }
     }
 }
@@ -85,7 +104,7 @@ impl Sources {
 /// One line of the list as drawn: a heading, or a result (by its place in the results).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
-    Header(&'static str),
+    Header(SharedString),
     Item(usize),
 }
 
@@ -97,21 +116,31 @@ pub struct Palette {
     labels: Vec<String>,
     /// Every folder and command on offer.
     all: Vec<Command>,
+    /// What the folder that is chosen gets. While there is something, the list has nothing but folders for it.
+    sending: Option<Sending>,
     input: Entity<InputState>,
     /// What the box held when the results were last made.
     query: SharedString,
+    searches: Searches,
+    /// The lines that select what the text asks for.
+    selects: Vec<Command>,
+    /// What counts the rows for them, while it does.
+    looks_for_rows: Option<Task<()>>,
+    /// What they were made for instead, when nothing matched that: how it reads on another of the person's keyboards.
+    read_as: Option<SharedString>,
     results: Vec<Command>,
     rows: Vec<Row>,
     /// The highlighted result.
     active: usize,
     scroll: UniformListScrollHandle,
     tools_task: Keep<Task<()>>,
+    looks_around: Keep<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Palette {
     /// A palette over `inputs`, its box focused.
-    pub fn new(inputs: Inputs, sources: Sources, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut inputs: Inputs, sources: Sources, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Type a folder, a path or a command…")));
         let mut subscriptions = vec![cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -122,6 +151,14 @@ impl Palette {
             subscriptions.push(cx.observe(&aware, |this, _, cx| this.copied_changed(cx)));
             aware.update(cx, Aware::look_at_clipboard);
         }
+        // Those that are known, and what has changed about them once that is read.
+        let plugins = crate::plugins::known(cx);
+        inputs.plugins = plugins.read(cx).plugins().clone();
+        subscriptions.push(cx.observe(&plugins, |this, plugins, cx| {
+            this.inputs.plugins = plugins.read(cx).plugins().clone();
+            this.remake_commands(cx);
+            this.look_around(cx);
+        }));
         let labels: Vec<String> = state::try_settings(cx)
             .map(|settings| settings.labels.iter().map(|label| label.name.clone()).collect())
             .unwrap_or_default();
@@ -131,18 +168,26 @@ impl Palette {
             sources,
             labels,
             all,
+            sending: None,
             input: input.clone(),
             query: SharedString::default(),
+            searches: Searches::default(),
+            selects: Vec::new(),
+            looks_for_rows: None,
+            read_as: None,
             results: Vec::new(),
             rows: Vec::new(),
             active: 0,
             scroll: UniformListScrollHandle::new(),
             tools_task: Keep::default(),
+            looks_around: Keep::default(),
             _subscriptions: subscriptions,
         };
         palette.remake_results();
         let tools = palette.ask_tools(cx);
         palette.tools_task.hold(tools);
+        palette.look_around(cx);
+        crate::plugins::look_again(cx);
         // The dialog layer takes the focus when it opens; the box takes it from there.
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
@@ -166,6 +211,35 @@ impl Palette {
         })
     }
 
+    /// Looks at what lies around the selected items and the folder shown, when a plugin's command asks for that, and adds
+    /// the commands that are for such items to the list.
+    fn look_around(&mut self, cx: &mut Context<Self>) {
+        let Inputs {
+            plugins,
+            path,
+            chosen_entries: chosen,
+            ..
+        } = &self.inputs;
+        let chosen = crate::plugins::look_around(plugins, || custom::items(chosen), cx);
+        let folder = crate::plugins::look_around(plugins, || custom::folder(path.to_path_buf()), cx);
+        let looks = chosen.zip(folder).map(|(chosen, folder)| {
+            cx.spawn(async move |this, cx| {
+                let around = Around {
+                    chosen: chosen.await,
+                    folder: folder.await,
+                };
+                this.update(cx, |this, cx| {
+                    if this.inputs.around != around {
+                        this.inputs.around = around;
+                        this.remake_commands(cx);
+                    }
+                })
+                .ok();
+            })
+        });
+        self.looks_around.hold(looks);
+    }
+
     /// The clipboard may have been read: the copied path's command comes or goes.
     fn copied_changed(&mut self, cx: &mut Context<Self>) {
         let copied = copied_path(&self.inputs.path, cx);
@@ -175,11 +249,48 @@ impl Palette {
         }
     }
 
-    /// The inputs changed: the commands on offer, made again. The highlight stays on its command, so that one which
-    /// comes late never gets the Enter meant for another.
+    /// The inputs changed: the commands on offer, made again.
     fn remake_commands(&mut self, cx: &mut Context<Self>) {
+        self.all = match &self.sending {
+            Some(sending) => sending.folders(&self.inputs),
+            None => commands::all_with(&self.inputs, &self.labels),
+        };
+        self.remake_in_place(cx);
+    }
+
+    /// The list becomes the one of the folders that what is selected can go to, with an empty box.
+    fn ask_where_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sending = Sending::of(&self.inputs);
+        let Some(says) = self.sending_says() else { return };
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(says, window, cx);
+            input.set_value("", window, cx);
+        });
+        self.query = SharedString::default();
+        self.searches = Searches::default();
+        self.look_for_rows(cx);
+        self.results.clear();
+        self.active = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.remake_commands(cx);
+    }
+
+    /// What the box asks for while something goes to the folder that is chosen.
+    fn sending_says(&self) -> Option<SharedString> {
+        let Sending { paths, kind, .. } = self.sending.as_ref()?;
+        let n = paths.len();
+        // For translators: in the empty box of a list of folders. The name of the folder is typed there.
+        let says = match kind {
+            JobKind::Move => plural_sentence(n, "Move {n} item to…", "Move {n} items to…", &[]),
+            JobKind::Copy => plural_sentence(n, "Copy {n} item to…", "Copy {n} items to…", &[]),
+        };
+        Some(says.into())
+    }
+
+    /// Makes the results again. The highlight stays on its command, so that one which comes late never gets the Enter meant
+    /// for another.
+    fn remake_in_place(&mut self, cx: &mut Context<Self>) {
         let highlighted = self.results.get(self.active).map(|command| command.id.clone());
-        self.all = commands::all_with(&self.inputs, &self.labels);
         self.remake_results();
         if let Some(at) = self
             .results
@@ -204,6 +315,8 @@ impl Palette {
         }
         self.query = text;
         self.active = 0;
+        self.ask_searches(cx);
+        self.look_for_rows(cx);
         self.remake_results();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -211,8 +324,25 @@ impl Palette {
 
     /// Ranks again for the box's text, keeping the highlight on the same row when it still exists.
     fn remake_results(&mut self) {
-        self.results = commands::results(&self.all, &self.query);
-        self.rows = rows_for(&self.results, self.query.trim().is_empty());
+        let mut results = match &self.sending {
+            Some(sending) => sending.results(&self.all, &self.query),
+            None => self.with_selects(commands::results(&self.all, &self.query)),
+        };
+        // A program's dialog has no Settings, and what is sent goes to a folder.
+        if self.sending.is_none() && !self.inputs.in_dialog && !commands::looks_like_path(&self.query) {
+            results = commands::with_settings(results, &self.query);
+        }
+        self.read_as = None;
+        if results.is_empty() && !self.searches.have_keyword() {
+            let readings = readings(self.query.trim(), &(self.sources.keyboards)());
+            if let Some(read) = commands::best_reading(&self.all, &readings) {
+                // Without "Go to": that is for a path somebody typed.
+                results = commands::rank(&self.all, &read);
+                self.read_as = Some(read.into());
+            }
+        }
+        let rows = rows_for(&results, self.query.trim().is_empty() && self.sending.is_none());
+        (self.results, self.rows) = self.searches.beside(results, rows);
         self.active = self.active.min(self.results.len().saturating_sub(1));
     }
 
@@ -233,13 +363,38 @@ impl Palette {
         cx.notify();
     }
 
-    /// Closes the palette, then does what result `ix` says.
-    fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the palette, then does what result `ix` says, or opens its folder in a new tab for `aside`. The keyword of a
+    /// search that runs only goes into the box, and the command that asks for a folder shows those. In that list the
+    /// folder gets what is selected, copies of it for `aside`.
+    fn choose(&mut self, ix: usize, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = self.results.get(ix).cloned() else {
             return;
         };
+        if let Run::Keyword { plugin, keyword, .. } = &command.run
+            && crate::plugins::known(cx).read(cx).runs(plugin)
+        {
+            let typed = format!("{keyword} ");
+            self.input.update(cx, |input, cx| input.set_value(typed, window, cx));
+            return self.typed(cx);
+        }
+        if command.id == commands::SEND_TO_FOLDER {
+            return self.ask_where_to(window, cx);
+        }
         window.close_dialog(cx);
-        carry_out(command.run, window, cx);
+        // It stays what the palette says while it goes.
+        if let Some(Sending { paths, kind, .. }) = &self.sending {
+            let to = match command.run {
+                Run::Navigate(place) => Destination::Folder(place.to_path_buf()),
+                Run::GoTo(text) => Destination::Typed(text),
+                _ => return,
+            };
+            let (paths, kind) = (paths.clone(), if aside { JobKind::Copy } else { *kind });
+            return explorer(cx).update(cx, |e, cx| e.send_to(paths, to, kind, cx).detach());
+        }
+        match command.run {
+            Run::Navigate(place) if aside => explorer(cx).update(cx, |e, cx| e.open_in_new_tab(place, cx)),
+            run => carry_out(run, window, cx),
+        }
     }
 
     /// One row of the list.
@@ -254,7 +409,7 @@ impl Palette {
                 .text_size(theme::size::XS)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted_foreground)
-                .child(crate::i18n::translate(text))
+                .child(isolate(text.clone()))
                 .into_any_element(),
             Row::Item(item) => self.item(*item, t, cx),
         }
@@ -266,21 +421,19 @@ impl Palette {
             return div().h(ROW).into_any_element();
         };
         let active = item == self.active;
-        // A match in the label is highlighted; a folder's path, where the letters must be close together.
-        let typed = self.query.clone();
-        // A place has the picture it has in the sidebar, and a command its sign.
-        let picture = match &command.run {
-            Run::Navigate(place) => {
-                let glyph = glyph_at(explorer(cx).read(cx), place);
-                glyph.picture(theme::rem_size(cx) * 1.125, true, cx).into_any_element()
-            }
-            _ => icon(command.icon)
-                .size_4()
-                .text_color(t.muted_foreground)
-                .into_any_element(),
-        };
+        // A match in the label is highlighted; a folder's path, where the letters must be close together. So must they be
+        // in a setting, which is found by words that needn't be in its name.
+        let is_setting = matches!(command.run, Run::Setting(_));
+        let typed = command
+            .found_for
+            .as_ref()
+            .or(self.read_as.as_ref())
+            .unwrap_or(&self.query)
+            .clone();
         let highlight = |text: &SharedString, tight: bool| {
-            let ranges: Vec<(Range<usize>, HighlightStyle)> = if command.id == "go" {
+            // These say something about the text, and weren't found by it.
+            let is_about_it = command.id == "go" || matches!(command.run, Run::Select { .. });
+            let ranges: Vec<(Range<usize>, HighlightStyle)> = if is_about_it {
                 Vec::new()
             } else {
                 commands::highlight_ranges(text, &typed, tight)
@@ -299,11 +452,27 @@ impl Palette {
             };
             StyledText::new(isolated(text)).with_highlights(shift(ranges, text, &isolated(text)))
         };
+        // The label and what is said after it share the room between the picture and the keys. A long label is cut short
+        // too (not scrolled sideways), once its detail is gone.
+        let mut words = row_start().flex_1().min_w_0().gap(space(2.)).child(
+            div()
+                .id(("palette-label", item))
+                .test_support()
+                .min_w_0()
+                .flex_none()
+                .max_w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(highlight(&command.label, is_setting)),
+        );
         let mut line = row_start()
             .id(("palette-item", item))
             .role(Role::ListBoxOption)
             .aria_label(command.label.clone())
             .aria_selected(active)
+            // The keyboard stays in the box, so a screen reader has to be told.
+            .read_out(active)
             .test_support()
             .h(ROW)
             .w_full()
@@ -319,43 +488,57 @@ impl Palette {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(item, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(item, false, window, cx)))
             // As wide for both, so that the names stand under each other.
-            .child(row().flex_none().justify_center().w(space(4.5)).child(picture))
-            // A long label is cut short too (not scrolled sideways), once its detail is gone.
             .child(
-                div()
-                    .min_w_0()
+                row()
                     .flex_none()
-                    .max_w_full()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(highlight(&command.label, false)),
+                    .justify_center()
+                    .w(space(4.5))
+                    .child(picture(command, t, cx)),
             );
         // Found by its English name ("dual" for 双窗格): that name, dimmed after the label, says why.
         let english = commands::found_by_english(command, &typed);
         if let Some(english) = english {
-            let english = dimmed(highlight(english, false), t);
-            line = line.child(english.id(("palette-english", item)).test_support());
+            let english = dimmed(highlight(english, is_setting), t);
+            words = words.child(english.id(("palette-english", item)).test_support());
         }
         if let Some(detail) = &command.detail {
-            line = line.child(dimmed(highlight(detail, true), t));
+            words = words.child(dimmed(highlight(detail, true), t));
         }
-        if let Some(description) = described(english, command.detail.as_ref()) {
+        let tab = tab_mark(&command.run);
+        if let Some(description) = described(&[english, command.detail.as_ref(), tab.as_ref()]) {
             line = line.aria_description(description);
         }
-        line.child(div().flex_1())
-            .children(command.shortcut.clone().map(|shortcut| {
+        line.child(words)
+            .children(tab.or_else(|| command.shortcut.clone()).map(|at_the_end| {
                 div()
+                    .id(("palette-keys", item))
+                    .test_support()
                     .flex_none()
                     .ps(4.)
                     .text_size(theme::size::XS)
                     .text_color(t.muted_foreground)
-                    .child(shortcut)
+                    .child(at_the_end)
             }))
             .into_any_element()
     }
+}
+
+/// A line's picture: a place has the one it has in the sidebar, and a command its sign.
+fn picture(command: &Command, t: &theme::Tokens, cx: &App) -> AnyElement {
+    let e = explorer(cx).read(cx);
+    let glyph = match &command.run {
+        Run::Navigate(place) | Run::Reopen { place, .. } => glyph_at(e, place),
+        Run::Tab(id) => glyph_of(e, e.tab(*id)),
+        _ => {
+            return icon(command.icon)
+                .size_4()
+                .text_color(t.muted_foreground)
+                .into_any_element();
+        }
+    };
+    glyph.picture(theme::rem_size(cx) * 1.125, true, cx).into_any_element()
 }
 
 /// A line's second text, dimmed after the name and the first to be cut short: the English name that found a
@@ -372,13 +555,25 @@ fn dimmed(text: StyledText, t: &theme::Tokens) -> Div {
         .child(text)
 }
 
-/// What a screen reader says after a line's name: the English name that found it, a folder's path, or both.
-fn described(english: Option<&SharedString>, detail: Option<&SharedString>) -> Option<SharedString> {
-    match (english, detail) {
-        (Some(english), Some(detail)) => {
-            Some(crate::i18n::join(&[english, detail], crate::i18n::Separator::Dot).into())
-        }
-        (english, detail) => english.or(detail).cloned(),
+/// What stands at the end of a tab's line.
+fn tab_mark(run: &Run) -> Option<SharedString> {
+    match run {
+        // For translators: beside a folder's name in Ctrl+K. Enter goes to the tab that shows this folder already.
+        Run::Tab(_) => Some(t!("Open in a tab")),
+        // For translators: beside a folder's name in Ctrl+K. Enter brings back the tab that showed this folder.
+        Run::Reopen { .. } => Some(t!("Closed tab")),
+        _ => None,
+    }
+}
+
+/// What a screen reader says after a line's name: those there are of the English name that found it, a folder's path and
+/// whether that is a tab's.
+fn described(texts: &[Option<&SharedString>]) -> Option<SharedString> {
+    let texts: Vec<&SharedString> = texts.iter().copied().flatten().collect();
+    match texts.as_slice() {
+        [] => None,
+        [only] => Some((*only).clone()),
+        several => Some(crate::i18n::join(several, crate::i18n::Separator::Dot).into()),
     }
 }
 
@@ -420,9 +615,9 @@ fn rows_for(results: &[Command], empty: bool) -> Vec<Row> {
         let new_kind = i == 0 || results[i - 1].kind != command.kind;
         if empty && new_kind {
             rows.push(Row::Header(if command.kind == Kind::Folder {
-                glint_model::english!("Go to")
+                t!("Go to")
             } else {
-                glint_model::english!("Commands")
+                t!("Commands")
             }));
         }
         rows.push(Row::Item(i));
@@ -437,22 +632,29 @@ impl Palette {
         let rows = self.rows.len();
         let list_height = {
             let row = ROW.to_pixels(window.rem_size());
-            let cap = (menu_max_height(window) - INPUT_BAND).max(row);
-            (row * glint_model::num::nearest_f32(rows.min(MOST_ROWS))).min(cap)
+            // The line that says how the text was read is as tall as a row, and so is the one that says what the keys do.
+            let lines = usize::from(self.read_as.is_some()) + usize::from(self.may_move());
+            let lines = row * glint_model::num::nearest_f32(lines);
+            let cap = (menu_max_height(window) - INPUT_BAND - lines).max(row);
+            row * rows_in_sight(rows, (cap / row).min(MOST_ROWS))
         };
         if self.results.is_empty() {
-            let typed = self.query.trim().to_string();
+            let said = if self.searches.are_asked() || self.looks_for_rows.is_some() {
+                t!("Searching…")
+            } else {
+                t!("Nothing matches “{query}”", query = self.query.trim())
+            };
             return div()
                 .id("palette-empty")
                 .role(Role::Status)
-                .aria_label(t!("Nothing matches “{query}”", query = typed.clone()))
+                .aria_label(said.clone())
                 .test_support()
                 .px(space(3.))
                 .py(space(6.))
                 .text_center()
                 .text_size(theme::size::SM)
                 .text_color(t.muted_foreground)
-                .child(t!("Nothing matches “{query}”", query = typed))
+                .child(said)
                 .into_any_element();
         }
         uniform_list(
@@ -469,6 +671,13 @@ impl Palette {
         .track_scroll(&self.scroll)
         .h(list_height)
         .into_any_element()
+    }
+
+    /// Whether Enter moves what is selected to a folder. Ctrl+Enter does something else then.
+    fn may_move(&self) -> bool {
+        self.sending
+            .as_ref()
+            .is_some_and(|sending| sending.kind == JobKind::Move)
     }
 
     /// The box the person types in, with its icon and the Esc key's cap.
@@ -489,7 +698,7 @@ impl Palette {
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false)
-                        .aria_label(t!("Command or folder")),
+                        .aria_label(self.sending_says().unwrap_or_else(|| t!("Command or folder"))),
                 ),
             )
             .child(
@@ -525,12 +734,22 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &PaletteAccept, window, cx| {
                 let at = this.active;
-                this.choose(at, window, cx);
+                this.choose(at, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PaletteAcceptAside, window, cx| {
+                let at = this.active;
+                this.choose(at, true, window, cx);
             }))
             .on_action(cx.listener(|_, _: &PaletteCancel, window, cx| window.close_dialog(cx)))
             // The box keeps the keyboard; the arrows move through the list.
             .on_action(cx.listener(|_, _: &PaletteKeep, _, _| {}))
             .child(self.input_band(&t))
+            // Where a heading is while nothing is typed.
+            .children(
+                self.read_as
+                    .as_ref()
+                    .map(|read| read_as::line(read, &t).h(ROW).pt(space(2.)).px(space(3.5))),
+            )
             .child(
                 div()
                     .id("palette-list")
@@ -540,6 +759,22 @@ impl Render for Palette {
                     .p(space(1.5))
                     .child(list),
             )
+            .children(self.may_move().then(|| {
+                // For translators: under a list of folders, about the items that are to go to one of them.
+                let says = t!("Enter moves them, Ctrl+Enter copies them");
+                row_start()
+                    .id("palette-foot")
+                    .role(Role::Note)
+                    .aria_label(says.clone())
+                    .test_support()
+                    .h(ROW)
+                    .px(space(3.5))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .text_size(theme::size::XS)
+                    .text_color(t.muted_foreground)
+                    .child(says)
+            }))
     }
 }
 
@@ -549,17 +784,22 @@ fn carry_out(run: Run, window: &mut Window, cx: &mut App) {
         Run::Navigate(path) => {
             explorer(cx).update(cx, |e, cx| e.navigate(path, NavOptions::default(), cx));
         }
+        Run::Tab(id) => explorer(cx).update(cx, |e, cx| e.activate_tab(id, cx)),
+        Run::Reopen { id, .. } => explorer(cx).update(cx, |e, cx| e.reopen_closed(id, cx)),
         Run::GoTo(text) => {
             explorer(cx).update(cx, |e, cx| e.go_to(&text, cx).detach());
         }
         // Dispatched once the palette's layer is gone, so the action reaches the view that had the keyboard.
         Run::Action(make) => {
             let action = make();
-            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+            window.defer(cx, move |window, cx| dialogs::dispatch(action, window, cx));
         }
         Run::Change(change) => apply(change, window, cx),
         // What a menu item does, told to the window once the palette's layer is gone (a dialog opens over the window).
         Run::Menu(event) => crate::components::menus::run(event, cx),
+        Run::Select { query, now, add } => {
+            explorer(cx).update(cx, |e, cx| e.select_matching(&query, now, add, cx));
+        }
         Run::Saved(saved) => {
             explorer(cx).update(cx, |e, cx| e.run_saved_search(saved, cx).detach());
         }
@@ -580,8 +820,9 @@ fn carry_out(run: Run, window: &mut Window, cx: &mut App) {
             cx.background_spawn(async move { crate::platform::launch::hand_to_explorer(&[folder.os_text()]) })
                 .detach();
         }
-        Run::Properties(path) => crate::components::menus::show_properties(&path, window, cx),
-        Run::AddRemote => window.defer(cx, crate::dialogs::remote::open_add),
+        Run::Properties(path) => crate::components::menus::show_properties(vec![path], window, cx),
+        Run::AddRemote => window.defer(cx, dialogs::remote::open_add),
+        Run::Undo(step) => explorer(cx).update(cx, |e, cx| e.undo(Some(step), cx).detach()),
         Run::Workspace(what) => window.defer(cx, move |window, cx| {
             use crate::components::sidebar::workspaces as ws;
             match what {
@@ -591,9 +832,29 @@ fn carry_out(run: Run, window: &mut Window, cx: &mut App) {
                 commands::WorkspaceDo::Delete(id) => ws::ask_delete(window, cx, id),
             }
         }),
+        Run::Open(path) => {
+            explorer(cx).update(cx, |e, cx| e.open_at(&path, cx).detach());
+        }
+        Run::Function {
+            plugin,
+            title,
+            function,
+        } => window.defer(cx, move |window, cx| {
+            dialogs::plugin::lead(*plugin, title, &*function, window, cx);
+        }),
+        Run::Keyword { plugin, title, .. } => window.defer(cx, move |window, cx| {
+            dialogs::plugin::allow(plugin, title, window, cx);
+        }),
         // The files are rewritten in their place, and Undo is offered in a notification over the window.
         Run::ToUtf8(paths) => window.defer(cx, move |window, cx| {
-            crate::components::preview::text::convert_to_utf8(paths, None, window, cx).detach();
+            preview::text::convert_to_utf8(paths, None, window, cx).detach();
+        }),
+        Run::Setting(entry) => window.defer(cx, move |window, cx| {
+            use crate::components::settings;
+            // A secondary window has no Settings of its own: the main one opens the page.
+            if !settings::handed_to_main(window, cx, Some(entry.page.slot())) {
+                settings::open_at(window, cx, None).update(cx, |view, cx| view.open_found(entry, window, cx));
+            }
         }),
     }
 }
@@ -637,12 +898,10 @@ fn apply(change: commands::Change, window: &mut Window, cx: &mut App) {
             });
         }
         C::Tiles(size) => {
-            explorer(cx).update(cx, |e, cx| {
-                e.set_tile_size(size, None, cx);
-                e.set_view(glint_model::store::ViewMode::Grid, None, cx);
-            });
+            explorer(cx).update(cx, |e, cx| e.set_tile_size(size, None, cx));
+            choose_view(glint_model::store::ViewMode::Grid, cx);
         }
-        C::Theme(theme) => state::update(cx, |settings| settings.theme = theme),
+        C::Theme(theme) => crate::components::style::keep::choose_mode(theme, cx),
         // Settings opens once the palette's layer is gone.
         C::ChooseWallpaper => window.defer(cx, |window, cx| {
             crate::components::settings::open_at(window, cx, Some("wallpaper"));
@@ -658,6 +917,7 @@ fn apply(change: commands::Change, window: &mut Window, cx: &mut App) {
                 }
             });
         }
+        C::SelectGroup => explorer(cx).update(cx, Explorer::select_focused_group),
         C::GetAccess(tab) => {
             explorer(cx).update(cx, |e, cx| e.get_access(Some(tab), cx).detach());
         }
@@ -680,6 +940,7 @@ pub fn read_inputs(cx: &mut App) -> Inputs {
     let kept = persistence::app(cx);
     let inputs = Inputs {
         tabs: e.panes().get(e.active_pane()).map_or(0, |pane| pane.tabs.len()),
+        other_tabs: other_tabs(e),
         panes: Panes {
             dual: e.is_dual(),
             split: e.is_split(),
@@ -695,12 +956,19 @@ pub fn read_inputs(cx: &mut App) -> Inputs {
         drives: e.drives().to_vec(),
         other_pane: e.other_pane_folder().map(|(_, folder)| Location::from_path(folder)),
         undo: e.next_undo().map(|(_, what)| what.clone()),
-        pair: Facts::read(e, false, settings)
+        undo_earlier: e.earlier_steps(),
+        redo: e.next_redo().cloned(),
+        pair: Facts::read(e, None, settings)
             .pair
             .map(|p| ((p.left, p.left_name), (p.right, p.right_name))),
         new_kinds: kinds.iter().map(|kind| (kind.ext.clone(), kind.name.clone())).collect(),
         custom: settings.custom_commands.clone(),
         pinned: kept.map(|app| app.pinned.clone()).unwrap_or_default(),
+        // A program's dialog may not ask for a file, or not for one of this kind.
+        pinned_files: kept
+            .filter(|_| e.choosing().is_none())
+            .map(|app| app.pinned_files.clone())
+            .unwrap_or_default(),
         remotes: kept.map(|app| app.remotes.clone()).unwrap_or_default(),
         visits: kept.map(visits).unwrap_or_default(),
         saved_searches: kept.map(|app| app.saved_searches.clone()).unwrap_or_default(),
@@ -710,7 +978,11 @@ pub fn read_inputs(cx: &mut App) -> Inputs {
             .collect(),
         look: Look {
             show_hidden: settings.show_hidden,
-            preview: settings.preview.show_preview_pane.then_some(settings.preview_place),
+            preview: match settings.preview.show_preview_pane {
+                false => Preview::Hidden,
+                true if preview::can_move(cx) => Preview::At(settings.preview_place),
+                true => Preview::Kept,
+            },
             dark: theme::tokens(cx).dark,
             wallpaper: (!settings.wallpaper.pictures.is_empty()).then_some(settings.wallpaper.on),
             wallpapers: crate::components::wallpaper::showing(cx).is_some_and(|showing| showing.of > 1),
@@ -735,6 +1007,38 @@ pub fn read_inputs(cx: &mut App) -> Inputs {
     }
 }
 
+/// The tabs that can be gone to from the one in front, and the closed ones. A window that answers a program's dialog has
+/// no other tab.
+fn other_tabs(e: &Explorer) -> Vec<OtherTab> {
+    if e.choosing().is_some() {
+        return Vec::new();
+    }
+    let came_from = e.came_from();
+    let open = e.other_tabs().into_iter().filter_map(|id| e.tab(id));
+    let open = open.map(|tab| OtherTab {
+        id: tab.id,
+        name: name_of(e, Some(tab)),
+        place: tab.location.clone(),
+        is_folder: tab.find.is_none(),
+        is: if came_from == Some(tab.id) {
+            OtherTabIs::CameFrom
+        } else {
+            OtherTabIs::Open
+        },
+    });
+    let closed = e.closed_tabs().filter_map(|(id, folders)| {
+        let names: Vec<String> = folders.iter().map(|folder| e.tab_name(folder)).collect();
+        Some(OtherTab {
+            id,
+            name: crate::i18n::list(&names),
+            place: (*folders.first()?).clone(),
+            is_folder: folders.len() == 1,
+            is: OtherTabIs::Closed,
+        })
+    });
+    open.chain(closed).collect()
+}
+
 /// The path on the clipboard, when it leads somewhere else than `shown`.
 fn copied_path(shown: &Location, cx: &App) -> Option<String> {
     let aware = aware::try_shared(cx)?;
@@ -746,6 +1050,7 @@ fn copied_path(shown: &Location, cx: &App) -> Option<String> {
 fn with_tab(inputs: Inputs, e: &Explorer, tab: &crate::explorer::Tab, cx: &App) -> Inputs {
     let no_access = tab.no_access();
     let archive = tab.archive();
+    let chosen = tab.rows.chosen(&tab.selection);
     Inputs {
         tab: Some(tab.id),
         path: tab.location.clone(),
@@ -757,7 +1062,8 @@ fn with_tab(inputs: Inputs, e: &Explorer, tab: &crate::explorer::Tab, cx: &App) 
         view: View {
             can_flat: e.can_flatten(tab.id),
             mode: tab.view,
-            mapped: crate::components::disk_usage::shows(cx, tab.id),
+            mapped: disk_usage::shows(cx, tab.id),
+            covered: cover(tab.id, cx).is_some(),
         },
         closed: Closed {
             shut: no_access.is_some(),
@@ -770,15 +1076,22 @@ fn with_tab(inputs: Inputs, e: &Explorer, tab: &crate::explorer::Tab, cx: &App) 
             ..inputs.history
         },
         selection: Selection {
-            chosen: !tab.selection.is_empty(),
+            chosen: !chosen.is_empty(),
             focused: tab.selection.focus().is_some(),
+            groups: tab.rows.is_grouped(),
+            can_reselect: can_reselect(tab, cx),
         },
-        chosen_entries: if tab.selection.is_empty() {
-            Vec::new()
-        } else {
-            tab.rows.chosen(&tab.selection).into_iter().cloned().collect()
+        comes_apart: match chosen[..] {
+            [only] if e.can_take_out(only) => Some(only.clone()),
+            _ => None,
         },
-        selected: tab.selection.iter().map(std::path::Path::to_path_buf).collect(),
+        chosen_entries: chosen.into_iter().cloned().collect(),
+        selected: tab.selected_paths(),
+        shown: Shown {
+            rows: tab.rows.clone(),
+            marks: tab.row_marks().cloned(),
+            selection: tab.selection.clone(),
+        },
         // The commands' events carry the focused item's path as text.
         focus_path: tab.selection.focus().map(into_text),
         archive_outer: archive.map(|a| a.outer.clone()),
@@ -835,22 +1148,42 @@ pub fn toggle(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// [`open`] with sources of your own (tests).
-pub fn open_with(window: &mut Window, cx: &mut App, sources: Sources) {
+/// Opens the palette on the folders that what is selected can be moved or copied to (Ctrl+Shift+S). With nothing selected
+/// that could go anywhere, nothing happens.
+pub fn send_selection(window: &mut Window, cx: &mut App) {
     if is_open(window, cx) {
         return;
     }
-    keys::ensure_bound(cx);
     let inputs = read_inputs(cx);
+    if Sending::of(&inputs).is_some() {
+        let palette = show(inputs, Sources::core(), window, cx);
+        palette.update(cx, |palette, cx| palette.ask_where_to(window, cx));
+    }
+}
+
+/// [`open`] with sources of your own (tests).
+pub fn open_with(window: &mut Window, cx: &mut App, sources: Sources) {
+    if !is_open(window, cx) {
+        let inputs = read_inputs(cx);
+        show(inputs, sources, window, cx);
+    }
+}
+
+fn show(inputs: Inputs, sources: Sources, window: &mut Window, cx: &mut App) -> Entity<Palette> {
+    keys::ensure_bound(cx);
     let view = cx.new(|cx| Palette::new(inputs, sources, window, cx));
     DialogView::set(&view, cx);
     let top = window.viewport_size().height * TOP;
+    let palette = view.clone();
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
             .w(px(WIDTH))
             .margin_top(top)
             .close_button(false)
             .p_0()
+            // As tall as what is in it, which can be one row.
+            .min_h_0()
             .child(view.clone())
     });
+    palette
 }

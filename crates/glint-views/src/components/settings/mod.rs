@@ -12,7 +12,7 @@
 mod appearance;
 mod backend;
 mod cleanup;
-mod custom_menu;
+pub(crate) mod custom_menu;
 mod file_dialogs;
 mod files;
 mod frame;
@@ -20,12 +20,16 @@ mod general;
 pub mod instant;
 pub mod integration;
 mod labels;
-mod level;
+pub(crate) mod level;
+pub(crate) mod mixer;
 mod overview;
 pub mod pages;
 pub mod pattern;
+pub(crate) mod picture;
+mod plugins;
 mod shortcut;
-mod text;
+pub(crate) mod text;
+mod themes;
 /// The shortcuts Settings offers for Quick search, for the test that keeps the window's own keys off them.
 #[cfg(test)]
 pub(crate) use shortcut::PRESETS as QUICK_SHORTCUT_PRESETS;
@@ -45,15 +49,24 @@ mod tests_general;
 #[cfg(test)]
 mod tests_labels;
 #[cfg(test)]
+mod tests_look;
+#[cfg(test)]
+mod tests_plugins;
+#[cfg(test)]
 mod tests_services;
 
 pub use backend::{Backend, CoreBackend, Fetch, Fut, IndexInfo};
 pub use pages::Page;
+pub(crate) use widgets::side_names;
 
+use crate::components::style::rows::Knobs;
 use crate::kit::prelude::*;
+use crate::notices::OFFER_FOR;
+use crate::theme::{Region, region};
 use crate::{core_bridge, dialogs, persistence, state, t, theme};
 use glint_core::openers::Opener;
 use glint_model::store::{AppState, Settings};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -85,8 +98,8 @@ struct QuickTaken(Option<String>);
 impl Global for QuickTaken {}
 
 /// Says that another app holds the quick search shortcut `shortcut` (`None`: it is free now, or none is asked
-/// for): the open Settings view's Shortcut row warns about it, and so does one opened later. Call it where
-/// `platform::tray::set_hotkey` fails or succeeds.
+/// for): the open Settings view's Shortcut row and Overview warn about it, and so do those of one opened later. Call it
+/// where `platform::tray::set_hotkey` fails or succeeds.
 pub fn tell_quick_taken(shortcut: Option<String>, cx: &mut App) {
     cx.set_global(QuickTaken(shortcut.clone()));
     if let Some(open) = cx.try_global::<Open>().and_then(|open| open.0.upgrade()) {
@@ -103,11 +116,45 @@ pub(crate) fn update_kept(cx: &mut App, change: impl FnOnce(&mut AppState)) {
     persistence::hand_to_keepers(cx, &tags_before);
 }
 
+/// Puts `after` in the place of a part of the settings, the one that `part` finds, and says `said` with an Undo, the
+/// button `id`. What that gives back is what `back` makes of the part as it was put, as it was before and as it is then.
+pub fn change_with_undo<T: Clone + Default + 'static>(
+    id: &'static str,
+    said: SharedString,
+    part: fn(&mut Settings) -> &mut T,
+    after: T,
+    back: fn(&T, &T, &T) -> T,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (put, mut before) = (after.clone(), T::default());
+    state::update(cx, |settings| before = std::mem::replace(part(settings), after));
+    window.push_notification(
+        Notification::success(said)
+            .action(move |_, _, cx| {
+                let (put, before) = (put.clone(), before.clone());
+                Button::new(id)
+                    .label(t!("Undo"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        state::update(cx, |settings| {
+                            let part = part(settings);
+                            *part = back(&put, &before, part);
+                        });
+                        this.dismiss(window, cx);
+                    }))
+            })
+            .hide_after(OFFER_FOR),
+        cx,
+    );
+}
+
 /// Settings: the side list, and the page shown.
 pub struct SettingsView {
     pub(crate) backend: Arc<dyn Backend>,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    /// The list of pages: Tab stops at it once, and the arrows go from page to page.
+    pages: FocusHandle,
     /// The page shown.
     page: Page,
     /// The list of pages.
@@ -139,8 +186,14 @@ pub struct SettingsView {
     pub(crate) exclusions: Entity<pattern::PatternEditor>,
     pub(crate) quick_renames: Entity<pattern::PatternEditor>,
     pub(crate) quick_folders: Entity<pattern::PatternEditor>,
+    pub(crate) icon_types: Entity<pattern::PatternEditor>,
     pub(crate) custom_menu: Entity<custom_menu::CommandRows>,
     pub(crate) text: Entity<text::TextPanel>,
+    /// The sections about Glint's look that were on screen, by their names.
+    knobs: HashMap<&'static str, Entity<Knobs>>,
+    /// What "Remove all" took out of the lists, by the names of their buttons.
+    emptied: HashMap<&'static str, Vec<String>>,
+    pub(crate) themes: Entity<themes::ThemesPanel>,
     pub(crate) wallpaper: Entity<wallpaper::WallpaperPanel>,
     pub(crate) instant: Entity<instant::InstantSearch>,
     pub(crate) tools: Entity<tools::Tools>,
@@ -151,6 +204,40 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
+    /// The button that empties the list of the settings that `list` finds, which has nothing in it when `is_empty`. The one
+    /// that puts back what was taken out then stands in its place, under the same name, so the keyboard stays on it.
+    fn remove_all(
+        &self,
+        name: &'static str,
+        is_empty: bool,
+        list: fn(&mut Settings) -> &mut Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // The second click of a double-click was for the button that was there before.
+        let button = if !is_empty {
+            widgets::quiet_button(name, t!("Remove all")).on_click(cx.listener(
+                move |this, event: &ClickEvent, _, cx| {
+                    if event.click_count() == 1 {
+                        state::update(cx, |settings| {
+                            this.emptied.insert(name, std::mem::take(list(settings)));
+                        });
+                    }
+                },
+            ))
+        } else if self.emptied.contains_key(name) {
+            widgets::quiet_button(name, t!("Undo")).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 1
+                    && let Some(taken) = this.emptied.remove(name)
+                {
+                    state::update(cx, |settings| *list(settings) = taken);
+                }
+            }))
+        } else {
+            return None;
+        };
+        Some(button.into_any_element())
+    }
+
     /// The editors of the folders and patterns that searches and text skip.
     fn pattern_editors(
         window: &mut Window,
@@ -187,6 +274,12 @@ impl SettingsView {
         let folders = cx
             .new(|cx| pattern::PatternEditor::new(pattern::Which::QuickFolders, "{now:yyyy-MM-dd}".into(), window, cx));
         (renames, folders)
+    }
+
+    /// The editor of the types of files that have Windows' icons.
+    fn icon_types_editor(window: &mut Window, cx: &mut Context<Self>) -> Entity<pattern::PatternEditor> {
+        let example = t!("Add types, e.g. docx, xlsx, zip");
+        cx.new(|cx| pattern::PatternEditor::new(pattern::Which::IconTypes, example, window, cx))
     }
 
     /// The settings' parts that are views of their own: instant search, the tools, File Explorer's rows and About.
@@ -251,6 +344,8 @@ impl SettingsView {
         let (quick_renames, quick_folders) = Self::quick_editors(window, cx);
         let (instant, tools, integration, about) = Self::panels(&backend, store, window, cx);
         let text = cx.new(|cx| text::TextPanel::new(&backend, window, cx));
+        let scroll = ScrollHandle::new();
+        let themes = cx.new(|cx| themes::ThemesPanel::new(&backend, cx));
 
         let mut subscriptions = vec![
             // What is typed goes to the settings as it is typed; a change from elsewhere (Reset, an import)
@@ -295,13 +390,12 @@ impl SettingsView {
         subscriptions.shrink_to_fit();
         widgets::mark(None);
 
-        let page = section.and_then(Page::of_section).unwrap_or(Page::Overview);
-        let scroll = ScrollHandle::new();
         let mut this = Self {
             backend,
             scroll: scroll.clone(),
             focus: cx.focus_handle(),
-            page,
+            pages: cx.focus_handle().tab_stop(true),
+            page: section.and_then(Page::of_section).unwrap_or(Page::Overview),
             side_scroll: ScrollHandle::new(),
             reveal_page: true,
             order: Vec::new(),
@@ -318,8 +412,12 @@ impl SettingsView {
             exclusions,
             quick_renames,
             quick_folders,
+            icon_types: Self::icon_types_editor(window, cx),
             custom_menu: cx.new(|cx| custom_menu::CommandRows::new(scroll, window, cx)),
             text,
+            knobs: HashMap::new(),
+            emptied: HashMap::new(),
+            themes,
             wallpaper: cx.new(wallpaper::WallpaperPanel::new),
             instant,
             tools,
@@ -350,8 +448,15 @@ impl SettingsView {
         })
     }
 
-    /// Puts the settings' text back in the boxes when the settings changed from elsewhere.
+    /// Puts the settings' text back in the boxes when the settings changed from elsewhere. What "Remove all" took out of a
+    /// list isn't for one that has had something in it since.
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = state::settings(cx);
+        let is_filled = [
+            (general::REMOVE_ALL, !settings.exclusions.is_empty()),
+            (cleanup::REMOVE_ALL, !settings.cleanup.keep.is_empty()),
+        ];
+        self.emptied.retain(|name, _| !is_filled.contains(&(*name, true)));
         #[expect(clippy::disallowed_methods, reason = "the box shows the editor's path as text")]
         let now = state::settings(cx).editor_path.to_string_lossy().into_owned();
         if self.editor_path.read(cx).value().as_ref() != now.as_str() {
@@ -378,7 +483,7 @@ impl SettingsView {
         .detach();
     }
 
-    /// Says which shortcut another app holds, so the Shortcut row warns about it.
+    /// Says which shortcut another app holds, so the Shortcut row and the Overview warn about it.
     pub fn set_quick_taken(&mut self, shortcut: Option<String>, cx: &mut Context<Self>) {
         self.quick_taken = shortcut;
         cx.notify();
@@ -435,10 +540,33 @@ impl SettingsView {
 
     /// Shows `page` from its top; a search under way is put away.
     pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_search(window, cx);
+        self.go(page, cx);
+    }
+
+    /// Empties the search box: what it found stands in the page's place.
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.search.read(cx).value().is_empty() {
             self.search.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.go(page, cx);
+    }
+
+    /// Keys in the list of pages: the arrows open the next page or the one before, Home and End the first and the last.
+    /// Enter opens the page that the ring is on, for when what a search found stands in its place.
+    fn page_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = Page::ALL.iter().position(|page| *page == self.page).unwrap_or_default();
+        let to = match event.keystroke.key.as_str() {
+            "down" => (at + 1).min(Page::ALL.len() - 1),
+            "up" => at.saturating_sub(1),
+            "home" => 0,
+            "end" => Page::ALL.len() - 1,
+            "enter" | "space" => at,
+            _ => return,
+        };
+        if let Some(page) = Page::ALL.get(to) {
+            self.show_page(*page, window, cx);
+        }
+        cx.stop_propagation();
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -487,10 +615,13 @@ impl SettingsView {
     }
 
     /// Opens what search found: its page, the search put away, its row marked and scrolled into view.
-    fn open_found(&mut self, found: &pages::Entry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_found(&mut self, found: &pages::Entry, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(found.page, window, cx);
-        // A row is drawn with its name in the interface's language.
-        widgets::mark(Some(crate::i18n::translate(found.label)));
+        // A row is drawn with its name in the interface's language. In the place of one that is about a hidden part of the
+        // window there is the switch that hides it.
+        let name = crate::i18n::translate(found.label);
+        let switch = appearance::hiding(&name, state::settings(cx).hides);
+        widgets::mark(Some(switch.unwrap_or(name)));
         self.marked_until = Some(Instant::now() + MARKED_FOR);
         self.reveal_mark = true;
         // A frame when the mark starts to go out (the page draws the rest of them), and one when it has gone.
@@ -583,14 +714,14 @@ impl SettingsView {
 
 impl SettingsView {
     /// The sections of the page on screen, each arriving with it, and the order they are in.
-    fn page_body(&mut self, t: &theme::Tokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn page_body(&mut self, window: &mut Window, t: &theme::Tokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut body: Vec<AnyElement> = Vec::new();
         self.order.clear();
         for slot in self.page.sections() {
             let section = if *slot == Page::Overview.slot() {
                 Some(self.overview(t, cx))
             } else {
-                self.section_of(slot, t, cx)
+                self.section_of(slot, window, t, cx)
             };
             if let Some(section) = section {
                 self.order.push(slot);
@@ -615,7 +746,9 @@ impl SettingsView {
             .w_full()
             .flex_1()
             .min_h_0()
-            .child(
+            .child(follows_keyboard(
+                &self.scroll,
+                cx.entity_id(),
                 col()
                     .id("settings-body")
                     .role(Role::Group)
@@ -645,7 +778,7 @@ impl SettingsView {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(body),
-            )
+            ))
             .vertical_scrollbar(&self.scroll)
     }
 }
@@ -663,7 +796,7 @@ impl Render for SettingsView {
         self.dim_mark(window, cx);
         widgets::on_page(found.is_none().then(|| self.page.name()));
         let body = match &found {
-            None => self.page_body(&t, cx),
+            None => self.page_body(window, &t, cx),
             Some(found) => {
                 self.order.clear();
                 vec![Self::results(found, &query, &t, cx)]
@@ -700,7 +833,11 @@ impl Render for SettingsView {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.side(narrow, &t, cx))
+            // It is the window, on which the page is a sheet.
+            .child(region::on(Region::Window, || {
+                let t = theme::tokens(cx).clone();
+                self.side(narrow, &t, window, cx)
+            }))
             .child(
                 col()
                     .flex_1()
@@ -713,7 +850,11 @@ impl Render for SettingsView {
 }
 
 /// The backend the app uses: glint-core through the app's handle.
-fn app_backend(cx: &App) -> Arc<dyn Backend> {
+pub(crate) fn app_backend(cx: &App) -> Arc<dyn Backend> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(stands_in) = tests::stands_in(cx) {
+        return stands_in;
+    }
     Arc::new(CoreBackend::new(cx.global::<core_bridge::Core>().app.clone()))
 }
 
@@ -747,7 +888,10 @@ pub fn open_with(
         && window.has_active_dialog(cx)
     {
         if let Some(section) = section {
-            open.update(cx, |view, cx| view.scroll_to(section, cx));
+            open.update(cx, |view, cx| {
+                view.end_search(window, cx);
+                view.scroll_to(section, cx);
+            });
         }
         return open;
     }

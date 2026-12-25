@@ -40,8 +40,9 @@ impl Explorer {
     }
 
     /// Selects exactly `paths`, with the anchor and the focus given (the marquee: dragging a rectangle over empty
-    /// space selects what it covers). The active tab's. Nothing is raised when nothing changes, so a marquee
-    /// can call it on every pointer move.
+    /// space selects what it covers; over a list, [`Explorer::select_rows`] does). The active tab's. Nothing is raised
+    /// when nothing changes, so a marquee can call it on every pointer move. What a move drops isn't kept for
+    /// [`Explorer::reselect`].
     pub fn set_selection<S: AsRef<Path>>(
         &mut self,
         paths: impl IntoIterator<Item = S>,
@@ -71,7 +72,7 @@ impl Explorer {
             anchor,
             focus,
         };
-        self.apply_selection(id, selection, cx);
+        self.put_selection(id, selection, cx);
     }
 
     /// Chooses the columns the active tab's list shows (the header menu's Columns): a folder keeps its own
@@ -114,9 +115,9 @@ impl Explorer {
     }
 
     /// Keeps `change` in the own view of the folder that tab `id` shows. Returns false, having changed nothing, where
-    /// no folder keeps one: without Settings → "Each folder keeps its own view", on This PC and in a search's results.
+    /// no folder keeps one: without Settings → "Each folder keeps its own view", on a page and in a search's results.
     pub(super) fn keep_in_folder(&mut self, id: TabId, change: FolderViewPatch, cx: &mut Context<Self>) -> bool {
-        let keeps = |t: &&Tab| t.find.is_none() && !t.is_this_pc() && views_per_folder(cx);
+        let keeps = |t: &&Tab| t.find.is_none() && !t.location.is_page() && views_per_folder(cx);
         let Some(tab) = self.tabs.get(&id).filter(keeps) else {
             return false;
         };

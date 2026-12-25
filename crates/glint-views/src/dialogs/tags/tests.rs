@@ -207,12 +207,29 @@ fn how_typed_text_shared_tags_toggles_and_offers_read() {
         ["work", "netplan"]
     );
     assert_eq!(offered(&[], &labels), Vec::<String>::new());
-    let renamed = vec![glint_model::marks::Label {
+    let renamed = vec![Label {
         name: "Urgent".into(),
         color: 0x00ef_4444,
         was: strings(&["Red"]),
     }];
     assert_eq!(offered(&strings(&["Red", "Urgent", "x"]), &renamed), ["x"]);
+}
+
+#[test]
+fn a_label_has_its_own_color_and_one_this_pc_lacks_the_color_of_its_name() {
+    let mut labels = glint_model::marks::default_labels();
+    labels.push(Label {
+        name: "Urgent".into(),
+        color: 0x0012_3456,
+        was: strings(&["Soon"]),
+    });
+    let color = |label: Option<&str>, tags: &[&str]| label_color(&labels, &testing::marks(label, tags, Some("x")));
+    let (red, urgent) = (theme::label_tone(0x00ef_4444), theme::label_tone(0x0012_3456));
+    assert_eq!(color(Some("red"), &["Blue"]), Some(red));
+    assert_eq!(color(Some("Soon"), &[]), Some(urgent), "by a name it had");
+    assert_eq!(color(Some("Mauve"), &[]), Some(tag_color("Mauve")));
+    assert_eq!(color(None, &["Work", "Red"]), Some(red), "a 0.16 color tag is a label");
+    assert_eq!(color(None, &["Work"]), None, "tags and a comment have no say in it");
 }
 
 #[test]
@@ -249,7 +266,7 @@ fn the_box_starts_with_what_the_items_share_and_save_adds_and_removes(cx: &mut T
         assert_eq!(window.find("tags-save").disabled(), Some(true));
     });
     drop(reading);
-    settle(&mut visual, |cx| box_text(cx) == "Work, Old");
+    settle(&mut visual, |cx| box_text(cx) == "Work, Old, ");
     assert_eq!(role_of(&mut visual, "Tags"), Some(Role::Group));
     assert_eq!(
         role_of(&mut visual, "Tags, with commas between them"),
@@ -262,7 +279,7 @@ fn the_box_starts_with_what_the_items_share_and_save_adds_and_removes(cx: &mut T
         window.click(("tags-chip", 1usize), cx);
     });
     visual.run_until_parked();
-    assert_eq!(box_text(&mut visual), "Work, Later");
+    assert_eq!(box_text(&mut visual), "Work, Later, ");
     visual.update(|window, cx| {
         window.render_frame(cx);
         window.click("tags-save", cx);
@@ -283,6 +300,31 @@ fn the_box_starts_with_what_the_items_share_and_save_adds_and_removes(cx: &mut T
         let tags = cx.update(|_, cx| hub(cx));
         tags.read_with(cx, |t, _| t.recent().starts_with(&strings(&["Work", "Later"])))
     });
+}
+
+/// What is typed as the dialog opens is a new tag, not the end of the last one.
+#[gpui_kit::test]
+fn a_tag_is_typed_beside_those_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Fake::new(&[(r"C:\a\one.txt", &["Taxes"])]);
+    let mut visual = window(cx, &fake);
+    visual.update(|window, cx| open(window, cx, strings(&[r"C:\a\one.txt"])));
+    settle(&mut visual, |cx| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("tags-save").disabled() != Some(true)
+        })
+    });
+    visual.update(|window, cx| window.input("invoice", cx));
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    settle(&mut visual, |_| !fake.set_calls.lock().unwrap().is_empty());
+    let calls = fake.set_calls.lock().unwrap().clone();
+    assert_eq!(calls[0].1, ["Taxes", "invoice"]);
+    assert!(calls[0].2.is_empty(), "Taxes stays");
 }
 
 #[gpui_kit::test]
@@ -421,7 +463,7 @@ fn arabic_names_and_the_mirrored_layout_render_and_title_the_dialog(cx: &mut Tes
         "Tags of “\u{202B}تقرير.txt\u{202C}”"
     );
     open_dialog_for_test(&mut visual, strings(&["C:\\ملفات\\تقرير.txt"]));
-    settle(&mut visual, |cx| box_text(cx) == "مهم, Red");
+    settle(&mut visual, |cx| box_text(cx) == "مهم, Red, ");
     // The Arabic tag is a chip once it is recent, and the chips keep their names unisolated for readers.
     visual.update(|window, cx| {
         window.render_frame(cx);
@@ -840,6 +882,18 @@ impl Rig {
         settle(&mut self.visual, |_| !runner.marks_put().is_empty());
         self.runner.marks_put()
     }
+}
+
+#[gpui_kit::test]
+fn the_notice_of_a_label_goes_once_the_step_is_taken_back(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, MarksFake::with(&[]), true);
+    rig.set(&[A], Change::Label(Some("Red".into())), 1);
+    assert!(testing::has_id(&mut rig.visual, "marks-undo-toast"));
+    rig.visual
+        .update(|window, cx| notices::show(&explorer::OpNotice::DismissUndo, window, cx));
+    testing::settle_notifications(&mut rig.visual);
+    assert_eq!(rig.notices(), 0);
 }
 
 #[gpui_kit::test]

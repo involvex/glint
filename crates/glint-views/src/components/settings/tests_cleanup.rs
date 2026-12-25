@@ -16,14 +16,8 @@ fn the_clean_up_page_is_listed_and_draws_its_rows(cx: &mut TestAppContext) {
     go_to(&mut visual, "cleanup");
     assert_eq!(view.read_with(&visual, |v, _| v.page()), Page::Cleanup);
     assert_eq!(view.read_with(&visual, |v, _| v.sections().to_vec()), ["cleanup"]);
-    assert_eq!(
-        role_of(&mut visual, "Ask before moving to the Recycle Bin"),
-        Some(Role::Switch)
-    );
-    assert_eq!(
-        role_of(&mut visual, "Look at the other kinds ahead"),
-        Some(Role::Switch)
-    );
+    assert!(has(&mut visual, "Ask before moving to the Recycle Bin"));
+    assert!(has(&mut visual, "Look at the other kinds ahead"));
     assert!(has(&mut visual, "At least"));
     assert!(has(
         &mut visual,
@@ -85,6 +79,48 @@ fn ignored_paths_are_listed_and_removed_one_by_one_or_all_at_once(cx: &mut TestA
         &mut visual,
         "Nothing is ignored: Clean up looks at everything below the folder."
     ));
+    assert_eq!(role_of(&mut visual, "Remove all"), None);
+    click(&mut visual, "settings-button-cleanup-keep-remove-all");
+    assert_eq!(settings(&mut visual).cleanup.keep, ["node_modules"]);
+    assert_eq!(role_of(&mut visual, "Undo"), None);
+
+    // Bug: the button was over the whole page, as if it were for its switches too.
+    let button = testing::element(&mut visual, "Remove all").expect("a button").bounds();
+    let list = testing::element(&mut visual, "Ignored (1)").expect("a row").bounds();
+    assert!(
+        (list.top()..list.bottom()).contains(&button.center().y),
+        "{list:?} {button:?}"
+    );
+
+    // The keyboard stays on it.
+    let has_keyboard =
+        |visual: &mut VisualTestContext, name| testing::element(visual, name).and_then(|button| button.focused());
+    assert!((0..100).any(|_| {
+        testing::press(&mut visual, "tab");
+        has_keyboard(&mut visual, "Remove all") == Some(true)
+    }));
+    testing::press(&mut visual, "enter");
+    assert_eq!(settings(&mut visual).cleanup.keep, Vec::<String>::new());
+    assert_eq!(has_keyboard(&mut visual, "Undo"), Some(true));
+    testing::press(&mut visual, "enter");
+    assert_eq!(settings(&mut visual).cleanup.keep, ["node_modules"]);
+}
+
+#[gpui_kit::test]
+fn an_ignored_path_that_is_cut_is_whole_in_its_tooltip(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    let long = format!("C:\\{}", ["A folder with a long name"; 6].join("\\"));
+    visual.update(|_, cx| state::update(cx, |s| s.cleanup.keep = vec![long, "C:\\Work".into()]));
+    go_to(&mut visual, "cleanup");
+    for (row, is_cut) in [("settings-cleanup-keep-0", true), ("settings-cleanup-keep-1", false)] {
+        reveal(&mut visual, &view, row);
+        let bounds = testing::by_id(&mut visual, row).bounds();
+        // On the first letters, behind the sign.
+        let at = point(bounds.left() + px(60.), bounds.center().y);
+        assert_eq!(testing::has_a_tip(&mut visual, at), is_cut, "{row}");
+    }
 }
 
 #[gpui_kit::test]

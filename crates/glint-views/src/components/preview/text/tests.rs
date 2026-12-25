@@ -3,6 +3,8 @@ use crate::components::preview::sources::{TEXT_BYTES, Unread, fake};
 use crate::testing::{self, entry_of, has, read_of};
 use glint_core::fsx::TextPreview as TextRead;
 use glint_model::cut::Cut as _;
+use gpui_kit::base::ScrollbarMode;
+use gpui_kit::component::Theme;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -10,6 +12,7 @@ mod converting;
 mod going;
 mod reading;
 mod status;
+mod wrong;
 
 /// The error a read of a file this account may not open gives.
 fn denied() -> Unread {
@@ -30,7 +33,7 @@ fn preview_of(cx: &mut TestAppContext, entry: FileEntry, read: TextRead) -> (Ent
 /// Opens a previewer for what was read of `entry`, in a window of its own.
 fn preview_start(cx: &mut TestAppContext, entry: FileEntry, start: Start) -> (Entity<TextPreview>, VisualTestContext) {
     let (visual, view) = testing::open_window(cx, move |window, cx| {
-        cx.new(|cx| TextPreview::new(&entry, start, window, cx))
+        cx.new(|cx| TextPreview::new(&entry, start, window, cx).showing_lines(Place::Pane, window, cx))
     });
     (view, visual)
 }
@@ -162,14 +165,9 @@ fn arabic_text_shows_in_the_arabic_interface(cx: &mut TestAppContext) {
     testing::set_rtl(true);
     frames(&mut visual);
     let named = has(&mut visual, "ملاحظات.md");
-    let tools = testing::by_id(&mut visual, "text-wrap").bounds();
     testing::set_rtl(false);
     assert!(named);
     assert_eq!(view.read_with(&visual, TextPreview::shown_text), arabic);
-    assert!(
-        tools.right() < px(200.),
-        "the toolbar is at the end, which is the left: {tools:?}"
-    );
 }
 
 /// A preview is for reading: there is nothing to type on a line after the last one.
@@ -197,8 +195,42 @@ fn a_text_scrolls_no_further_than_its_last_line(cx: &mut TestAppContext) {
     assert!((500. ..502.).contains(&lines), "{lines} lines are above the view's end");
 }
 
+/// The lines and their numbers run from the left in every language, so in Arabic they begin beside the scrollbar. The
+/// numbers don't scroll sideways, and the bar under the text begins after them.
 #[gpui_kit::test]
-fn long_lines_wrap_when_asked_and_the_button_says_so(cx: &mut TestAppContext) {
+fn a_text_makes_room_for_a_scrollbar_at_the_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let wide = format!("{}\n", "wide ".repeat(200));
+    let (view, mut visual) = preview(cx, "C:\\t\\a.rs", read_of(&wide.repeat(500)));
+    visual.update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    let text_begins = |visual: &mut VisualTestContext| {
+        frames(visual);
+        view.read_with(visual, |v, cx| v.editor.read(cx).input_bounds().left())
+    };
+    let in_english = text_begins(&mut visual);
+    testing::mirror(&mut visual, true);
+    let begins = text_begins(&mut visual);
+    assert!(
+        begins >= in_english + px(8.) && begins <= in_english + px(16.),
+        "{begins:?}, {in_english:?}"
+    );
+    let area = view.read_with(&visual, |v, cx| {
+        let text = v.editor.read(cx).input_bounds();
+        Bounds::from_corners(point(px(0.), text.top()), text.bottom_right())
+    });
+    testing::press_at(&mut visual, testing::on_scrollbar(area, area.size.height / 2.), 1);
+    let down = scrolled(&mut visual, &view);
+    assert!(down.y < px(-1000.) && down.x == px(0.), "{down:?}");
+    let below = area.bottom() - px(5.);
+    // Its thumb is at the start of its way, right after the numbers.
+    testing::press_at(&mut visual, point(area.right() / 2., below), 1);
+    let across = scrolled(&mut visual, &view);
+    assert!(across.x < px(-1000.) && across.y == down.y, "{across:?}");
+    testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn long_lines_wrap_when_asked_and_in_the_next_file_too(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     testing::set_rtl(false);
     let (view, mut visual) = preview(cx, "C:\\t\\a.txt", read_of("a line\n"));
@@ -209,6 +241,12 @@ fn long_lines_wrap_when_asked_and_the_button_says_so(cx: &mut TestAppContext) {
     click(&mut visual, "text-wrap");
     assert!(view.read_with(&visual, |v, _| v.wrapping()));
     assert_eq!(on(&mut visual), Some(true));
+    let (next, mut visual) = preview(cx, "C:\\t\\b.txt", read_of("a line\n"));
+    assert!(next.read_with(&visual, |v, _| v.wrapping()));
+    assert_eq!(on(&mut visual), Some(true));
+    click(&mut visual, "text-wrap");
+    let (_next, mut visual) = preview(cx, "C:\\t\\c.txt", read_of("a line\n"));
+    assert_eq!(on(&mut visual), Some(false));
 }
 
 #[gpui_kit::test]
@@ -224,6 +262,21 @@ fn copy_has_all_that_was_read_and_says_when_that_is_only_the_beginning(cx: &mut 
 
     let (_view, mut visual) = preview(cx, "C:\\logs\\big.log", first(&text, 1000));
     assert!(has(&mut visual, "Copy the beginning of the text to clipboard"));
+}
+
+/// Bug: in an Arabic window they lay over the first words, as the lines start at the left there too.
+#[gpui_kit::test]
+fn the_buttons_are_at_the_end_of_the_first_line_in_every_language(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (view, mut visual) = preview(cx, "C:\\logs\\a.log", read_of("one\ntwo"));
+    for rtl in [false, true] {
+        testing::set_rtl(rtl);
+        view.update(&mut visual, |_, cx| cx.notify());
+        let tools = testing::bounds_of(&mut visual, "text-toolbar");
+        let view = testing::bounds_of(&mut visual, "text-preview");
+        assert!(tools.left() > view.center().x, "{tools:?} in {view:?}, mirrored: {rtl}");
+    }
+    testing::set_rtl(false);
 }
 
 #[test]

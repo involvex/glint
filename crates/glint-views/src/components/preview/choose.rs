@@ -1,21 +1,25 @@
 //! Which previewer a file gets, as a pure function.
 //!
 //! The decision is a function of the entry and the chosen view, so it is tested without a window. [`choose`] says what
-//! is drawn ([`Body`]).
+//! is drawn ([`Body`]). Plugins have views of their own for some types (`crate::plugins`), beside Glint's.
 
 use super::player::Kind as PlayerKind;
+use crate::components::menus::on_disk;
+use crate::kit::isolate;
+use crate::plugins::Known;
 use crate::t;
 use glint_core::doctext;
-use glint_model::entries::{FileEntry, is_archive_file, is_archived, is_closed, is_locked, is_online_only};
+use glint_model::entries::{FileEntry, attr, is_archive_file, is_archived, is_closed, is_locked, is_online_only};
 use glint_model::file_types::{
     DELIMITED, DataFormat, JSON_LINES, PreviewKind, WORKBOOKS, data_format, is_known_type, is_markdown, kind_of,
 };
+use glint_model::plugins::OfPlugin;
 use gpui_kit::SharedString;
 
 /// JSON bigger than this isn't a tree (`DATA_MAX`).
 const DATA_MAX: u64 = 64 * 1024 * 1024;
 
-/// A file's other views (`View`): as it is, as written, or its bytes.
+/// A file's other views (`View`): as it is, as written, its bytes, or as a plugin shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     /// The file as it reads (Rendered, Tree, Table) or as it is.
@@ -28,6 +32,8 @@ pub enum View {
     Source,
     /// Its bytes, in hexadecimal.
     Hex,
+    /// What a plugin's code makes of it.
+    Plugin(OfPlugin),
 }
 
 /// One button of the header's "Show" group.
@@ -77,6 +83,8 @@ pub enum Body {
     Shell,
     /// In an archive, and of a type only Windows' own previewers show, which can't look in there.
     InArchive,
+    /// The page a plugin's code shows of it (`preview::plugin`).
+    Plugin(OfPlugin),
 }
 
 /// Whether the file's contents can be looked at (`readable`).
@@ -115,10 +123,50 @@ fn is_document(entry: &FileEntry) -> bool {
     readable(entry) && one_of(entry, doctext::READABLE)
 }
 
-/// The views the header offers (more than one shows the "Show" group): the file as it reads, as written, its bytes
-/// (`views`).
+/// The views the header offers (more than one shows the "Show" group): Glint's own, and those that plugins have for the
+/// file. The first is the one shown unless another was chosen. That is a plugin's where Glint has nothing of its own to
+/// show, and the person agreed to what the plugin does: what they see of a file by selecting it runs no plugin that they
+/// weren't asked about.
 #[must_use]
-pub fn views(entry: &FileEntry) -> Vec<ViewChoice> {
+pub(crate) fn views(entry: &FileEntry, known: &Known) -> Vec<ViewChoice> {
+    let mut views = own_views(entry);
+    if !readable(entry) || !on_disk(entry) {
+        return views;
+    }
+    let is_first = !has_a_previewer(entry);
+    let mut first = Vec::new();
+    for plugin in known.plugins().iter() {
+        let runs = is_first && known.may_run(plugin);
+        for preview in plugin.previews.iter().filter(|preview| preview.is_for(entry.ext())) {
+            let Some(of) = OfPlugin::new(&plugin.id, &preview.label) else {
+                continue;
+            };
+            let choice = ViewChoice {
+                view: View::Plugin(of),
+                label: isolate(plugin.say(&preview.label).to_owned()),
+                title: t!(
+                    "As the plugin “{name}” shows it",
+                    name = isolate(plugin.title().to_owned())
+                ),
+            };
+            if runs { &mut first } else { &mut views }.push(choice);
+        }
+    }
+    first.append(&mut views);
+    first
+}
+
+/// Whether Glint has a preview of its own for files of this type: not only a try at a text, or Windows' previewer.
+fn has_a_previewer(entry: &FileEntry) -> bool {
+    match choose(entry, View::File) {
+        Body::Shell => false,
+        Body::Text => is_known_type(entry),
+        _ => true,
+    }
+}
+
+/// Glint's own views: the file as it reads, as written, its bytes (`views`).
+fn own_views(entry: &FileEntry) -> Vec<ViewChoice> {
     let mut views = Vec::new();
     let choice = |view, label: SharedString, title: SharedString| ViewChoice { view, label, title };
     if rendered_markdown(entry) {
@@ -160,19 +208,35 @@ pub fn views(entry: &FileEntry) -> Vec<ViewChoice> {
     views
 }
 
-/// The view shown: the one chosen when this file has it, else the file as it is (`view`).
+/// The view shown of a file that has these `views`: the one chosen when it is among them, else the first (`view`).
 #[must_use]
-pub fn effective_view(entry: &FileEntry, chosen: View) -> View {
-    if views(entry).iter().any(|v| v.view == chosen) {
-        chosen
-    } else {
-        View::File
-    }
+pub fn effective_view(views: &[ViewChoice], chosen: Option<View>) -> View {
+    let has = |view: &View| views.iter().any(|choice| choice.view == *view);
+    let first = || views.first().map(|choice| choice.view);
+    chosen.filter(has).or_else(first).unwrap_or_default()
+}
+
+/// Whether there is nothing in the file, as it is listed. A link and a file in an archive can be listed with no size.
+pub(super) fn is_empty(entry: &FileEntry) -> bool {
+    entry.size == 0 && !is_archived(entry) && entry.attrs & attr::REPARSE_POINT == 0
 }
 
 /// What to draw for `entry` in `view` (use [`effective_view`] for the view).
 #[must_use]
 pub fn choose(entry: &FileEntry, view: View) -> Body {
+    match body_of(entry, view) {
+        // These would call an empty file damaged. The text says that it is empty, or shows what was written to it by
+        // then. The tables and the tree say so themselves, and keep their filter for what is written to it next.
+        Body::Picture | Body::Player(_) | Body::Pdf | Body::Shell if is_empty(entry) => Body::Text,
+        body => body,
+    }
+}
+
+/// [`choose`], whether there is something in the file or not.
+fn body_of(entry: &FileEntry, view: View) -> Body {
+    if let View::Plugin(of) = view {
+        return Body::Plugin(of);
+    }
     let archived = is_archived(entry);
     let readable = readable(entry);
     let source = view == View::Source;
@@ -224,7 +288,7 @@ pub fn choose(entry: &FileEntry, view: View) -> Body {
         return match view {
             View::Source => Body::Text,
             View::Tree => tree.unwrap_or(Body::Table),
-            View::File | View::Hex => Body::Table,
+            _ => Body::Table,
         };
     }
     if let Some(tree) = tree {
@@ -245,11 +309,17 @@ pub fn choose(entry: &FileEntry, view: View) -> Body {
 mod tests {
     use super::*;
     use crate::explorer::fake::{file, folder};
-    use glint_model::entries::attr;
+    use glint_model::plugins::{Agreed, Plugin};
+    use std::collections::BTreeMap;
+
+    /// The views of `entry` where there are no plugins.
+    fn views(entry: &FileEntry) -> Vec<ViewChoice> {
+        super::views(entry, &Known::default())
+    }
 
     fn body(name: &str) -> Body {
         let entry = file("C:\\x", name, 10, 1);
-        choose(&entry, effective_view(&entry, View::File))
+        choose(&entry, effective_view(&views(&entry), None))
     }
 
     fn marked(name: &str, attrs: u32) -> FileEntry {
@@ -296,6 +366,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_nothing_in_it_is_read_as_text_which_says_so() {
+        let empty = |name: &str, view| choose(&file("C:\\x", name, 0, 1), view);
+        for name in ["a.jpg", "a.mp4", "a.mp3", "a.pdf", "a.exe"] {
+            assert_eq!(empty(name, View::File), Body::Text, "{name}");
+        }
+        assert_eq!(empty("a.xlsx", View::Source), Body::Text, "Windows' previewer");
+        // They say so too, and are still there once something is written to it.
+        assert_eq!(empty("a.csv", View::File), Body::Table);
+        assert_eq!(empty("a.xlsx", View::File), Body::Sheet);
+        assert_eq!(empty("a.json", View::File), Body::Tree(DataFormat::Json));
+        let mut link = file("C:\\x", "a.jpg", 0, 1);
+        link.attrs |= attr::REPARSE_POINT;
+        assert_eq!(
+            choose(&link, View::File),
+            Body::Picture,
+            "a link is listed with no size"
+        );
+        let inside = marked("a.jpg", attr::IN_ARCHIVE);
+        assert_eq!(choose(&inside, View::File), Body::Picture);
+    }
+
+    #[test]
     fn e_books_and_3d_models_go_to_windows_previewer_or_the_text_probe() {
         let body_of = |name: &str| choose(&file("C:\\x", name, 10, 1), View::File);
         // Glint has no book reader: the kinds it knows are Windows' previewer over the icon, with no view of
@@ -325,7 +417,13 @@ mod tests {
         assert_eq!(choose(&folder("C:\\x", "sub"), View::File), Body::Folder);
         assert_eq!(choose(&marked("a.png", attr::OFFLINE), View::File), Body::OnlineOnly);
         assert_eq!(choose(&marked("a.png", attr::CLOSED), View::File), Body::Closed);
-        assert_eq!(choose(&marked("a.png", attr::ENCRYPTED), View::File), Body::Locked);
+        let in_archive = attr::IN_ARCHIVE | attr::ENCRYPTED;
+        assert_eq!(choose(&marked("a.png", in_archive), View::File), Body::Locked);
+        // One that Windows encrypts on the disk is read as any other.
+        assert_eq!(
+            choose(&marked("a.png", attr::ENCRYPTED), View::File),
+            choose(&marked("a.png", 0), View::File)
+        );
     }
 
     #[test]
@@ -349,14 +447,9 @@ mod tests {
     #[test]
     fn markdown_and_data_have_source_and_hex_views() {
         let md = file("C:\\x", "a.md", 10, 1);
-        let labels: Vec<_> = views(&md).iter().map(|v| (v.view, v.label.to_string())).collect();
         assert_eq!(
-            labels,
-            [
-                (View::File, "Rendered".to_string()),
-                (View::Source, "Source".to_string()),
-                (View::Hex, "Hex".to_string())
-            ]
+            labels(&md),
+            pairs(&[(View::File, "Rendered"), (View::Source, "Source"), (View::Hex, "Hex")])
         );
         assert_eq!(choose(&md, View::Source), Body::Text);
         assert_eq!(choose(&md, View::Hex), Body::Hex);
@@ -369,10 +462,13 @@ mod tests {
         // A plain file has File and Hex: a chosen Source view isn't one of them, so it is shown as it is.
         let txt = file("C:\\x", "a.txt", 10, 1);
         assert_eq!(views(&txt).len(), 2);
-        assert_eq!(effective_view(&txt, View::Source), View::File);
-        assert_eq!(effective_view(&txt, View::Hex), View::Hex);
+        assert_eq!(effective_view(&views(&txt), Some(View::Source)), View::File);
+        assert_eq!(effective_view(&views(&txt), Some(View::Hex)), View::Hex);
         // A folder has no bytes to show.
-        assert_eq!(effective_view(&folder("C:\\x", "d"), View::Hex), View::File);
+        assert_eq!(
+            effective_view(&views(&folder("C:\\x", "d")), Some(View::Hex)),
+            View::File
+        );
     }
 
     #[test]
@@ -385,11 +481,11 @@ mod tests {
     /// Of the spreadsheets, only the workbooks Glint reads have a table. And a .key file is a key here, though Keynote's
     /// presentations end in that too.
     #[test]
-    fn numbers_and_keys_have_only_windows_previewer() {
+    fn numbers_have_only_windows_previewer_and_keys_are_text() {
         use glint_model::file_types::type_label;
         for (name, label, route_of_it) in [
             ("a.numbers", "Spreadsheet", "File: Shell, Hex: Hex"),
-            ("a.key", "Certificate or key", "File: Shell, Hex: Hex"),
+            ("a.key", "Certificate or key", "File: Text, Hex: Hex"),
             ("a.xlsx", "Spreadsheet", "Table: Sheet, Previewer: Shell, Hex: Hex"),
         ] {
             let entry = file("C:\\x", name, 10, 1);
@@ -402,7 +498,8 @@ mod tests {
     }
 
     fn labels(entry: &FileEntry) -> Vec<(View, String)> {
-        views(entry).iter().map(|v| (v.view, v.label.to_string())).collect()
+        let views = views(entry).into_iter();
+        views.map(|choice| (choice.view, choice.label.to_string())).collect()
     }
 
     fn pairs(list: &[(View, &str)]) -> Vec<(View, String)> {
@@ -492,7 +589,8 @@ mod tests {
         // Text, and the types nobody named, which are tried as text.
         (
             "File: Text, Hex: Hex",
-            "rs ts mts py html xml ini txt log env properties cast jsonc json5 eml msg vcf ics dot pot stl glb qoi zzqq",
+            "rs ts mts py html xml ini txt log env properties cast jsonc json5 eml msg vcf ics dot pot stl glb qoi zzqq pem key \
+             crt cer asc",
         ),
         // Windows' own previewer, or the type's icon.
         (
@@ -502,7 +600,7 @@ mod tests {
         (
             "File: Shell, Hex: Hex",
             "exe msi com scr appx dll sys so cpl ttf otf woff woff2 eot fon iso img vhd vhdx lnk url db sqlite mdb \
-             parquet pem key crt pfx gpg",
+             parquet pfx p12 gpg",
         ),
     ];
 
@@ -522,7 +620,6 @@ mod tests {
         for (attrs, expected) in [
             (attr::OFFLINE, "File: OnlineOnly"),
             (attr::CLOSED, "File: Closed"),
-            (attr::ENCRYPTED, "File: Locked"),
             (attr::IN_ARCHIVE | attr::ENCRYPTED, "File: Locked"),
             (attr::IN_ARCHIVE | attr::UNREADABLE, "File: Locked"),
         ] {
@@ -559,5 +656,65 @@ mod tests {
             assert_eq!(route(&marked(name, attr::IN_ARCHIVE)), expected, "{name} in an archive");
         }
         assert_eq!(route(&folder("C:\\x", "a.png")), "File: Folder");
+    }
+
+    /// The plugin "data" has the view "Rows" for some types. It reads the file, which the person agreed to if
+    /// `is_agreed`.
+    fn known(is_agreed: bool) -> Known {
+        let data = r#"{"name": "Data", "main": "main.js", "may": [{"read": "chosen", "why": "To show it"}],
+            "previews": [{"label": "Rows", "call": "rows", "types": ["parquet", "zzqq", "csv", "png", "log"]}]}"#;
+        let data = Plugin::read("data", data).expect("a manifest without a fault");
+        let agreed = Agreed::to(&data.may, None);
+        let agreed = is_agreed.then(|| (data.id.clone(), agreed));
+        Known::of(vec![data], BTreeMap::from_iter(agreed))
+    }
+
+    /// The labels of the views of `entry`, and in front of them that of the one shown.
+    fn shown(entry: &FileEntry, known: &Known) -> String {
+        let views = super::views(entry, known);
+        let shown = effective_view(&views, None);
+        let label = views.iter().find(|choice| choice.view == shown);
+        let labels: Vec<&str> = views.iter().map(|choice| &*choice.label).collect();
+        format!("{} of {}", label.expect("one of them").label, labels.join(", "))
+    }
+
+    #[test]
+    fn a_plugin_shows_what_glint_has_no_preview_of() {
+        let known = known(true);
+        let shown = |name: &str| shown(&file("C:\\x", name, 10, 1), &known);
+        // Windows' previewer, and a try at a text, stand behind it.
+        assert_eq!(shown("a.parquet"), "Rows of Rows, File, Hex");
+        assert_eq!(shown("a.zzqq"), "Rows of Rows, File, Hex");
+        // Glint has these itself.
+        assert_eq!(shown("a.csv"), "Table of Table, Text, Hex, Rows");
+        assert_eq!(shown("a.png"), "File of File, Hex, Rows");
+        assert_eq!(shown("a.log"), "File of File, Hex, Rows");
+        assert_eq!(shown("a.txt"), "File of File, Hex");
+        let rows = View::Plugin(OfPlugin::new("data", "Rows").expect("neither is empty"));
+        let views = super::views(&file("C:\\x", "a.csv", 10, 1), &known);
+        assert_eq!(effective_view(&views, Some(rows)), rows);
+        assert_eq!(effective_view(&views[..3], Some(rows)), View::File, "no such view");
+    }
+
+    #[test]
+    fn a_plugin_nobody_agreed_to_shows_nothing_by_itself() {
+        let entry = file("C:\\x", "a.parquet", 10, 1);
+        assert_eq!(shown(&entry, &known(false)), "File of File, Hex, Rows");
+    }
+
+    /// Its code reads the file by its path, and doesn't download one.
+    #[test]
+    fn plugins_show_only_what_is_on_the_disk() {
+        for attrs in [
+            attr::OFFLINE,
+            attr::CLOSED,
+            attr::RECYCLED,
+            attr::IN_ARCHIVE,
+            attr::IN_ARCHIVE | attr::ENCRYPTED,
+        ] {
+            let views = super::views(&marked("a.parquet", attrs), &known(true));
+            assert!(views.iter().all(|choice| choice.label != "Rows"), "{attrs}");
+        }
+        assert_eq!(shown(&folder("C:\\x", "a.parquet"), &known(true)), "File of File");
     }
 }

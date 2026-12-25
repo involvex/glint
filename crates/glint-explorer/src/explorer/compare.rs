@@ -45,15 +45,16 @@
 use super::Tab;
 use super::model::{Explorer, Prefs};
 use super::ops::{notify_failed, run_op_busy};
-use super::ops_types::{Failing, FileOp, JobKind, MoveItem, Working};
+use super::ops_types::{CopyingInto, Failing, FileOp, JobKind, MoveItem, Working};
 use super::source::Fut;
 use super::tab::{PathSet, Selection};
 use super::types::TabId;
 use crate::core_bridge::CallError;
-use glint_model::entries::{DiffStatus, FileEntry, compare_entries, is_hidden};
+use glint_model::entries::{DiffStatus, FileEntry, compare_entries, is_hidden, is_link};
 use glint_model::location::Location;
+use glint_model::paths::path_key;
 use gpui_kit::{AppContext as _, Context, Task};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -76,17 +77,60 @@ pub struct Comparison {
     pub older: usize,
     /// Items that match the other pane's in date and size.
     pub same: usize,
+    /// Folders that both panes have, by lowercase name, of which nobody knows whether they are the same, as the size of one
+    /// isn't known. They are the same in [`Self::diffs`], and left out where only differences are shown.
+    pub uncompared: HashSet<String>,
+    /// "Subfolders too" leaves the uncompared ones out: it has looked inside the others, or they are links.
+    pub left_out: bool,
+    /// "Subfolders too" can't look inside any: one of the panes shows an archive, a search or a folder that is closed to
+    /// this account, or it was tried and failed.
+    pub out_of_reach: bool,
     /// The paths of every item that is not the same, in the pane's listing order.
     pub diff_paths: Vec<PathBuf>,
     /// The paths a sync into the other pane would copy: only here, and newer.
     pub sync_paths: Vec<PathBuf>,
 }
 
+/// What of a pane isn't different from the other pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Alike {
+    /// [`Comparison::same`].
+    pub same: usize,
+    /// How many [`Comparison::uncompared`] has.
+    pub uncompared: usize,
+    /// [`Comparison::left_out`].
+    pub left_out: bool,
+    /// [`Comparison::out_of_reach`].
+    pub out_of_reach: bool,
+}
+
+impl Alike {
+    /// Whether there is any item that is the same, or may be.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.same + self.uncompared > 0
+    }
+}
+
 impl Comparison {
+    /// What isn't different.
+    #[must_use]
+    pub fn alike(&self) -> Alike {
+        Alike {
+            same: self.same,
+            uncompared: self.uncompared.len(),
+            left_out: self.left_out,
+            out_of_reach: self.out_of_reach,
+        }
+    }
+
     /// How `entry` differs from its namesake in the other pane; `None` for a name the comparison has no entry for
-    /// (a hidden item that isn't shown).
+    /// (a hidden item that isn't shown), and for a folder that nobody compared.
     #[must_use]
     pub fn status(&self, entry: &FileEntry) -> Option<DiffStatus> {
+        if self.uncompared.contains(&entry.lower) {
+            return None;
+        }
         self.diffs.get(&entry.lower).copied()
     }
 
@@ -107,13 +151,14 @@ pub(super) fn compare_listings(
     own_sizes: Option<&HashMap<String, u64>>,
     other_sizes: Option<&HashMap<String, u64>>,
 ) -> Comparison {
-    compare_listings_deep(own, other, show_hidden, own_sizes, other_sizes, None)
+    compare_listings_deep(own, other, show_hidden, own_sizes, other_sizes, None, false)
 }
 
 /// Compares the items of `own` with the namesakes in `other` (`comparison`): `own_sizes` and `other_sizes` are the
 /// folders' sizes "Folder sizes" measured, by name, which decide whether two folders of the same name differ.
 /// Hidden items are left out of both unless `show_hidden`. `deep` has the deeper comparison's statuses for this pane
-/// (by lowercase name): an item it covers takes its status; any other is compared by name, kind, date and size.
+/// (by lowercase name): an item it covers takes its status; any other is compared by name, kind, date and size. It has
+/// looked inside the folders when `looked_inside`, and knows of one without a status that something is left out there.
 pub(super) fn compare_listings_deep(
     own: &[FileEntry],
     other: &[FileEntry],
@@ -121,13 +166,17 @@ pub(super) fn compare_listings_deep(
     own_sizes: Option<&HashMap<String, u64>>,
     other_sizes: Option<&HashMap<String, u64>>,
     deep: Option<&HashMap<String, DiffStatus>>,
+    looked_inside: bool,
 ) -> Comparison {
     let others: HashMap<&str, &FileEntry> = other
         .iter()
         .filter(|e| show_hidden || !is_hidden(e))
         .map(|e| (e.lower.as_str(), e))
         .collect();
-    let mut out = Comparison::default();
+    let mut out = Comparison {
+        left_out: true,
+        ..Comparison::default()
+    };
     for entry in own {
         if !show_hidden && is_hidden(entry) {
             continue;
@@ -140,9 +189,13 @@ pub(super) fn compare_listings_deep(
         let other_size = namesake
             .filter(|o| o.dir)
             .and_then(|o| other_sizes.and_then(|s| s.get(&o.name)).copied());
-        let status = deep
-            .and_then(|d| d.get(&entry.lower).copied())
-            .unwrap_or_else(|| compare_entries(entry, namesake, own_size, other_size));
+        let deeper = deep.and_then(|d| d.get(&entry.lower).copied());
+        // What is measured of a link is nothing, wherever it leads.
+        let is_linked = is_link(entry) || namesake.is_some_and(is_link);
+        let [own_size, other_size] = [own_size, other_size].map(|size| size.filter(|_| !is_linked));
+        let status = deeper.unwrap_or_else(|| compare_entries(entry, namesake, own_size, other_size));
+        let is_left_out = looked_inside || is_linked;
+        let is_guess = entry.dir && deeper.is_none() && (is_left_out || own_size.and(other_size).is_none());
         out.diffs.insert(entry.lower.clone(), status);
         match status {
             DiffStatus::Unique => {
@@ -162,6 +215,10 @@ pub(super) fn compare_listings_deep(
             DiffStatus::Older => {
                 out.older += 1;
                 out.diff_paths.push(entry.path.clone());
+            }
+            DiffStatus::Same if is_guess => {
+                out.uncompared.insert(entry.lower.clone());
+                out.left_out &= is_left_out;
             }
             DiffStatus::Same => out.same += 1,
         }
@@ -235,6 +292,36 @@ struct Key {
     panes: Vec<(TabId, Location, usize, usize, u64, usize, usize)>,
     /// The deeper answer's number, and whether each pane reads it.
     deep: (u64, bool, bool),
+    /// [`Comparison::out_of_reach`].
+    out_of_reach: bool,
+}
+
+/// The folder that one of the two panes is in and the other isn't, although it has it too, when a person goes through two
+/// trees side by side and has taken only the first of two steps: what the two sides show has nothing to do with each other
+/// then. `pair` are the folders that last belonged together, `now` those shown, with what is in them. `None` for any other
+/// two, which are meant to be compared.
+fn step_ahead(pair: &[Location; 2], now: &[Location; 2], listed: [&[FileEntry]; 2]) -> Option<String> {
+    let names = |at: &Location| -> Vec<String> { path_key(&at.text()).split(['\\', '/']).map(str::to_owned).collect() };
+    let (mut pair, now) = (pair.each_ref().map(names), now.each_ref().map(names));
+    // Compared with itself, or with one in it, a folder is where a person sets out to find the other one.
+    if pair[0].starts_with(&pair[1]) || pair[1].starts_with(&pair[0]) {
+        return None;
+    }
+    loop {
+        if let [Some(one), Some(other)] = [0, 1].map(|side| now[side].strip_prefix(pair[side].as_slice())) {
+            let next = |ahead: &[String], behind: &[String], there: &[FileEntry]| {
+                let next = ahead.strip_prefix(behind)?.first()?;
+                let folder = there.iter().find(|entry| entry.dir && entry.lower == *next)?;
+                Some(folder.name.clone())
+            };
+            return next(one, other, listed[1]).or_else(|| next(other, one, listed[0]));
+        }
+        // Up from folders of one name: those above belong together too.
+        let [one, other] = pair.each_mut().map(Vec::pop);
+        if one.is_none() || one != other {
+            return None;
+        }
+    }
 }
 
 /// The explorer's comparison state (a field of [`Explorer`]).
@@ -244,6 +331,10 @@ pub(super) struct CompareState {
     sides: Option<[usize; 2]>,
     /// The answer for each of the two.
     panes: [Option<Compared>; 2],
+    /// The two folders shown that last belonged together.
+    pub(super) pair: Option<[Location; 2]>,
+    /// The folder only one of the panes went into from there ([`step_ahead`]).
+    ahead: Option<String>,
     key: Option<Key>,
     /// Numbers the refreshes, so a background answer to an older one is dropped.
     seq: u64,
@@ -300,6 +391,8 @@ impl Explorer {
         self.dual_view.compare = !self.dual_view.compare;
         if self.dual_view.compare {
             self.compare.sides = self.pair();
+            self.compare.pair = None;
+            self.compare.ahead = None;
         }
         self.dual_view.diff_only = false;
         self.settle_comparison(cx);
@@ -423,6 +516,11 @@ impl Explorer {
         let deep: Vec<Option<Arc<HashMap<String, DiffStatus>>>> =
             (0..2).map(|i| self.deep_statuses(&sides, i, &prefs)).collect();
         self.compare.deep.valid = [deep[0].is_some(), deep[1].is_some()];
+        let has_failed = prefs.compare.subfolders && !self.compare.deep.error.is_empty();
+        let out_of_reach = has_failed
+            || sides
+                .iter()
+                .any(|side| side.barred.archive || side.barred.closed || side.searching);
         let key = Key {
             show_hidden,
             panes: sides
@@ -441,6 +539,7 @@ impl Explorer {
                 })
                 .collect(),
             deep: (self.compare.deep.version, deep[0].is_some(), deep[1].is_some()),
+            out_of_reach,
         };
         if self.compare.key.as_ref() == Some(&key) {
             return;
@@ -448,6 +547,14 @@ impl Explorer {
         self.compare.key = Some(key);
         self.compare.seq += 1;
         let seq = self.compare.seq;
+        if let [Some(one), Some(other)] = [&sides[0].listed, &sides[1].listed] {
+            let now = [sides[0].location.clone(), sides[1].location.clone()];
+            let pair = self.compare.pair.as_ref();
+            self.compare.ahead = pair.and_then(|pair| step_ahead(pair, &now, [one, other]));
+            if self.compare.ahead.is_none() {
+                self.compare.pair = Some(now);
+            }
+        }
 
         // Each pane's job: its entries, the other pane's listing, and both folders' sizes.
         let mut jobs: Vec<Option<Job>> = Vec::new();
@@ -463,6 +570,8 @@ impl Explorer {
                     own_sizes: own.sizes.clone(),
                     other_sizes: other.sizes.clone(),
                     deep: deep[i].clone(),
+                    looked_inside: deep[i].is_some() && prefs.compare.subfolders,
+                    out_of_reach,
                 }),
                 _ => None,
             };
@@ -494,7 +603,7 @@ impl Explorer {
         let location = t.map(|t| t.location.clone()).unwrap_or_default();
         let searching = t.is_some_and(|t| t.find.is_some());
         let listed = t.and_then(Tab::shared_entries);
-        let run = self.size_run(&location).filter(|_| !searching);
+        let run = self.size_run(&location);
         Side {
             tab,
             entries: listed.clone().filter(|_| !searching),
@@ -571,21 +680,30 @@ struct Job {
     other_sizes: Option<Arc<HashMap<String, u64>>>,
     /// The deeper comparison's statuses for this pane.
     deep: Option<Arc<HashMap<String, DiffStatus>>>,
+    /// That has looked inside the folders.
+    looked_inside: bool,
+    /// [`Comparison::out_of_reach`].
+    out_of_reach: bool,
 }
 
 impl Job {
     fn run(&self, show_hidden: bool) -> Answer {
+        let comparison = compare_listings_deep(
+            &self.own,
+            &self.other,
+            show_hidden,
+            self.own_sizes.as_deref(),
+            self.other_sizes.as_deref(),
+            self.deep.as_deref(),
+            self.looked_inside,
+        );
         Answer {
             tab: self.tab,
             at: self.at.clone(),
-            comparison: compare_listings_deep(
-                &self.own,
-                &self.other,
-                show_hidden,
-                self.own_sizes.as_deref(),
-                self.other_sizes.as_deref(),
-                self.deep.as_deref(),
-            ),
+            comparison: Comparison {
+                out_of_reach: self.out_of_reach,
+                ..comparison
+            },
         }
     }
 }
@@ -804,12 +922,22 @@ impl Explorer {
         self.apply_selection(tab, selection, cx);
     }
 
+    /// The folder that only one of the two compared panes is in, though the other one has it too: Sync waits until that one
+    /// opens it, as it would copy into the wrong folder.
+    #[must_use]
+    pub fn sync_waits_for(&self) -> Option<&str> {
+        self.compare.ahead.as_deref()
+    }
+
     /// The compare bar's Sync in `pane`: copies to the other pane what is only here and what is newer here. Deeper
     /// (Subfolders or Contents on) it is what core said, into the folders it goes in, subfolders too; otherwise the
-    /// top level's unique and newer items go to the other pane's folder.
+    /// top level's unique and newer items go to the other pane's folder. Nothing while it waits ([`Self::sync_waits_for`]).
     #[must_use = "dropping the task stops waiting for it; `.detach()` it to let it run"]
     pub fn sync_pane(&mut self, pane: usize, cx: &mut Context<Self>) -> Task<()> {
         self.focus_pane(pane, cx);
+        if self.sync_waits_for().is_some() {
+            return Task::ready(());
+        }
         if let Some(items) = self.deep_sync_items(pane) {
             return Self::sync_into(items.to_vec(), cx);
         }
@@ -833,7 +961,8 @@ impl Explorer {
         }
         let count = items.len();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = run_op_busy(&this, cx, FileOp::CopyInto { items }, Working::Copying(count)).await {
+            let by = CopyingInto::Sync;
+            if let Err(error) = run_op_busy(&this, cx, FileOp::CopyInto { items, by }, Working::Copying(count)).await {
                 let what = Failing::CopyOrMove {
                     kind: JobKind::Copy,
                     count,

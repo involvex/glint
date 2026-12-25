@@ -105,7 +105,7 @@ pub enum Probed {
 pub struct TextProbe {
     entry: FileEntry,
     kind: As,
-    /// Where Windows' previewer is shown when the file isn't text; none for its bytes instead.
+    /// Where Windows' previewer is shown when the file isn't text; none for its bytes instead, in another previewer.
     place: Option<Place>,
     /// Where what it becomes is drawn.
     at: Place,
@@ -113,11 +113,32 @@ pub struct TextProbe {
     state: Probed,
     /// The words looked for, for the previewer that comes next.
     words: SharedString,
+    /// The line of the text that is wrong, for one that comes next too.
+    wrong: Option<usize>,
     /// The previewer it became tells this view when its own reading is in.
     inner: Keep<Subscription>,
     /// Or that the file has no text for it any more.
     no_text: Keep<Subscription>,
     reading: Keep<Task<()>>,
+}
+
+/// A file's text inside the view of another previewer, which shows it in the place of what it makes of the file.
+pub(super) struct Raw {
+    pub text: Entity<TextProbe>,
+    /// What is looked for in it is said by what is around that view.
+    _followed: Subscription,
+}
+
+impl Raw {
+    /// The text of `entry`'s file, in `cx`'s view.
+    pub(super) fn new<V: 'static>(entry: &FileEntry, window: &mut Window, cx: &mut Context<V>) -> Self {
+        let text = cx.new(|cx| TextProbe::new(entry, As::Text, None, window, cx));
+        let followed = cx.observe(&text, |_, _, cx| cx.notify());
+        Self {
+            text,
+            _followed: followed,
+        }
+    }
 }
 
 impl TextProbe {
@@ -132,6 +153,7 @@ impl TextProbe {
             waiting: cx.new(|cx| Waiting::new(entry, None, cx)),
             state: Probed::Reading,
             words: SharedString::default(),
+            wrong: None,
             inner: Keep::default(),
             no_text: Keep::default(),
             reading: Keep::default(),
@@ -185,6 +207,18 @@ impl TextProbe {
         &self.state
     }
 
+    /// `line` of the text is wrong (1 is the first): it is marked and shown, once the text is there. None: no line is.
+    pub(super) fn show_wrong(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.wrong = line;
+        let text = match &self.state {
+            Probed::Text(previewer) => previewer.view().downcast::<TextPreview>().ok(),
+            _ => None,
+        };
+        if let Some(text) = text {
+            text.update(cx, |text, cx| text.show_wrong(line, window, cx));
+        }
+    }
+
     /// The previewer it became, once the start has been read.
     fn previewer(&self) -> Option<&AnyPreviewer> {
         match &self.state {
@@ -212,7 +246,13 @@ impl TextProbe {
             Ok(Found::Empty) => Probed::Empty,
             Ok(Found::Nothing) => Probed::Nothing,
             Ok(Found::Text(start)) => {
-                let view = cx.new(|cx| TextPreview::new(entry, start, window, cx).at(self.at));
+                let view = cx.new(|cx| {
+                    let text = TextPreview::new(entry, start, window, cx).at(self.at);
+                    match self.place {
+                        Some(place) => text.showing_lines(place, window, cx),
+                        None => text,
+                    }
+                });
                 self.shows(view, window, cx)
             }
             Ok(Found::Markdown(document)) => {
@@ -225,6 +265,9 @@ impl TextProbe {
             if !self.words.is_empty() {
                 previewer.find_with(FindCommand::Look(self.words.clone()), window, cx);
             }
+        }
+        if self.wrong.is_some() {
+            self.show_wrong(self.wrong, window, cx);
         }
         cx.notify();
     }

@@ -13,6 +13,7 @@ use super::hex::HexPreview;
 use super::pdf::PdfView;
 use super::picture::PictureView;
 use super::player::PlayerView;
+use super::plugin::PluginPreview;
 use super::probe::{As, TextProbe};
 use super::sheet::SheetPreview;
 use super::shell::ShellHost;
@@ -21,6 +22,7 @@ use crate::clipboard::{self, NotCopied};
 use crate::kit::prelude::*;
 use crate::t;
 use glint_model::entries::FileEntry;
+use gpui_kit::Size;
 use std::rc::Rc;
 
 /// What can be copied out of a previewer, as the item's menu offers it.
@@ -30,6 +32,8 @@ pub enum Copyable {
     Text(SharedString),
     /// Text selected in it that is made first: it is on several pages, in many cells, or the words in a picture.
     Unread,
+    /// The value chosen in a tree, which is made text first too. Only one can be chosen.
+    Value,
     /// The color under the pointer, as it is written in code.
     Color(SharedString),
 }
@@ -41,6 +45,14 @@ pub(super) fn copy_text(text: &SharedString, window: &mut Window, cx: &mut App) 
     }
 }
 
+/// Sends the keyboard to `input`, with what is in it selected to be typed over.
+pub(super) fn type_over(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |input, cx| {
+        input.focus(window, cx);
+        input.select_all(window, cx);
+    });
+}
+
 /// Puts the color `hex` on the clipboard, and says in a notice whether it got there.
 pub(super) fn copy_color(hex: &SharedString, window: &mut Window, cx: &mut App) {
     let notice = match clipboard::copy_text(cx, hex.to_string()) {
@@ -48,6 +60,15 @@ pub(super) fn copy_color(hex: &SharedString, window: &mut Window, cx: &mut App) 
         Err(NotCopied) => clipboard::not_copied(t!("Couldn't copy {hex}", hex = hex.clone())),
     };
     window.push_notification(notice, cx);
+}
+
+/// A picture or a video in the space that a previewer has for it: Quick Look's box has its shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framed {
+    /// How large it is by itself. None until its file was read.
+    pub own: Option<Size<Pixels>>,
+    /// How large its space was when it was drawn last: nothing until it was.
+    pub space: Size<Pixels>,
 }
 
 /// A view that shows one item. The answers given here are those of a card that is all there at once.
@@ -60,6 +81,16 @@ pub trait Previewer: Render {
 
     /// Whether Windows draws it, in a window of its own over this one: it can't wait unseen behind another preview.
     fn is_native(&self, _cx: &App) -> bool {
+        false
+    }
+
+    /// The picture or the video it shows, if it shows one.
+    fn framed(&self, _window: &Window) -> Option<Framed> {
+        None
+    }
+
+    /// Whether a press at `at` in the window does nothing in it: it holds the box that the preview is in then, to move it.
+    fn holds_box(&self, _at: Point<Pixels>) -> bool {
         false
     }
 
@@ -79,12 +110,19 @@ pub trait Previewer: Render {
         false
     }
 
+    /// Whether it has the keyboard but no use for the keys that Quick Look goes through its list with and closes with:
+    /// they do that then.
+    fn leaves_keys(&self, _window: &Window, _cx: &App) -> bool {
+        false
+    }
+
     /// What there is to copy in it now, if it is something to copy from.
     fn copyable(&self, _window: &Window, _cx: &App) -> Option<Copyable> {
         None
     }
 
-    /// Makes the text selected in it and copies it, for one where that can be [`Copyable::Unread`].
+    /// Makes the text selected in it and copies it, for one where that can be [`Copyable::Unread`] or
+    /// [`Copyable::Value`].
     fn copy_unread(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     /// Selects all its text, for one whose [`Previewer::copyable`] is text.
@@ -111,7 +149,8 @@ pub trait Previewer: Render {
         None
     }
 
-    /// Has the number of a line typed in it, to go there. Returns whether it is a text with lines to go to.
+    /// Has a place in it typed, to go there: the number of a text's line or a PDF's page, or an offset among a file's
+    /// bytes. Returns whether it has such places.
     fn go_to_line(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         false
     }
@@ -122,7 +161,7 @@ pub trait Previewer: Render {
         false
     }
 
-    /// Quick Look opened over it: stops what plays.
+    /// Pauses what plays: Quick Look opened over it, or the window goes to the tray.
     fn suspend(&mut self, _cx: &mut Context<Self>) {}
 }
 
@@ -131,9 +170,12 @@ trait Erased {
     fn view(&self) -> AnyView;
     fn is_ready(&self, cx: &App) -> bool;
     fn is_native(&self, cx: &App) -> bool;
+    fn framed(&self, window: &Window, cx: &App) -> Option<Framed>;
+    fn holds_box(&self, at: Point<Pixels>, cx: &App) -> bool;
     fn page(&self, page: Page, cx: &mut App) -> bool;
     fn seek_by(&self, seconds: f64, cx: &mut App) -> bool;
     fn zoom_with(&self, command: ZoomCommand, cx: &mut App) -> bool;
+    fn leaves_keys(&self, window: &Window, cx: &App) -> bool;
     fn copyable(&self, window: &Window, cx: &App) -> Option<Copyable>;
     fn copy_unread(&self, window: &mut Window, cx: &mut App);
     fn select_all(&self, window: &mut Window, cx: &mut App);
@@ -161,6 +203,14 @@ impl<V: Previewer> Erased for Entity<V> {
         self.read(cx).is_native(cx)
     }
 
+    fn framed(&self, window: &Window, cx: &App) -> Option<Framed> {
+        self.read(cx).framed(window)
+    }
+
+    fn holds_box(&self, at: Point<Pixels>, cx: &App) -> bool {
+        self.read(cx).holds_box(at)
+    }
+
     fn page(&self, page: Page, cx: &mut App) -> bool {
         self.update(cx, |view, cx| view.page(page, cx))
     }
@@ -171,6 +221,10 @@ impl<V: Previewer> Erased for Entity<V> {
 
     fn zoom_with(&self, command: ZoomCommand, cx: &mut App) -> bool {
         self.update(cx, |view, cx| view.zoom_with(command, cx))
+    }
+
+    fn leaves_keys(&self, window: &Window, cx: &App) -> bool {
+        self.read(cx).leaves_keys(window, cx)
     }
 
     fn copyable(&self, window: &Window, cx: &App) -> Option<Copyable> {
@@ -258,12 +312,17 @@ impl AnyPreviewer {
             Body::Tree(format) => cx.new(|cx| DataTree::new(entry, format, window, cx)).into(),
             Body::Table => cx.new(|cx| DelimitedPreview::new(entry, window, cx)).into(),
             Body::Hex => cx.new(|cx| HexPreview::new(entry, window, cx)).into(),
-            Body::Sheet => cx.new(|cx| SheetPreview::new(entry, window, cx)).into(),
+            Body::Sheet => cx
+                .new(|cx| SheetPreview::new(entry, window, cx).at(place, window, cx))
+                .into(),
             Body::Player(kind) => cx
                 .new(|cx| PlayerView::new(entry.clone(), kind, window, cx).at(place, cx))
                 .into(),
-            Body::Pdf => cx.new(|cx| PdfView::new(entry.clone(), window, cx).at(place)).into(),
+            Body::Pdf => cx
+                .new(|cx| PdfView::new(entry.clone(), window, cx).at(place, cx))
+                .into(),
             Body::Shell => cx.new(|cx| ShellHost::new(entry, place, None, cx)).into(),
+            Body::Plugin(of) => cx.new(|cx| PluginPreview::new(entry.clone(), of, window, cx)).into(),
         }
     }
 
@@ -285,6 +344,18 @@ impl AnyPreviewer {
         self.0.is_native(cx)
     }
 
+    /// [`Previewer::framed`].
+    #[must_use]
+    pub fn framed(&self, window: &Window, cx: &App) -> Option<Framed> {
+        self.0.framed(window, cx)
+    }
+
+    /// [`Previewer::holds_box`].
+    #[must_use]
+    pub fn holds_box(&self, at: Point<Pixels>, cx: &App) -> bool {
+        self.0.holds_box(at, cx)
+    }
+
     /// [`Previewer::page`].
     pub fn page(&self, page: Page, cx: &mut App) -> bool {
         self.0.page(page, cx)
@@ -298,6 +369,12 @@ impl AnyPreviewer {
     /// [`Previewer::zoom_with`].
     pub fn zoom_with(&self, command: ZoomCommand, cx: &mut App) -> bool {
         self.0.zoom_with(command, cx)
+    }
+
+    /// [`Previewer::leaves_keys`].
+    #[must_use]
+    pub fn leaves_keys(&self, window: &Window, cx: &App) -> bool {
+        self.0.leaves_keys(window, cx)
     }
 
     /// [`Previewer::copyable`].

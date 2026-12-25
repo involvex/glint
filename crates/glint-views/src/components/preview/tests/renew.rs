@@ -5,15 +5,19 @@ use crate::components::preview::text::TextPreview;
 
 impl Env {
     /// Another program writes `text` to the file `name`, the only one in its folder.
-    fn save(&mut self, name: &str, text: &str) {
-        self.fake.texts.borrow_mut().insert(self.path(name), Ok(read_of(text)));
+    pub(in crate::components::preview) fn save(&mut self, name: &str, text: &str) {
         let written = self.explorer.read_with(&self.visual, |e, _| {
             let rows = e
                 .active_tab()
                 .map(|tab| tab.rows.iter().map(|row| row.modified).collect());
             rows.unwrap_or_else(Vec::new)
         });
-        let at = written.first().map_or(1, |at| at + 60_000);
+        self.save_dated(name, text, written.first().map_or(1, |at| at + 60_000));
+    }
+
+    /// [`Env::save`], where the file has that date afterwards.
+    fn save_dated(&mut self, name: &str, text: &str, at: i64) {
+        self.fake.texts.borrow_mut().insert(self.path(name), Ok(read_of(text)));
         let entry = file(&self.folder, name, text.len() as u64, at);
         self.disk.folder(&self.folder, vec![entry]);
         self.explorer
@@ -33,7 +37,7 @@ impl Env {
     }
 
     /// What is selected in the text in `view`.
-    fn selected_in(&self, view: &Entity<EntryView>) -> String {
+    pub(super) fn selected_in(&self, view: &Entity<EntryView>) -> String {
         let text = self.text_in(view);
         text.read_with(&self.visual, |text, cx| {
             text.editor().read(cx).selected_text().to_string()
@@ -57,7 +61,8 @@ fn a_text_saved_while_it_is_previewed_stays_where_it_is(cx: &mut TestAppContext)
     env.select("a.txt");
     let view = env.entry_view().expect("the file is previewed");
     let (text, path) = (env.text_in(&view), env.path("a.txt"));
-    env.visual.update(|_, cx| super::super::spot(cx, &path, 450));
+    env.visual
+        .update(|_, cx| super::super::spot(cx, super::super::Found::line(&path, 450)));
     env.settle();
     assert_eq!(env.selected_in(&view), "line 450");
 
@@ -102,6 +107,20 @@ fn a_text_in_quick_look_stays_where_it_is_too(cx: &mut TestAppContext) {
     let pane = env.text_in(&pane);
     let now = pane.read_with(&env.visual, TextPreview::shown_text);
     assert_eq!(now, lines(1000));
+}
+
+// Bug: a photo in the Gallery has the date it was taken also after it was written anew, and its old preview stayed.
+#[gpui_kit::test]
+fn a_file_written_under_its_old_date_is_read_again(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_folder("saved", |_| Vec::new());
+    env.save_dated("a.txt", "one", 1);
+    env.select("a.txt");
+    env.save_dated("a.txt", "one and two", 1);
+    let view = env.entry_view().expect("the file is previewed");
+    let text = env.text_in(&view);
+    assert_eq!(text.read_with(&env.visual, TextPreview::shown_text), "one and two");
 }
 
 /// Each time it is written, what is in a file says what it is shown as.
@@ -156,6 +175,30 @@ fn ctrl_g_asks_for_a_line_in_quick_look_and_gives_the_keyboard_back(cx: &mut Tes
     assert_eq!(focused(&mut env), look);
     env.press("escape");
     assert!(!env.dialog_open());
+}
+
+/// There is no line under a text there, but for as long as the box is open.
+#[gpui_kit::test]
+fn ctrl_g_shows_its_box_at_the_foot_of_the_sidebar_too(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_folder("saved", |_| Vec::new());
+    env.save("a.txt", &lines(900));
+    env.select("a.txt");
+    env.visual.update(|_, cx| super::super::move_pane(cx));
+    env.settle();
+    assert!(!env.has_id("text-status"));
+    let view = env.entry_view().expect("the file is previewed");
+    let editor = env
+        .text_in(&view)
+        .read_with(&env.visual, |text, _| text.editor().clone());
+    env.focus(&editor);
+    env.press("ctrl-g");
+    assert!(env.has("Go to line"));
+    env.type_in("120");
+    env.press("enter");
+    assert_eq!(env.selected_in(&view), "line 120");
+    assert!(!env.has("Go to line") && !env.has_id("text-status"));
 }
 
 /// A picture has no lines, and the key is left to whoever else has a use for it.

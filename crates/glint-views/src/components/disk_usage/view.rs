@@ -11,6 +11,7 @@ use crate::components::file_list::calm::centered;
 use crate::components::menus::is_disk_folder;
 use crate::components::segments::{Segment, segmented_small};
 use crate::explorer::TabId;
+use crate::kit::one_line;
 use crate::kit::prelude::*;
 use crate::{i18n, state, t, theme};
 use glint_core::index::can_change;
@@ -36,6 +37,12 @@ struct LegendEntry {
     /// What its tooltip says.
     tip: SharedString,
 }
+
+/// Up to how wide a room the bar over the map has only the sign of what it offers, without its words.
+const NARROW: Rems = rems(28.);
+
+/// Up to how wide a room it leaves out the folder's name and size, which would be cut to a sign or two.
+const TIGHT: Rems = rems(20.);
 
 /// Whether Free up space is offered for what the map shows: the map's folder is a folder on a disk. An archive's
 /// map is not: Clean up opens only on a folder on a disk, and refuses a place or an archive.
@@ -228,6 +235,8 @@ impl DiskUsage {
             .items_center()
             .gap_x(space(1.))
             .overflow_hidden()
+            // The first of a line is cut rather than wrapped, so nothing stands there.
+            .child(div().h_full())
             .children(entries)
             .into_any_element()
     }
@@ -421,8 +430,7 @@ impl DiskUsage {
             let folder = run.folder.clone();
             return Some(
                 centered(t, "disk-usage-failed")
-                    .role(Role::Alert)
-                    .aria_label(t!("Couldn't map “{title}”", title = title))
+                    .tells(Role::Alert, t!("Couldn't map “{title}”", title = title))
                     .test_support()
                     .child(icon(IconName::TriangleAlert).size(rems(1.5)).text_color(t.destructive))
                     .child(
@@ -482,6 +490,34 @@ impl DiskUsage {
         None
     }
 
+    /// The folder's name and size, and whether it is being measured.
+    fn title(run: &Run, title: &str, t: &theme::Tokens) -> impl IntoElement + use<> {
+        let current = run.current();
+        row_start()
+            .id("disk-usage-folder")
+            .test_support()
+            .min_w_0()
+            .items_center()
+            .gap(space(1.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.foreground)
+            .child(
+                div()
+                    .min_w_0()
+                    .child(one_line("disk-usage-title", isolate(title.to_string()))),
+            )
+            .children(current.map(|shown| {
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(t.muted_foreground)
+                    .child(format_size(saturating_u64(
+                        shown.map.size.first().copied().unwrap_or(0.),
+                    )))
+            }))
+            .children((run.running && current.is_some()).then(|| Spinner::new().xsmall().color(t.primary)))
+    }
+
     /// The top bar: the folder's name and size, the color modes, Free up space, and the legend.
     fn top_bar(
         &self,
@@ -492,6 +528,11 @@ impl DiskUsage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let current = run.current();
+        // The map's own room is as wide, and known once it has been drawn.
+        let wide = self.body.get().size.width;
+        let under = |most: Rems| wide > px(0.) && wide < most.to_pixels(theme::rem_size(cx));
+        let (narrow, tight) = (under(NARROW), under(TIGHT));
+        let apart = space(if tight { 1.5 } else { 3. });
         let mut bar = row_start()
             .id("disk-usage-bar")
             .role(Role::Group)
@@ -500,31 +541,14 @@ impl DiskUsage {
             .h(space(8.))
             .flex_none()
             .items_center()
-            .gap(space(3.))
-            .px(space(3.))
+            .gap(apart)
+            .px(apart)
             .overflow_hidden()
             .border_b_1()
             .border_color(t.border)
             .text_size(theme::size::XS)
-            .child(
-                row_start()
-                    .flex_none()
-                    .items_center()
-                    .gap(space(1.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.foreground)
-                    .child(isolate(title.to_string()))
-                    .children(current.map(|shown| {
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(t.muted_foreground)
-                            .child(format_size(saturating_u64(
-                                shown.map.size.first().copied().unwrap_or(0.),
-                            )))
-                    }))
-                    .children((run.running && current.is_some()).then(|| Spinner::new().xsmall().color(t.primary))),
-            )
-            .child(self.mode_picker(cx));
+            .children((!tight).then(|| Self::title(run, title, t)))
+            .child(div().flex_none().child(self.mode_picker(cx)));
         if offers_clean_up(run) {
             // Clean up takes its folder as text.
             let folder = run.folder.text().into_owned();
@@ -538,8 +562,10 @@ impl DiskUsage {
                             .active(t.accent),
                     )
                     .compact()
+                    .flex_none()
                     .icon(IconName::BrushCleaning)
-                    .label(t!("Free up space"))
+                    .accessibility_label(t!("Free up space"))
+                    .when(!narrow, |button| button.label(t!("Free up space")))
                     .tooltip(t!("Clean up: build output and package caches below this folder that their projects' tools make again"))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(DiskUsageEvent::FreeUpSpace { folder: folder.clone() });
@@ -613,7 +639,7 @@ impl DiskUsage {
     }
 
     /// The tooltip for the node under the pointer.
-    fn pointer_tip(&self, hover: Option<Hover>, t: &theme::Tokens) -> Option<AnyElement> {
+    fn pointer_tip(&self, hover: Option<Hover>, cx: &App) -> Option<AnyElement> {
         hover.and_then(|h| {
             let drawn = self.drawn.as_ref()?;
             let lines = words::tooltip_lines(
@@ -623,7 +649,7 @@ impl DiskUsage {
                 h.rest,
                 drawn.plan.growing,
             );
-            Some(Self::tooltip(lines, self.pointer?, t))
+            Some(Self::tooltip(lines, self.pointer?, cx))
         })
     }
 
@@ -631,7 +657,6 @@ impl DiskUsage {
     fn map_frame(
         &self,
         label: SharedString,
-        t: &theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl ParentElement + Styled + IntoElement + use<> {
         div()
@@ -643,7 +668,6 @@ impl DiskUsage {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .bg(t.background)
             .cursor_default()
             .track_focus(&self.focus)
             .on_mouse_down(
@@ -659,9 +683,9 @@ impl DiskUsage {
                     this.pointer_left(cx);
                 }
             }))
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 if !event.is_keyboard() && !event.is_right_click() && !event.is_middle_click() {
-                    this.clicked(event.position(), event.click_count(), cx);
+                    this.clicked(event.position(), event.click_count(), window, cx);
                 }
             }))
             .on_mouse_up(
@@ -677,8 +701,8 @@ impl DiskUsage {
     }
 
     /// The tooltip by the pointer: what the node is, where, how big, and what a click does.
-    fn tooltip(lines: Vec<words::Line>, at: Point<Pixels>, t: &theme::Tokens) -> AnyElement {
-        let rtl = i18n::is_rtl();
+    fn tooltip(lines: Vec<words::Line>, at: Point<Pixels>, cx: &App) -> AnyElement {
+        let (t, rtl) = (theme::tokens(cx), i18n::is_rtl());
         let label = words::tooltip_label(&lines);
         let (anchor, dx) = if rtl {
             (Anchor::TopRight, -16.)
@@ -702,12 +726,8 @@ impl DiskUsage {
                         .px(space(2.5))
                         .py(space(1.5))
                         .rounded(theme::size::RADIUS)
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.popover)
-                        .text_color(t.popover_foreground)
                         .text_size(theme::size::XS)
-                        .shadow_lg()
+                        .floats(cx)
                         .children(lines.into_iter().map(|line| {
                             let base = div().max_w_full().truncate().text_start();
                             let text = isolate(line.text);
@@ -773,12 +793,14 @@ impl Render for DiskUsage {
 
         let surface = self.map_surface(tab, state.is_none(), hover, cx);
 
-        let tip = self.pointer_tip(hover, &t);
+        let tip = self.pointer_tip(hover, cx);
 
         let dimmed = !live && state.is_none() && self.drawn.is_some();
         let map_label = words::map_label(&title, current.as_ref().map(|s| &s.map));
         let body = self
-            .map_frame(map_label, &t, cx)
+            .map_frame(map_label, cx)
+            // The gaps in the map. A message lies on the sheet, as those of the lists do.
+            .when(state.is_none(), |frame| frame.bg(t.background))
             // While the next map comes, the last one stays, dimmed.
             .child(
                 div()
@@ -787,7 +809,7 @@ impl Render for DiskUsage {
                     .when(dimmed, |this| this.opacity(0.4))
                     .child(surface),
             )
-            .children(state.map(|state| div().absolute().inset_0().bg(t.background).child(state)))
+            .children(state.map(|state| div().absolute().inset_0().child(state)))
             .children(self.drop_over.then(|| {
                 div()
                     .id("disk-usage-drop")
@@ -809,13 +831,14 @@ impl Render for DiskUsage {
             .key_context("FileList")
             .size_full()
             .min_h_0()
-            .bg(t.background)
             .text_start()
             .on_key_down(cx.listener(DiskUsage::key_down))
             .on_action(cx.listener(|this, _: &actions::OpenItem, _, cx| this.open_selected(cx)))
+            .on_action(cx.listener(|this, _: &actions::PutInNewFolder, _, cx| this.put_selected_in_new_folder(cx)))
             .on_action(cx.listener(|this, _: &actions::ShowItemMenu, _, cx| this.keyboard_menu(cx)))
-            // Nothing to select all of.
+            // Nothing to select all of, or to select again: an item too small for a block would be selected unseen.
             .on_action(cx.listener(|_, _: &actions::SelectAll, _, _| {}))
+            .on_action(cx.listener(|_, _: &actions::Reselect, _, _| {}))
             .child(bar)
             .children(strip)
             .child(body)

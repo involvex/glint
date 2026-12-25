@@ -6,7 +6,7 @@ use crate::t;
 use glint_core::batch_rename::RenamePair;
 use glint_model::calendar::civil_from_days;
 use glint_model::entries::FileEntry;
-use glint_model::paths::{base_name, extension_start, into_text, join_path, parent_path};
+use glint_model::paths::{MAX_NAME_UNITS, base_name, extension_start, into_text, join_path, parent_path};
 use glint_model::store::{MatchOptions, SearchOptions};
 use glint_model::text::{escape_regex, is_space, replace_text, trim};
 use std::collections::{HashMap, HashSet};
@@ -120,8 +120,8 @@ impl Item {
 /// `MediaDetails`, less what a name doesn't use).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Media {
-    /// When it was taken, Unix milliseconds.
-    pub taken: Option<f64>,
+    /// When it was taken, by the clock that the camera had there.
+    pub taken: Option<Moment>,
     pub camera: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -131,8 +131,13 @@ pub struct Media {
 
 impl From<glint_core::media::MediaDetails> for Media {
     fn from(details: glint_core::media::MediaDetails) -> Self {
+        // The zone the camera was in can be another than this PC's. A video tells only the moment.
+        let clock = details
+            .clock
+            .map(|clock| Moment::utc(clock.and_utc().timestamp_millis()));
+        let here = details.taken.filter(|&ms| ms != 0.0).and_then(whole_ms);
         Self {
-            taken: details.taken,
+            taken: clock.or_else(|| here.map(Moment::local)),
             camera: details.camera,
             artist: details.artist,
             album: details.album,
@@ -211,6 +216,8 @@ pub(super) fn token_help(token: &str) -> SharedString {
 pub enum Conflict {
     /// `Name cannot be empty`
     Empty,
+    /// Longer than Windows lets a name be.
+    TooLong,
     /// `Cannot end with space or period`
     EndsWithSpaceOrPeriod,
     /// `Contains invalid Windows characters`
@@ -228,6 +235,7 @@ impl Conflict {
     pub fn message(self) -> SharedString {
         match self {
             Conflict::Empty => t!("Name cannot be empty"),
+            Conflict::TooLong => t!("Longer than 255 characters"),
             Conflict::EndsWithSpaceOrPeriod => t!("Cannot end with space or period"),
             Conflict::InvalidCharacters => t!("Contains invalid Windows characters"),
             Conflict::ReservedName => t!("Reserved Windows device name"),
@@ -343,7 +351,7 @@ fn case_with_extension(name: &str, mode: CaseMode, dir: bool) -> String {
 
 /// A moment as a calendar and a clock show it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Moment {
+pub struct Moment {
     pub year: i64,
     /// 1-12.
     pub month: u32,
@@ -391,10 +399,8 @@ impl Moment {
     }
 }
 
-/// `YYYY-MM-DD` of a moment in local time; 0 ("unknown") is 1970-01-01. A moment Windows can't convert is read in
-/// UTC.
-pub(super) fn iso_date(ms: i64) -> String {
-    let at = Moment::local(ms);
+/// `YYYY-MM-DD` of a moment.
+pub(super) fn iso_date(at: Moment) -> String {
     format!("{}-{:02}-{:02}", at.year, at.month, at.day)
 }
 
@@ -432,16 +438,16 @@ pub(super) fn format_moment(at: Moment, format: &str) -> String {
     out
 }
 
-/// What an item's dates stand for, Unix milliseconds: `{date}` its last change, `{taken}` when a photo or video was
-/// taken (else its last change) and `{now}` the moment the names are worked out.
+/// What an item's dates stand for: `{date}` its last change, `{taken}` when a photo or video was taken (else its last
+/// change) and `{now}` the moment the names are worked out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Moments {
-    pub date: i64,
-    pub taken: i64,
-    pub now: i64,
+    pub date: Moment,
+    pub taken: Moment,
+    pub now: Moment,
 }
 
-/// `text` with each `{date}`, `{taken}` and `{now}` in it as a local date (`YYYY-MM-DD`), or in a format of its own
+/// `text` with each `{date}`, `{taken}` and `{now}` in it as a date (`YYYY-MM-DD`), or in a format of its own
 /// after a colon (`{date:yyyyMMdd_HHmm}`, see [`format_moment`]). Any other brace is left as it is.
 pub(super) fn put_moments(text: &str, moments: Moments) -> String {
     let words = [("date", moments.date), ("taken", moments.taken), ("now", moments.now)];
@@ -449,7 +455,7 @@ pub(super) fn put_moments(text: &str, moments: Moments) -> String {
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('{') {
         out.push_str(before);
-        if let Some((value, tail)) = words.iter().find_map(|&(word, ms)| moment_token(after, word, ms)) {
+        if let Some((value, tail)) = words.iter().find_map(|&(word, at)| moment_token(after, word, at)) {
             out.push_str(&value);
             rest = tail;
         } else {
@@ -463,13 +469,13 @@ pub(super) fn put_moments(text: &str, moments: Moments) -> String {
 
 /// The token `word` at the start of `after` (what follows a `{`) as the moment `ms`, and what comes after the token;
 /// `None` when it doesn't start there.
-fn moment_token<'a>(after: &'a str, word: &str, ms: i64) -> Option<(String, &'a str)> {
+fn moment_token<'a>(after: &'a str, word: &str, at: Moment) -> Option<(String, &'a str)> {
     let tail = after.strip_prefix(word)?;
     if let Some(tail) = tail.strip_prefix('}') {
-        return Some((iso_date(ms), tail));
+        return Some((iso_date(at), tail));
     }
     let (format, tail) = tail.strip_prefix(':')?.split_once('}')?;
-    Some((format_moment(Moment::local(ms), format), tail))
+    Some((format_moment(at, format), tail))
 }
 
 /// A float of milliseconds as whole ones, or `None` for what no date can be made of.
@@ -493,6 +499,9 @@ fn is_invalid_name_char(c: char) -> bool {
 pub(super) fn validate_target_name(name: &str) -> Option<Conflict> {
     if name.is_empty() || name == "." || name == ".." {
         return Some(Conflict::Empty);
+    }
+    if name.encode_utf16().count() > MAX_NAME_UNITS {
+        return Some(Conflict::TooLong);
     }
     if name.ends_with(' ') || name.ends_with('.') {
         return Some(Conflict::EndsWithSpaceOrPeriod);
@@ -610,19 +619,25 @@ fn put_marks(mut built: String, label: &str, tags: &str) -> String {
     built
 }
 
-/// The rows for the items' new names and paths, each with what is wrong with its target (a name Windows refuses,
-/// two items landing on one path, or a name already in the folder).
-fn rows_of(drafts: Vec<(&Item, String, String)>, existing: &HashSet<String>) -> Vec<Row> {
+/// The preview of `items` with `names` as their new ones, in the same order, each with what is wrong with it (a name
+/// Windows refuses, two items landing on one path, or a name already in the folder).
+pub(super) fn simulation_of(items: &[Item], names: Vec<String>, existing: &HashSet<String>) -> Simulation {
+    let place = |(item, name): (&Item, &String)| join_path(&parent_path(&item.path), name);
+    let places: Vec<String> = items.iter().zip(&names).map(place).collect();
     // How many items land on each path (case-insensitively), to spot two becoming one.
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for (_, _, to) in &drafts {
+    for to in &places {
         *counts.entry(to.to_lowercase()).or_insert(0) += 1;
     }
-    drafts
-        .into_iter()
-        .map(|(item, new_name, to)| {
+    let rows: Vec<Row> = items
+        .iter()
+        .zip(names)
+        .zip(places)
+        .map(|((item, new_name), to)| {
             let changed = new_name != item.name;
-            let conflict = validate_target_name(&new_name).or_else(|| {
+            // A name that stays is nobody's mistake here, however odd: "aux.c", or a folder's that ends in a dot.
+            let wrong = if changed { validate_target_name(&new_name) } else { None };
+            let conflict = wrong.or_else(|| {
                 if counts.get(&to.to_lowercase()).copied().unwrap_or(0) > 1 {
                     Some(Conflict::Duplicate)
                 } else if changed && existing.contains(&new_name.to_lowercase()) {
@@ -640,7 +655,91 @@ fn rows_of(drafts: Vec<(&Item, String, String)>, existing: &HashSet<String>) -> 
                 conflict,
             }
         })
-        .collect()
+        .collect();
+    Simulation {
+        changed_count: rows.iter().filter(|r| r.changed).count(),
+        conflict_count: rows.iter().filter(|r| r.conflict.is_some()).count(),
+        rows,
+        regex_error: None,
+    }
+}
+
+/// What the box of As text starts with: the names as they are, one on each line, without the files' extensions.
+pub(super) fn names_as_text(items: &[Item]) -> String {
+    let stems = items.iter().map(|item| split_stem_ext(&item.name, item.dir).0);
+    stems.collect::<Vec<&str>>().join("\n")
+}
+
+/// How the lines of a text go with the items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lines {
+    /// Each has the name of one item, in the items' order: how many there are.
+    InOrder(usize),
+    /// Two columns of a table, the old name and the new one, in any order: how many of the items are in it.
+    Table(usize),
+}
+
+impl Lines {
+    /// Whether it is clear which name is for which of `total` items.
+    pub(super) fn fit(self, total: usize) -> bool {
+        match self {
+            Lines::InOrder(names) => names == total,
+            Lines::Table(found) => found > 0,
+        }
+    }
+}
+
+/// The names that `text` gives `items`, and how its lines go with them. A tab in every line makes it a table, as no name can
+/// have one. The empty lines at the end don't count, as a copied column ends with one. An item that has no line, or nothing
+/// in the second column, keeps its name.
+pub(super) fn names_from(text: &str, items: &[Item]) -> (Vec<String>, Lines) {
+    let mut lines: Vec<&str> = text.lines().collect();
+    while lines.last().is_some_and(|line| trim(line).is_empty()) {
+        lines.pop();
+    }
+    let columns = lines.iter().map(|line| {
+        let mut cells = line.split('\t');
+        Some((trim(cells.next()?).to_lowercase(), cells.next()?))
+    });
+    let table: Option<HashMap<String, &str>> = columns.collect();
+    let Some(table) = table.filter(|table| !table.is_empty()) else {
+        let named = |(at, item): (usize, &Item)| {
+            lines
+                .get(at)
+                .map_or_else(|| item.name.clone(), |line| name_on(line, item))
+        };
+        return (
+            items.iter().enumerate().map(named).collect(),
+            Lines::InOrder(lines.len()),
+        );
+    };
+    let mut found = 0;
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        let (stem, _) = split_stem_ext(&item.name, item.dir);
+        let new = table
+            .get(&item.name.to_lowercase())
+            .or_else(|| table.get(&stem.to_lowercase()));
+        found += usize::from(new.is_some());
+        let new = new.map(|new| name_on(new, item)).filter(|name| !name.is_empty());
+        names.push(new.unwrap_or_else(|| item.name.clone()));
+    }
+    (names, Lines::Table(found))
+}
+
+/// The name that `line` gives `item`. A file keeps its extension, whether the line has it or not.
+fn name_on(line: &str, item: &Item) -> String {
+    let (stem, ext) = split_stem_ext(&item.name, item.dir);
+    if line == stem {
+        return item.name.clone();
+    }
+    let line = trim(line);
+    let has_it = ext.is_empty() || split_stem_ext(line, item.dir).1.eq_ignore_ascii_case(ext);
+    if line.is_empty() || has_it {
+        line.to_string()
+    } else {
+        format!("{line}.{ext}")
+    }
 }
 
 /// Works out every item's new name, and what is wrong with it (`simulation`).
@@ -664,13 +763,13 @@ pub(super) fn simulate(
     };
 
     let pattern_has_ext = rules.pattern.contains("{ext}");
-    let mut drafts = Vec::with_capacity(items.len());
+    let now = Moment::local(now);
+    let mut names = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let ext = parts.get(idx).map_or("", |(_, ext)| *ext);
         let stem = replaced.get(idx).map_or("", String::as_str);
         let seq = i128::from(rules.start) + i128::try_from(idx).unwrap_or(0) * i128::from(rules.step);
-        let folder = parent_path(&item.path);
-        let parent = base_name(&folder).to_string();
+        let parent = base_name(&parent_path(&item.path)).to_string();
         let details = media.and_then(|m| m.get(&item.path)).and_then(Option::as_ref);
         let (label, tags) = marks
             .and_then(|m| m.get(&item.path))
@@ -678,13 +777,10 @@ pub(super) fn simulate(
 
         // The tokens one after the other: a token that a stem or an earlier token brought in is replaced too, so a stem
         // with "{n}" in it gets numbered.
+        let date = Moment::local(item.modified);
         let moments = Moments {
-            date: item.modified,
-            taken: details
-                .and_then(|d| d.taken)
-                .filter(|&ms| ms != 0.0)
-                .and_then(whole_ms)
-                .unwrap_or(item.modified),
+            date,
+            taken: details.and_then(|d| d.taken).unwrap_or(date),
             now,
         };
         let track = details
@@ -706,24 +802,16 @@ pub(super) fn simulate(
             .replace("{title}", &safe(details.and_then(|d| d.title.as_deref())))
             .replace("{track}", &track);
         built = put_marks(built, label, tags);
-        let new_name = if pattern_has_ext {
+        names.push(if pattern_has_ext {
             case_with_extension(&built, rules.case_mode, item.dir)
         } else if ext.is_empty() {
             transform_case(&built, rules.case_mode)
         } else {
             format!("{}.{ext}", transform_case(&built, rules.case_mode))
-        };
-        let to = join_path(&folder, &new_name);
-        drafts.push((item, new_name, to));
+        });
     }
-
-    let rows = rows_of(drafts, existing);
-    let changed_count = rows.iter().filter(|r| r.changed).count();
-    let conflict_count = rows.iter().filter(|r| r.conflict.is_some()).count();
     Simulation {
-        rows,
         regex_error,
-        changed_count,
-        conflict_count,
+        ..simulation_of(items, names, existing)
     }
 }

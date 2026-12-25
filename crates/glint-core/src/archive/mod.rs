@@ -32,6 +32,8 @@ mod msi;
 mod open;
 pub use open::{ReadProgress, archive_progress, cancel_archive_read};
 mod pack;
+mod promised;
+pub use promised::{clipboard_promises, clipboard_stage, dropped_stage, receive};
 pub(crate) mod rar;
 mod read;
 mod search;
@@ -200,9 +202,9 @@ impl fmt::Display for Failure {
             // For translators: {error} is why, in Windows' words.
             Failure::NoRarReader(error) => said(
                 english!("Glint couldn't start the process that reads RAR archives: {error}"),
-                &[("error", &error.to_string())],
+                &[("error", &fsx::words(error))],
             ),
-            Failure::Io(error) => return fmt::Display::fmt(error, f),
+            Failure::Io(error) => return f.write_str(&fsx::words(error)),
         };
         f.write_str(&sentence)
     }
@@ -641,6 +643,13 @@ pub fn sweep() {
 /// When the app closes: this run's temp copies go.
 pub fn finish() {
     extract::finish();
+}
+
+/// Whether the file at `path` is a copy that Glint made itself in the temp folder: it goes once Windows' file engine has
+/// copied it from there, or once it is off the clipboard.
+#[must_use]
+pub fn is_staged(path: &Path) -> bool {
+    extract::is_ours(path)
 }
 
 /// How far a staging has come: `done` of `total` (the unit is the work's; `total` is 0 while it isn't known).

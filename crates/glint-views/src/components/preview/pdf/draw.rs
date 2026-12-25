@@ -1,24 +1,21 @@
 //! Drawing the PDF preview: the pages in view with what is marked on them, the toolbar, and what shows instead of a
 //! document.
 
-use super::layout::Layout;
 use super::select::Drag;
 use super::{PdfView, State, Zoom};
 use crate::actions::FindInPreview;
 use crate::components::preview::cards::password_card;
 use crate::components::preview::find::{FindCommand, FindStatus, Searched};
-use crate::components::preview::previewer::{Copyable, Previewer};
+use crate::components::preview::on_page::{following, lines_of, marked, selected_tone};
+use crate::components::preview::previewer::{Copyable, Previewer, type_over};
 use crate::components::preview::room::Room;
 use crate::components::preview::toolbar::{ZoomCommand, tool_button, zoom_level};
 use crate::components::preview::trouble::{Told, cant_show};
 use crate::kit::prelude::*;
 use crate::theme::Tailwind;
 use crate::{t, theme};
-use glint_model::cut::Cut;
 use glint_model::page_text::{Area, PageText};
-use gpui_kit::{
-    Bounds, CursorStyle, DispatchPhase, Hsla, MouseButton, MouseUpEvent, ObjectFit, ScrollEvent, canvas, fill, img,
-};
+use gpui_kit::{CursorStyle, Hsla, MouseButton, ObjectFit, PinchEvent, ScrollEvent, img};
 
 /// A page is always white: the PDF is drawn for paper, so these are not the theme's.
 const PAGE_WHITE: u32 = 0xff_ff_ff;
@@ -93,6 +90,15 @@ impl Previewer for PdfView {
     fn find_status(&self, _: &App) -> Option<FindStatus> {
         self.search_status()
     }
+
+    /// The page box is there while the pages are, where there is room for it.
+    fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_there = self.state == State::Ready && !self.room.is_little(cx);
+        if is_there {
+            type_over(&self.go_to, window, cx);
+        }
+        is_there
+    }
 }
 
 impl Render for PdfView {
@@ -115,7 +121,7 @@ impl Render for PdfView {
             State::Ready => {}
         }
         self.sync(window, cx);
-        let Some(layout) = self.layout.as_ref() else {
+        let Some(pages) = self.page_count() else {
             return root;
         };
 
@@ -131,13 +137,12 @@ impl Render for PdfView {
             (None, false) => overflows.then_some(CursorStyle::OpenHand),
             (held, _) => held,
         };
-        let pages = self.page_views(layout, &t, window, cx);
-        let measuring = self.measuring(cx);
-        let following = following(held, cx);
+        let following = following(held, Self::pointer_moved, Self::let_go, cx);
         let area = div()
             .id("pdf-pages")
             .role(Role::List)
             .aria_label(t!("Pages of {name}", name = self.entry.name.clone()))
+            .aria_size_of_set(pages)
             .test_support()
             .track_focus(&self.focus)
             .relative()
@@ -151,14 +156,17 @@ impl Render for PdfView {
                 this.wheel(event, cx);
                 cx.stop_propagation();
             }))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                this.pinch(event, cx);
+                cx.stop_propagation();
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| this.pointer_down(event, window, cx)),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.pointer_over(event, cx)))
-            .child(measuring)
+            .child(Self::pages(cx))
             .child(following)
-            .children(pages)
             .children(focus_ring(&self.focus, window, cx))
             .scrollbar(&self.scroll, base::ScrollbarAxis::Both);
 
@@ -172,20 +180,42 @@ impl Render for PdfView {
 }
 
 impl PdfView {
+    /// The pages in their box, laid out for the room that this very frame has for them: while the pane is resized, they
+    /// go with its edge.
+    fn pages(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        fitted(move |bounds, window, cx| {
+            let id = view.entity_id();
+            view.update(cx, |view, cx| {
+                let resized = view.scroll.get().viewport.size != bounds.size;
+                view.scroll.edit(|state| state.viewport = bounds);
+                if resized {
+                    view.sync(window, cx);
+                    // What is around them, such as how far they are zoomed, is told by the frame after this one. (GPUI
+                    // drops a redraw asked for during a draw.)
+                    window.on_next_frame(move |_, cx| cx.notify(id));
+                }
+                div()
+                    .size_full()
+                    .children(view.page_views(window, cx))
+                    .into_any_element()
+            })
+        })
+        .absolute()
+        .size_full()
+    }
+
     /// The pages in view, each at its place in the column, with its picture and what is marked on it.
-    fn page_views(
-        &self,
-        layout: &Layout,
-        t: &theme::Tokens,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn page_views(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(layout) = &self.layout else {
+            return Vec::new();
+        };
+        let t = &theme::tokens(cx).clone();
         let scroll = self.scroll.get();
         let content_width = layout.width(self.scroll.viewport().0);
         // As many of the screen's pixels as the picture has, which is drawn one for one then.
         let scale = window.scale_factor();
         let whole = |length: f32| px((length * scale).round() / scale);
-        let is_heard = window.is_a11y_active() || cfg!(any(test, feature = "test-support"));
         self.pages_in_view()
             .map(|index| {
                 let (width, height) = layout.extent(index);
@@ -206,8 +236,7 @@ impl PdfView {
                     .id(("pdf-page", index))
                     .role(Role::ListItem)
                     .aria_label(t!("Page {n}", n = index + 1))
-                    .aria_position_in_set(index + 1)
-                    .aria_size_of_set(layout.len())
+                    .aria_position_in_set(index)
                     .test_support()
                     .absolute()
                     .left(px(x))
@@ -219,7 +248,7 @@ impl PdfView {
                     .overflow_hidden()
                     .child(shown)
                     .children(marked(self.marks_on(index, text.as_deref(), t)))
-                    .children(text.filter(|_| is_heard).map(|text| lines_of(&text, width, height)))
+                    .children(text.and_then(|text| lines_of(&text, width, height, window)))
                     // Over the picture, which would be squeezed into what a border around it leaves.
                     .child(div().absolute().inset_0().border_1().border_color(t.border))
                     .into_any_element()
@@ -240,7 +269,7 @@ impl PdfView {
             }
         }
         if let Some(selection) = self.selected() {
-            let tone = t.primary.opacity(0.3);
+            let tone = selected_tone(t);
             match text {
                 Some(text) => {
                     let place = selection.on_page(page, text.as_str().len());
@@ -252,28 +281,6 @@ impl PdfView {
             }
         }
         marks
-    }
-
-    /// The canvas over the pages that measures their box, and asks for a frame when its size changes.
-    fn measuring(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let area = self.scroll.clone();
-        let id = cx.entity_id();
-        canvas(
-            move |bounds, window, _| {
-                if area.get().viewport != bounds {
-                    let resized = area.get().viewport.size != bounds.size;
-                    area.edit(|state| state.viewport = bounds);
-                    if resized {
-                        // Not `cx.notify` here: GPUI drops a redraw asked for during a draw. After this frame it
-                        // counts.
-                        window.on_next_frame(move |_, cx| cx.notify(id));
-                    }
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .size_full()
     }
 }
 
@@ -312,8 +319,7 @@ impl PdfView {
                 form.child(
                     div()
                         .id("pdf-password-error")
-                        .role(Role::Alert)
-                        .aria_label(note.clone())
+                        .tells(Role::Alert, note.clone())
                         .test_support()
                         .text_size(theme::size::XS)
                         .text_color(t.destructive)
@@ -420,34 +426,6 @@ impl PdfView {
     }
 }
 
-/// Follows the pointer wherever it goes in the window while its button is `held`, which shows as that cursor.
-fn following(held: Option<CursorStyle>, cx: &mut Context<PdfView>) -> impl IntoElement + use<> {
-    let view = cx.weak_entity();
-    canvas(
-        |_, _, _| {},
-        move |_, (), window, _| {
-            if let Some(cursor) = held {
-                window.set_window_cursor_style(cursor);
-            }
-            window.on_mouse_event({
-                let view = view.clone();
-                move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        view.update(cx, |view, cx| view.pointer_moved(event, cx)).ok();
-                    }
-                }
-            });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    view.update(cx, PdfView::let_go).ok();
-                }
-            });
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
 /// What a page says in its middle, instead of its picture.
 fn in_the_middle() -> Div {
     col()
@@ -477,53 +455,6 @@ fn cant_draw(page: usize, cx: &mut Context<PdfView>) -> impl IntoElement + use<>
                 .label(t!("Try again"))
                 .on_click(cx.listener(move |this, _, _, cx| this.draw_again(page, cx))),
         )
-}
-
-/// `marks` on a page, each in its color.
-fn marked(marks: Vec<(Area, Hsla)>) -> Option<impl IntoElement> {
-    (!marks.is_empty()).then(|| {
-        canvas(
-            |_, _, _| {},
-            move |page, (), window, _| {
-                for (area, tone) in marks {
-                    let [left, top, right, bottom] = area.on_page(page.size.width.into(), page.size.height.into());
-                    let corner = |x: f32, y: f32| page.origin + point(px(x), px(y));
-                    window.paint_quad(fill(
-                        Bounds::from_corners(corner(left, top), corner(right, bottom)),
-                        tone,
-                    ));
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-    })
-}
-
-/// The lines of `text` where they stand on a page this wide and high, for a screen reader: the page is a picture.
-fn lines_of(text: &PageText, width: f32, height: f32) -> impl IntoElement + use<> {
-    let lines = text.lines().zip(text.areas_of(text.lines())).enumerate();
-    div()
-        .absolute()
-        .inset_0()
-        .children(lines.filter_map(|(n, (line, areas))| {
-            let [left, top, right, bottom] = areas
-                .into_iter()
-                .map(|area| area.on_page(width, height))
-                .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
-            Some(
-                div()
-                    .id(("pdf-line", n))
-                    .role(Role::Label)
-                    .aria_label(text.as_str().cut(line).to_owned())
-                    .test_support()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(right - left))
-                    .h(px(bottom - top)),
-            )
-        }))
 }
 
 /// Which page is in view, as the toolbar says it.

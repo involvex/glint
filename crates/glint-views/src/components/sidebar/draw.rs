@@ -1,7 +1,11 @@
 //! Drawing the sidebar's lines: rows, headings, places, the tree's folders, saved searches, labels and tags.
 
 use super::rows::{self, Glyph, Label, LabelRow, Line, Place, Row, Why};
-use super::{ROW_PAD, Shift, Sidebar, TREE_INDENT, TREE_STEP, TREE_TEXT, drop, ring};
+use super::{Shift, Sidebar, TREE_INDENT, TREE_STEP, TREE_TEXT, drop, ring, row_pad, shown_here};
+use crate::components::file_grid::labeled_folder;
+use crate::components::held_files::spring_bar;
+use crate::components::slim::{self, Along, Slim};
+use crate::components::this_pc;
 use crate::dialogs::tags;
 use crate::kit::prelude::*;
 use crate::kit::{isolate_name, spoken};
@@ -9,7 +13,7 @@ use crate::{t, theme};
 use glint_model::format::{format_size, plural};
 use glint_model::location::Location;
 use glint_model::sidebar::SidebarSection;
-use theme::Tokens;
+use theme::{Region, Tokens, region};
 
 /// How wide and high the place of a label's dot is (`space`).
 const DOT: f32 = 5.;
@@ -72,16 +76,28 @@ impl Sidebar {
 
     /// A line as it is at rest: a row across the rail, two tiles, the labels' dots or the tags' chips.
     fn draw_whole_line(&mut self, line: &Line, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let slim = self.slim.get();
         match *line {
-            Line::One(ix) => self.draw_row(ix, window, cx),
+            Line::One(ix) => {
+                let row = self.draw_row(ix, window, cx);
+                match slim {
+                    // As wide as the sidebar is, whose list is laid out as wide as it will be. The edit opens it.
+                    Some(slim) if !self.editing => slim.narrow(row, cx).into_any_element(),
+                    _ => row,
+                }
+            }
             Line::Pair(first, second) => {
                 let first = self.draw_row(first, window, cx);
-                let second = second.map(|ix| self.draw_row(ix, window, cx));
+                let Some(second) = second.map(|ix| self.draw_row(ix, window, cx)) else {
+                    // One that is alone has room for a long name on one line.
+                    let alone = div().flex_none().min_w(relative(0.5)).max_w_full().child(first);
+                    return row_start().w_full().child(alone).into_any_element();
+                };
                 row_start()
                     .w_full()
                     .gap(space(0.5))
                     .child(div().flex_1().min_w_0().child(first))
-                    .child(div().flex_1().min_w_0().children(second))
+                    .child(div().flex_1().min_w_0().child(second))
                     .into_any_element()
             }
             // The title starts the line and what it titles follows it, wrapping where there is more than a line of it.
@@ -122,6 +138,7 @@ impl Sidebar {
                     .pt(title_gap(first))
                     .pb(space(0.5))
                     .px(space(2.))
+                    .when_some(slim, |line, slim| slim.uncover(line))
                     .children(title.map(|title| {
                         div()
                             .flex_none()
@@ -146,6 +163,21 @@ impl Sidebar {
     }
 
     fn draw_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let here = match self.rows.get(ix) {
+            Some(Row::Place(place)) => place.active,
+            Some(Row::Group(group)) => group.active,
+            Some(Row::Folder(folder)) => folder.active,
+            _ => false,
+        };
+        // What is marked with a whole color is made in the colors that go with that.
+        if here && theme::marks_are_solid(cx) {
+            return region::on(Region::Mark, || self.draw_plain(ix, window, cx)).into_any_element();
+        }
+        self.draw_plain(ix, window, cx)
+    }
+
+    /// Row `ix`, in the colors of the part of the window it is made in.
+    fn draw_plain(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
@@ -153,8 +185,14 @@ impl Sidebar {
         // The ring is for the keyboard: a row that was clicked is plain from its fill, and has none.
         let focused = self.cursor == Some(ix) && self.focus.is_focused(window) && window.last_input_was_keyboard();
         let dropping = self.drop_hover.as_ref().is_some_and(|key| *key == row.key());
+        let look = Look {
+            focused,
+            dropping,
+            shifted: dropping && self.over.is_shifted(cx),
+            slim: self.slim.get(),
+        };
         match row {
-            Row::Heading { .. } => Self::draw_heading(ix, row, &t, Look { focused, dropping }, cx),
+            Row::Heading { .. } => Self::draw_heading(ix, row, &t, look, cx),
             Row::Offer { why, first } => Self::draw_offer(ix, why, *first, &t),
             Row::Place(p) => {
                 // A drive that can be ejected has a button of its own that Tab reaches.
@@ -167,17 +205,17 @@ impl Sidebar {
                     let on = handle.is_focused(window);
                     (handle, on)
                 });
-                self.draw_place(ix, p, &t, Look { focused, dropping }, eject, cx)
+                self.draw_place(ix, p, &t, look, eject, cx)
             }
-            Row::Group(group) => Self::draw_group(ix, group, &t, focused, cx),
-            Row::Folder(f) => self.draw_folder(ix, f, &t, Look { focused, dropping }, cx),
-            Row::Note { depth, reason } => Self::draw_note(ix, *depth, reason, &t),
-            Row::Search(s) => Self::draw_search(ix, s, &t, focused, cx),
+            Row::Group(group) => Self::draw_group(ix, group, &t, look, cx),
+            Row::Folder(f) => self.draw_folder(ix, f, &t, look, cx),
+            Row::Note { depth, reason } => Self::draw_note(ix, *depth, reason, look.slim, &t, cx),
+            Row::Search(s) => Self::draw_search(ix, s, &t, look, cx),
             Row::Label(label) => Self::draw_label(ix, label, &t, focused, cx),
             Row::Tag(tag) => Self::draw_tag(ix, tag, &t, focused, cx),
-            Row::AddConnection => Self::draw_add(ix, &t, focused, cx),
-            Row::Edit(edit) => self.draw_edit(ix, edit, &t, focused, cx),
-            Row::Reset => Self::draw_reset(ix, &t, focused, cx),
+            Row::AddConnection => Self::draw_add(ix, &t, look, cx),
+            Row::Edit(edit) => self.draw_edit(ix, edit, &t, look, cx),
+            Row::Reset => Self::draw_reset(ix, &t, look, cx),
         }
     }
 
@@ -187,24 +225,37 @@ impl Sidebar {
     }
 
     /// A section's title on a line of its own: the title, and at the line's end what the section has to switch
-    /// (Quick access: tiles or a list).
+    /// (Quick access and Pinned: tiles or a list).
     fn draw_heading(ix: usize, row: &Row, t: &Tokens, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Look { focused, dropping } = look;
+        let Look {
+            focused,
+            dropping,
+            shifted,
+            slim,
+        } = look;
         let Row::Heading {
-            first, folded, tiles, ..
+            section,
+            first,
+            folded,
+            tiles,
+            ..
         } = row
         else {
             return div().into_any_element();
         };
+        // Two places to a line would have no icon each in the strip.
+        let tiles = tiles.filter(|_| slim.is_none());
         let switch = tiles.filter(|_| *folded != Some(true)).map(|on| {
-            let name = if on {
-                t!("Show Quick access as a list")
-            } else {
-                t!("Show Quick access as tiles")
+            let section = *section;
+            let (id, name) = match (section == SidebarSection::Pinned, on) {
+                (false, true) => ("quick-access-view", t!("Show Quick access as a list")),
+                (false, false) => ("quick-access-view", t!("Show Quick access as tiles")),
+                (true, true) => ("pinned-view", t!("Show Pinned as a list")),
+                (true, false) => ("pinned-view", t!("Show Pinned as tiles")),
             };
             let (hover, pressed, strong) = (t.accent, t.pressed, t.foreground);
             div()
-                .id("quick-access-view")
+                .id(id)
                 .role(Role::Button)
                 .aria_label(name.clone())
                 .test_support()
@@ -212,14 +263,14 @@ impl Sidebar {
                 .rounded(theme::size::RADIUS_SM)
                 .cursor_pointer()
                 .text_color(t.muted_foreground)
-                // Quiet until the pointer is on the title's line (Settings → Files has the same switch, for the
-                // keyboard), or the keyboard on the title.
-                .opacity(if focused { 1. } else { 0. })
+                // Quiet until the pointer is on the title's line, or the keyboard on the title. Settings → Files has the
+                // same switch, for the keyboard.
+                .opacity(if focused { 1. } else { 0.7 })
                 .group_hover("heading", |s| s.opacity(1.))
                 .hover(move |s| s.bg(hover).text_color(strong))
                 .active(move |s| s.bg(pressed))
                 .tooltip(tooltip_of(name, ""))
-                .on_click(cx.listener(|_, _, _, cx| Self::toggle_tiles(cx)))
+                .on_click(cx.listener(move |_, _, _, cx| Self::toggle_tiles(section, cx)))
                 .child(icon(if on { IconName::List } else { IconName::LayoutGrid }).size_3p5())
         });
         let lit = t.primary.opacity(0.2);
@@ -234,9 +285,9 @@ impl Sidebar {
             .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
             // A title that folders are pinned by.
             .when(drop::target_of(row).is_some(), |line| {
-                line.on_drag_move::<ExternalPaths>(
-                    cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| this.drag_over(ix, event, cx)),
-                )
+                line.on_drag_move::<ExternalPaths>(cx.listener(
+                    move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| this.drag_over(ix, event, window, cx),
+                ))
                 .on_drop::<ExternalPaths>(
                     cx.listener(move |this, files: &ExternalPaths, window, cx| this.drop_on(ix, files, window, cx)),
                 )
@@ -244,10 +295,20 @@ impl Sidebar {
             .when(dropping, move |line| {
                 line.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(lit))
             })
+            .when(shifted, move |line| line.bg(lit))
             .child(Self::heading_title(ix, row, t, focused, cx))
             .child(div().flex_1())
-            .children(switch);
-        div().w_full().pt(title_gap(*first)).child(line).into_any_element()
+            .children(switch)
+            .when_some(slim, |line, slim| slim.uncover(line));
+        // The first is under the line that parts the places from the tabs.
+        let rule = slim.filter(|_| !*first).map(|slim| slim.rule(t));
+        div()
+            .relative()
+            .w_full()
+            .pt(title_gap(*first))
+            .child(line)
+            .children(rule)
+            .into_any_element()
     }
 
     /// The title over folders that are offered beside a program's dialog.
@@ -311,9 +372,10 @@ impl Sidebar {
     ) -> impl StatefulInteractiveElement + IntoElement + use<> {
         div()
             .id(("heading", ix))
-            .role(Role::Button)
+            .role(Role::TreeItem)
             .aria_label(name.clone())
             .aria_selected(active)
+            .when(focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .rounded(theme::size::RADIUS_SM)
             .border_1()
@@ -327,6 +389,10 @@ impl Sidebar {
                 move |s| s.text_color(color)
             })
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.open_in_new_tab(ix, window, cx)),
+            )
             .child(name)
     }
 
@@ -360,7 +426,8 @@ impl Sidebar {
             .id(("heading", ix))
             .role(Role::Heading)
             .aria_label(spoken(name.clone()))
-            .aria_level(2)
+            .aria_level(1)
+            .when(focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .rounded(theme::size::RADIUS_SM)
             .border_1()
@@ -413,22 +480,13 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// A tree arrow's wrapper: `offset` from the start edge, centred vertically.
-    fn at_start(offset: Rems) -> Div {
-        let wrap = div().absolute().top_0().bottom_0().flex().items_center();
-        if crate::i18n::is_rtl() {
-            wrap.right(offset)
-        } else {
-            wrap.left(offset)
-        }
-    }
-
-    /// The arrow by a place or a folder that opens it: softened while collapsed, clear on hover, open, or focus.
+    /// The arrow by a place or a folder that opens it, in its `place`: softened while collapsed, clear on hover, open,
+    /// or focus.
     fn arrow(
         ix: usize,
         folder: &Location,
         opens: rows::Opens,
-        offset: Rems,
+        place: Div,
         focused: bool,
         t: &Tokens,
         cx: &mut Context<Self>,
@@ -441,7 +499,7 @@ impl Sidebar {
             let turn = SharedString::from(format!("turn-{}", folder.map_key()));
             fold_arrow(turn, opens.open, rems(0.875)).into_any_element()
         };
-        Self::at_start(offset).child(
+        place.child(
             div()
                 .id(("arrow", ix))
                 .test_support()
@@ -460,23 +518,36 @@ impl Sidebar {
                 .group_hover("row", |s| s.opacity(1.))
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(pressed))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The row under it is a button too.
+                    cx.stop_propagation();
                     if let Some(folder) = this.rows.get(ix).and_then(Row::tree_path).cloned() {
-                        this.toggle_folder(&folder, None, cx);
+                        this.fold(&folder, window, cx);
                     }
                 }))
                 .child(arrow_el),
         )
     }
 
-    /// A place's picture: a folder for a pinned folder, else its sculpted emblem in its place color.
-    pub(super) fn glyph_art(&self, place: &Place, across: Pixels, active: bool, t: &Tokens, cx: &App) -> Div {
+    /// The picture of the folder at `place`, in the color of its label if it has one.
+    fn folder_art(&self, place: &Location, across: Pixels, t: &Tokens, cx: &mut App) -> Div {
+        let label = self.folders.label_of(place, cx);
+        match label {
+            Some(_) => labeled_folder(label, &[], across, cx),
+            None => crate::art::folder(across, self.folder_color(t), None, cx),
+        }
+    }
+
+    /// A place's picture: a folder for a pinned folder, a file's own, else its sculpted emblem in its place color.
+    pub(super) fn glyph_art(&self, place: &Place, across: Pixels, active: bool, t: &Tokens, cx: &mut App) -> Div {
         use crate::art::{Emblem, emblem};
         use crate::explorer::DriveKind;
         use theme::Place as Tone;
         let nearly = place.capacity.is_some_and(|(total, free)| is_nearly_full(total, free));
         let (mark, tone) = match &place.glyph {
-            Glyph::Folder => return crate::art::folder(across, self.folder_color(t), None, cx),
+            Glyph::Folder => return self.folder_art(&place.location, across, t, cx),
+            Glyph::File => return self.file_art(&place.location, across, cx),
+            Glyph::Plugin(sign) => return crate::art::place(*sign, across, t.primary, active, cx),
             Glyph::Recent => (Emblem::Recent, theme::place_tone(Tone::Recent, cx)),
             Glyph::Gallery => (Emblem::Gallery, theme::place_tone(Tone::Gallery, cx)),
             Glyph::Known(id) => (Emblem::for_known(*id), theme::place_tone(Tone::Known(*id), cx)),
@@ -549,17 +620,16 @@ impl Sidebar {
         p: &Place,
         name: &str,
         (handle, on): (FocusHandle, bool),
-        t: &Tokens,
+        look: (Option<Slim>, &Tokens),
         cx: &mut Context<Self>,
     ) -> Div {
-        // Ejecting takes the drive's root as text.
-        let (path, label) = (p.location.text().into_owned(), name.to_string());
+        let (place, label) = (p.location.clone(), SharedString::from(name.to_string()));
+        let (slim, t) = look;
         let (hover, eject_pressed) = (t.accent, t.pressed);
-        div()
-            .absolute()
+        // Beside the drive's name, over its bar.
+        slim::at_end(slim, slim::beside_arrow(slim, p.tree.is_some()), cx)
             .top(space(1.5))
-            .when(crate::i18n::is_rtl(), |d| d.left(space(1.)))
-            .when(!crate::i18n::is_rtl(), |d| d.right(space(1.)))
+            .items_start()
             .child(
                 div()
                     .id(("eject", ix))
@@ -578,15 +648,11 @@ impl Sidebar {
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(eject_pressed))
                     .tooltip(tooltip_of(t!("Safely eject {name}", name = name), ""))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.eject(&path, label.clone(), window, cx);
-                    }))
-                    // Enter and Space press it (a click); the arrows hand the keyboard back to the list.
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end") {
-                            window.focus(&this.focus, cx);
-                        }
-                    }))
+                    .on_click(move |_, window, cx| {
+                        // The row under it opens the drive.
+                        cx.stop_propagation();
+                        this_pc::eject(&place, label.clone(), window, cx);
+                    })
                     .child(icon(IconName::Unplug).size_3p5()),
             )
     }
@@ -600,63 +666,72 @@ impl Sidebar {
         eject: Option<(FocusHandle, bool)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Look { focused, dropping } = look;
+        let Look {
+            focused,
+            dropping,
+            shifted,
+            slim,
+        } = look;
         let label: SharedString = match &p.label {
             Label::Fixed(text) => t!(*text),
             Label::Plain(text) => text.clone(),
         };
         let text = self.place_text(p, &label, t, cx);
         let tip = tooltip_of(label.clone(), &p.detail);
-        let (active, accent) = (p.active, t.accent);
+        let (active, accent, is_file) = (p.active, t.accent, p.is_file());
         let (lit, lit_ring) = (t.primary.opacity(0.2), t.primary);
         let mut button = row_start()
             .id(("place", ix))
-            .role(Role::Button)
+            .role(Role::TreeItem)
             .aria_label(label.clone())
             .aria_description(p.detail.clone())
-            .aria_selected(p.active);
+            .aria_selected(p.active)
+            .when(focused, StatefulInteractiveElement::aria_active_descendant);
         if let Some(opens) = p.tree {
             button = button.aria_expanded(opens.open);
         }
-        let (here, pressed, foreground) = (t.current, t.pressed, t.foreground);
+        let (pressed, foreground) = (t.pressed, t.foreground);
         let button = button
             .test_support()
             .relative()
             .w_full()
-            // A tile is half the rail wide: its picture and its name sit closer, and it keeps no room for an arrow.
-            .gap(space(if p.tile { 1.5 } else { 2.5 }))
-            .px(space(if p.tile { 1. } else { 2. }))
-            .py(space(ROW_PAD))
-            .when(p.gutter && !p.tile, |d| d.ps(6.))
+            .py(row_pad())
             .rounded(theme::size::RADIUS_ROW)
             .border_1()
-            .border_color(ring(t, focused))
             .cursor_pointer()
             .text_color(t.foreground.opacity(0.9))
             .hover(move |s| s.bg(accent))
             .active(move |s| s.bg(pressed))
-            // The folder shown: a quiet fill and its name in full strength. Nothing else marks it.
-            .when(active, move |d| {
-                d.bg(here).text_color(foreground).font_weight(FontWeight::MEDIUM)
+            // The folder shown: marked, and its name in full strength.
+            .when(active, |d| {
+                shown_here(d, cx).text_color(foreground).font_weight(FontWeight::MEDIUM)
             })
+            .when(focused || !active, |d| d.border_color(ring(t, focused)))
             .when(dropping, move |d| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(lit).border_color(lit_ring))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
+            .when(shifted, move |d| d.bg(lit).border_color(lit_ring))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Someone who presses a file twice, as in a list, opens it once.
+                if !is_file || window.clicks_on(("place", ix), event.click_count()) == 1 {
+                    this.click(ix, window, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _, _, cx| this.open_in_new_tab(ix, cx)),
+                cx.listener(move |this, _, window, cx| this.open_in_new_tab(ix, window, cx)),
             )
             .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
-            .on_drag_move::<ExternalPaths>(
-                cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| this.drag_over(ix, event, cx)),
-            )
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| this.drag_over(ix, event, window, cx),
+            ))
             .on_drop::<ExternalPaths>(
                 cx.listener(move |this, files: &ExternalPaths, window, cx| this.drop_on(ix, files, window, cx)),
             )
-            .tooltip(tip)
-            .child(self.glyph_art(p, theme::rem_size(cx) * 1.125, p.active, t, cx))
-            .child(text);
+            .tooltip(tip);
+        let picture = self.glyph_art(p, theme::rem_size(cx) * 1.125, p.active, t, cx);
+        let along = Self::along_place(p).before_arrow(slim, p.tree.is_some());
+        let button = along.lay(button, slim, picture, [text.into_any_element()], cx);
         let button = Self::hop(button, ix, label, cx);
         let button = match self.rows.get(ix) {
             Some(row) => Self::dragged_by(button, row),
@@ -664,102 +739,149 @@ impl Sidebar {
         };
 
         let mut cell = div().group("row").relative().w_full().pb(space(0.25)).child(button);
+        cell = cell.children(self.opening_bar(ix, t));
         if let Some(opens) = p.tree {
-            cell = cell.child(Self::arrow(ix, &p.location, opens, space(1.), focused, t, cx));
+            let place = slim::arrow_place(slim, 1., cx);
+            cell = cell.child(Self::arrow(ix, &p.location, opens, place, focused, t, cx));
         }
         if let (Some(name), Some((handle, on))) = (&p.eject, eject) {
-            cell = cell.child(Self::eject_button(ix, p, name, (handle, on), t, cx));
+            cell = cell.child(Self::eject_button(ix, p, name, (handle, on), (slim, t), cx));
         }
         cell.into_any_element()
     }
 
+    /// What the row of a place has along it but its words. A tile is half the rail wide: its picture and its name sit
+    /// closer, and it keeps no room for an arrow.
+    pub(super) fn along_place(place: &Place) -> Along {
+        let (start, gap, end) = match (place.tile, place.gutter) {
+            (true, _) => (1., 1.5, 1.),
+            (false, true) => (slim::GUTTER, 2.5, 2.),
+            (false, false) => (2., 2.5, 2.),
+        };
+        Along {
+            start,
+            icon: 4.5,
+            gap,
+            end,
+        }
+    }
+
     fn draw_folder(&self, ix: usize, f: &rows::Folder, t: &Tokens, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Look { focused, dropping } = look;
-        // How far in a folder `depth` levels below a place is: past the place's own icon, a step a level.
-        let indent = TREE_INDENT + glint_model::num::nearest_f32(f.depth) * TREE_STEP;
+        let Look {
+            focused,
+            dropping,
+            shifted,
+            slim,
+        } = look;
+        let has_arrow = f.has != Some(false);
+        let along = Self::along_folder(f.depth).before_arrow(slim, has_arrow);
         let (lit, lit_ring) = (t.primary.opacity(0.2), t.primary);
         // The tooltip and the description show the path as text.
         let path = f.location.text();
         let tip = tooltip_of(f.name.clone(), &path);
         let (active, accent, pressed, foreground) = (f.active, t.accent, t.pressed, t.foreground);
-        let here = t.current;
         let button = row_start()
             .id(("folder", ix))
             .role(Role::TreeItem)
             .aria_label(f.name.clone())
             .aria_description(SharedString::from(path.into_owned()))
-            .aria_level(f.depth + 1)
+            .aria_level(f.depth)
             .aria_selected(f.active)
-            .when(f.has != Some(false), |d| d.aria_expanded(f.open))
+            .when(focused, StatefulInteractiveElement::aria_active_descendant)
+            .when(has_arrow, |d| d.aria_expanded(f.open))
             .test_support()
             .relative()
             .w_full()
-            .gap(space(2.))
             .py(space(1.))
-            .pe(2.)
-            .ps(indent)
             .rounded(theme::size::RADIUS_ROW)
             .border_1()
-            .border_color(ring(t, focused))
             .cursor_pointer()
             .text_size(TREE_TEXT)
             .text_color(t.foreground.opacity(0.85))
             .hover(move |s| s.bg(accent))
             .active(move |s| s.bg(pressed))
-            // The folder shown: a quiet fill and its name in full strength. Nothing else marks it.
-            .when(active, move |d| {
-                d.bg(here).text_color(foreground).font_weight(FontWeight::MEDIUM)
+            // The folder shown: marked, and its name in full strength.
+            .when(active, |d| {
+                shown_here(d, cx).text_color(foreground).font_weight(FontWeight::MEDIUM)
             })
+            .when(focused || !active, |d| d.border_color(ring(t, focused)))
             .when(dropping, move |d| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(lit).border_color(lit_ring))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
+            .when(shifted, move |d| d.bg(lit).border_color(lit_ring))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Someone who presses a folder twice, as in a list, opens it in the tree and doesn't close it again.
+                if window.clicks_on(("folder", ix), event.click_count()) == 1 {
+                    this.click(ix, window, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _, _, cx| this.open_in_new_tab(ix, cx)),
+                cx.listener(move |this, _, window, cx| this.open_in_new_tab(ix, window, cx)),
             )
             .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
-            .on_drag_move::<ExternalPaths>(
-                cx.listener(move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| this.drag_over(ix, event, cx)),
-            )
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| this.drag_over(ix, event, window, cx),
+            ))
             .on_drop::<ExternalPaths>(
                 cx.listener(move |this, files: &ExternalPaths, window, cx| this.drop_on(ix, files, window, cx)),
             )
-            .tooltip(tip)
-            .child(crate::art::folder(theme::rem_size(cx), self.folder_color(t), None, cx))
-            .child(div().flex_1().min_w_0().truncate().child(isolate(f.name.clone())));
+            .tooltip(tip);
+        let picture = self.folder_art(&f.location, theme::rem_size(cx), t, cx);
+        let name = div().flex_1().min_w_0().truncate().child(isolate(f.name.clone()));
+        let button = along.lay(button, slim, picture, [name.into_any_element()], cx);
         let button = Self::hop(button, ix, f.name.clone(), cx);
+        let button = match self.rows.get(ix) {
+            Some(row) => Self::dragged_by(button, row),
+            None => button,
+        };
 
         let mut cell = div().group("row").relative().w_full().pb(space(0.25)).child(button);
-        if f.has != Some(false) {
+        cell = cell.children(self.opening_bar(ix, t));
+        if has_arrow {
             let opens = rows::Opens {
                 open: f.open,
                 loading: f.loading,
             };
-            cell = cell.child(Self::arrow(ix, &f.location, opens, space(indent - 4.5), focused, t, cx));
+            let place = slim::arrow_place(slim, along.start - 4.5, cx);
+            cell = cell.child(Self::arrow(ix, &f.location, opens, place, focused, t, cx));
         }
         cell.into_any_element()
     }
 
+    /// What fills along the foot of the row whose folder opens under the files that rest on it.
+    fn opening_bar(&self, ix: usize, t: &Tokens) -> Option<impl IntoElement + use<>> {
+        self.is_held_over(ix).then(|| spring_bar("places-spring", t.primary))
+    }
+
+    /// What the row of a folder `depth` levels below a place has along it but its name: it starts past the place's own
+    /// icon, a step a level.
+    fn along_folder(depth: usize) -> Along {
+        Along {
+            start: TREE_INDENT + glint_model::num::nearest_f32(depth) * TREE_STEP,
+            icon: 4.,
+            gap: 2.,
+            end: 2.,
+        }
+    }
+
     /// "Can't look inside": a folder that couldn't be read, with the reason in its tooltip.
-    fn draw_note(ix: usize, depth: usize, reason: &str, t: &Tokens) -> AnyElement {
+    fn draw_note(ix: usize, depth: usize, reason: &str, slim: Option<Slim>, t: &Tokens, cx: &App) -> AnyElement {
         let reason = SharedString::from(reason.to_string());
-        div()
+        let note = div()
             .id(("note", ix))
-            .w_full()
             .py(space(1.))
-            .ps(TREE_INDENT + glint_model::num::nearest_f32(depth) * TREE_STEP)
             .truncate()
             .text_size(theme::size::XS)
             .text_color(t.muted_foreground)
             .tooltip(tooltip_of(t!("Can't look inside"), &reason))
-            .child(t!("Can't look inside"))
-            .into_any_element()
+            .child(t!("Can't look inside"));
+        Self::along_folder(depth).lay_words(note, slim, cx).into_any_element()
     }
 
-    fn draw_search(ix: usize, s: &rows::Search, t: &Tokens, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_search(ix: usize, s: &rows::Search, t: &Tokens, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let button = Self::hop(
-            Self::search_button(ix, s, t, focused, cx),
+            Self::search_button(ix, s, t, look, cx),
             ix,
             SharedString::from(s.query.clone()),
             cx,
@@ -770,7 +892,7 @@ impl Sidebar {
             .w_full()
             .pb(space(0.25))
             .child(button)
-            .child(Self::search_remove(ix, s, t, cx))
+            .child(Self::search_remove(ix, s, look.slim, t, cx))
             .into_any_element()
     }
 
@@ -779,7 +901,7 @@ impl Sidebar {
         ix: usize,
         s: &rows::Search,
         t: &Tokens,
-        focused: bool,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + ParentElement + use<> {
         let where_ = if s.folder.is_this_pc() {
@@ -796,86 +918,93 @@ impl Sidebar {
         let query = SharedString::from(s.query.clone());
         let tip = tooltip_of(t!("Search for “{query}” in {place}", query = s.query, place = in_), "");
         let (accent, pressed) = (t.accent, t.pressed);
-        row_start()
+        let row = row_start()
             .id(("search", ix))
             .role(Role::Button)
             .aria_label(query.clone())
             .aria_description(where_.clone())
+            .when(look.focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .w_full()
-            .gap(space(2.5))
-            .ps(2.)
-            .pe(7.)
-            .py(space(ROW_PAD))
+            .py(row_pad())
             .rounded(theme::size::RADIUS_ROW)
             .border_1()
-            .border_color(ring(t, focused))
+            .border_color(ring(t, look.focused))
             .cursor_pointer()
             .text_color(t.foreground.opacity(0.9))
             .hover(move |s| s.bg(accent))
             .active(move |s| s.bg(pressed))
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
-            .tooltip(tip)
-            .child(
-                icon(IconName::Search)
-                    .size_4()
-                    .flex_none()
-                    .text_color(t.muted_foreground),
-            )
-            // One line: what is searched for, then where, which gives way first in a narrow rail.
-            .child(div().flex_1().min_w_0().truncate().child(isolate(query.clone())))
-            .child(
-                div()
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .max_w(relative(0.4))
-                    .truncate()
-                    .text_size(theme::size::XS)
-                    .text_color(t.muted_foreground)
-                    .child(isolate(where_)),
-            )
-            .children(s.count.clone().map(|count| {
-                div()
-                    .id(("search-count", ix))
-                    .flex_none()
-                    .text_size(theme::size::XS)
-                    .text_color(t.muted_foreground)
-                    .group_hover("row", Styled::invisible)
-                    .tooltip(tooltip_of(t!("Found now, by instant search"), ""))
-                    .child(SharedString::from(count))
-            }))
+            .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
+            .tooltip(tip);
+        let sign = icon(IconName::Search)
+            .size_4()
+            .flex_none()
+            .text_color(t.muted_foreground);
+        // One line: what is searched for, then where, which gives way first in a narrow rail.
+        let mut words = vec![
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(isolate(query.clone()))
+                .into_any_element(),
+            div()
+                .flex_shrink(1.)
+                .min_w_0()
+                .max_w(relative(0.4))
+                .truncate()
+                .text_size(theme::size::XS)
+                .text_color(t.muted_foreground)
+                .child(isolate(where_))
+                .into_any_element(),
+        ];
+        words.extend(s.count.clone().map(|count| {
+            div()
+                .id(("search-count", ix))
+                .flex_none()
+                .text_size(theme::size::XS)
+                .text_color(t.muted_foreground)
+                .group_hover("row", Styled::invisible)
+                .tooltip(tooltip_of(t!("Found now, by instant search"), ""))
+                .child(SharedString::from(count))
+                .into_any_element()
+        }));
+        let along = Along {
+            start: 2.,
+            icon: 4.,
+            gap: 2.5,
+            end: 7.,
+        };
+        along.lay(row, look.slim, sign, words, cx)
     }
 
     /// The button that takes the saved search out of the sidebar, at the row's end, shown while the pointer is on
     /// the row.
-    fn search_remove(ix: usize, s: &rows::Search, t: &Tokens, cx: &mut Context<Self>) -> Div {
+    fn search_remove(ix: usize, s: &rows::Search, slim: Option<Slim>, t: &Tokens, cx: &mut Context<Self>) -> Div {
         let (hover, pressed) = (t.accent, t.pressed);
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .flex()
-            .items_center()
-            .when(crate::i18n::is_rtl(), |d| d.left(space(1.)))
-            .when(!crate::i18n::is_rtl(), |d| d.right(space(1.)))
-            .child(
-                div()
-                    .id(("search-remove", ix))
-                    .role(Role::Button)
-                    .aria_label(t!("Remove the saved search “{query}”", query = s.query))
-                    .test_support()
-                    .p(space(1.))
-                    .rounded(theme::size::RADIUS_SM)
-                    .cursor_pointer()
-                    .text_color(t.muted_foreground)
-                    .opacity(0.)
-                    .group_hover("row", |s| s.opacity(1.))
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(pressed))
-                    .tooltip(tooltip_of(t!("Remove from the sidebar"), ""))
-                    .on_click(cx.listener(move |this, _, window, cx| this.remove_search(ix, window, cx)))
-                    .child(icon(IconName::X).size_3p5()),
-            )
+        slim::at_end(slim, 1., cx).child(
+            div()
+                .id(("search-remove", ix))
+                .role(Role::Button)
+                .aria_label(t!("Remove the saved search “{query}”", query = s.query))
+                .test_support()
+                .p(space(1.))
+                .rounded(theme::size::RADIUS_SM)
+                .cursor_pointer()
+                .text_color(t.muted_foreground)
+                .opacity(0.)
+                .group_hover("row", |s| s.opacity(1.))
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed))
+                .tooltip(tooltip_of(t!("Remove from the sidebar"), ""))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The row under it runs the search.
+                    cx.stop_propagation();
+                    this.remove_search(ix, window, cx);
+                }))
+                .child(icon(IconName::X).size_3p5()),
+        )
     }
 
     /// A label: its dot, in the line of them after their title. Its name and how many items have it are its tooltip
@@ -896,6 +1025,7 @@ impl Sidebar {
             .role(Role::Button)
             .aria_label(named)
             .aria_description(title)
+            .when(focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .flex_none()
             // Seven of them and their title ("Labels") fit the rail's narrowest line.
@@ -910,6 +1040,7 @@ impl Sidebar {
             .hover(move |s| s.bg(accent))
             .active(move |s| s.bg(pressed))
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
+            .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
             .tooltip(tooltip_of(label.name.clone().into(), &how_many))
             .child(div().size(space(3.)).rounded_full().bg(theme::label_tone(label.color)));
         Self::hop(dot, ix, label.name.clone(), cx).into_any_element()
@@ -930,6 +1061,7 @@ impl Sidebar {
             .role(Role::Button)
             .aria_label(name.clone())
             .aria_description(title.clone())
+            .when(focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .flex_none()
             .max_w_full()
@@ -965,7 +1097,7 @@ impl Sidebar {
         Self::hop(chip, ix, tag.name.clone(), cx).into_any_element()
     }
 
-    fn draw_add(ix: usize, t: &Tokens, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_add(ix: usize, t: &Tokens, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let command = Command {
             id: "add",
             sign: IconName::Plus,
@@ -973,7 +1105,7 @@ impl Sidebar {
             name: t!("Add a remote connection"),
         };
         let tip = t!("Add a remote connection: a folder that a NAS or another PC shares");
-        Self::draw_command(ix, command, t, focused, cx)
+        Self::draw_command(ix, command, t, look, cx)
             .tooltip(tooltip_of(tip, ""))
             .into_any_element()
     }
@@ -983,31 +1115,37 @@ impl Sidebar {
         ix: usize,
         command: Command,
         t: &Tokens,
-        focused: bool,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> impl StatefulInteractiveElement + IntoElement + use<> {
         let (accent, pressed) = (t.accent, t.pressed);
-        row_start()
+        let row = row_start()
             .id((command.id, ix))
             .role(Role::Button)
             .aria_label(command.name)
+            .when(look.focused, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .w_full()
             .mb(space(0.25))
-            .gap(space(2.5))
-            .px(space(2.))
-            .py(space(ROW_PAD))
+            .py(row_pad())
             .rounded(theme::size::RADIUS_ROW)
             .border_1()
-            .border_color(ring(t, focused))
+            .border_color(ring(t, look.focused))
             .cursor_pointer()
             .text_color(t.muted_foreground)
             .hover(move |s| s.bg(accent))
             .active(move |s| s.bg(pressed))
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
-            .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
-            .child(icon(command.sign).size_4().flex_none())
-            .child(div().truncate().child(command.label))
+            .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx));
+        let along = Along {
+            start: 2.,
+            icon: 4.,
+            gap: 2.5,
+            end: 2.,
+        };
+        let sign = icon(command.sign).size_4().flex_none();
+        let words = div().truncate().child(command.label);
+        along.lay(row, look.slim, sign, [words.into_any_element()], cx)
     }
 }
 
@@ -1020,15 +1158,19 @@ pub(super) struct Command {
     pub name: SharedString,
 }
 
-/// How a row is drawn beyond what it is: the keyboard is on it, and a drag of files that it would take is over it.
+/// How a row is drawn beyond what it is: the keyboard is on it, a drag of files that it would take is over it, and how far
+/// open a sidebar is that opens on hover.
 #[derive(Clone, Copy)]
-struct Look {
-    focused: bool,
-    dropping: bool,
+pub(super) struct Look {
+    pub focused: bool,
+    pub dropping: bool,
+    /// The files go to it, but it may not be under them any more.
+    pub shifted: bool,
+    pub slim: Option<Slim>,
 }
 
 /// The tooltip builder for `title` and `detail`: the kit's tooltip with the detail on a second line.
-fn tooltip_of(title: SharedString, detail: &str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub(super) fn tooltip_of(title: SharedString, detail: &str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let title = isolate(title);
     let text: SharedString = if detail.is_empty() {
         title

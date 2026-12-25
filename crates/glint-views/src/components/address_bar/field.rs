@@ -8,11 +8,16 @@ use super::{ListCancel, ListComplete, ListDown, ListUp};
 use crate::actions::GoToCopied;
 use crate::components::file_list::pointer::start_drag;
 use crate::components::peek_card::{self, PeekHost};
+use crate::components::plugin_pages::about;
 use crate::explorer::{Explorer, NavOptions, TabId};
+use crate::kit::parts::{Part, probe};
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{self, DragEnd, DragError, Offer};
-use crate::{i18n, t, theme};
+use crate::theme::glass::{OnPane as _, Pane};
+use crate::theme::{self, Ground, Region};
+use crate::{i18n, t};
 use glint_model::location::Location;
+use glint_model::style::Address;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -23,6 +28,17 @@ const ROW_LEAST: Rems = rems(3.);
 /// The room at each end of the crumbs' bar.
 const BAR_PAD: Rems = rems(0.25);
 
+/// Where the edge of the field is, whose corners are `round`, for a line of `color` that is to lie there.
+fn on_edge(round: Pixels, color: Hsla) -> Div {
+    div()
+        .absolute()
+        .inset(px(-1.))
+        .rounded(round)
+        // Its corners fade into what it is filled with.
+        .bg(color.opacity(0.))
+        .border_color(color)
+}
+
 impl AddressBar {
     /// One field for where you are and what you look for: the crumbs at its start, the search at its end.
     pub(super) fn omni(
@@ -32,43 +48,69 @@ impl AddressBar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let seen = self.seen.clone();
-        let field = self.address_field(t, cx);
+        let field = self.address_field(cx);
         let search = self.search_box(t, window, cx);
         // One field for where you are and what you look for: the crumbs at its start, the search at its end,
         // a hairline between them. It lights (and shows the glint under it) while either half is typed in.
         let lit = (seen.editing && self.editing) || self.find_focused;
+        let shape = theme::address(cx);
+        let round = match shape {
+            // A pill is one whatever corners the other fields have.
+            Address::Pill => px(theme::size::PILL),
+            Address::Line => px(0.),
+            Address::Box | Address::Plain => theme::size::RADIUS_FIELD.now(),
+        };
+        // Only a box and a pill have an edge and a ground of their own while nobody writes there.
+        let boxed = matches!(shape, Address::Box | Address::Pill);
+        let (edge, over) = (t.input, t.glass);
+        // Where lines mark things it keeps its edge while somebody writes there, and gets a line at its foot. An element's
+        // own border is painted over all that is in it, so the edge is a child then, under that line.
+        let has_foot = lit && shape != Address::Line && theme::fields_have_a_foot(cx);
         row_start()
             .id("address-omni")
             .test_support()
-            // In the title bar: pressing the field never drags the window.
+            // On what the window is moved by: pressing the field never drags it.
             .occlude()
             .relative()
+            .child(probe(Part::Address))
             .h(space(8.5))
             .min_w_0()
             .flex_1()
             // A basis of nothing (not of its contents): the field gives way to the window, however long the path.
             .flex_basis(px(0.))
-            .max_w(rems(60.))
+            .when_some(self.widest, Styled::max_w)
             .items_center()
-            .rounded(theme::size::RADIUS_LG)
+            .rounded(round)
             .border_1()
-            .border_color(t.stroke)
-            .when(!lit, |omni| omni.hover(|s| s.border_color(t.input)))
-            .bg(t.glass)
+            .border_color(if boxed && !has_foot {
+                t.stroke
+            } else {
+                t.stroke.opacity(0.)
+            })
+            .when(boxed && !lit, |omni| omni.hover(move |s| s.border_color(edge)))
+            .when(boxed, |omni| omni.pane(Pane::Field, Ground::plain(t.glass), cx))
+            .when(shape == Address::Plain && !lit, |omni| omni.hover(move |s| s.bg(over)))
+            .when(shape == Address::Line, |omni| {
+                let line = if lit { t.primary } else { t.input };
+                omni.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(line))
+            })
+            .when(has_foot, |omni| omni.child(on_edge(round, t.stroke).border_1()))
             // Lit while either half is typed in: its look is a layer over the plain one that fades in, so the
             // change is eased and moves nothing.
-            .when(lit, |omni| {
+            .when(lit && shape != Address::Line, |omni| {
                 let layer = div()
                     .id("address-omni-lit")
                     .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .rounded(theme::size::RADIUS_LG)
-                    .border_1()
-                    .border_color(t.primary.opacity(0.7))
-                    .bg(t.field_focus);
+                    .inset_0()
+                    .rounded(round)
+                    .bg(t.field_focus)
+                    .map(|layer| {
+                        if has_foot {
+                            layer.child(on_edge(round, t.primary).border_b_2())
+                        } else {
+                            layer.border_1().border_color(t.primary.opacity(0.7))
+                        }
+                    });
                 omni.child(arrives("address-omni-lit-in", layer, Arrival::fade()))
             })
             .when(seen.tab_state.loading, |omni| {
@@ -88,11 +130,11 @@ impl AddressBar {
     }
 
     /// The start of the bar's field: the crumbs, or the path being typed.
-    fn address_field(&mut self, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn address_field(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let seen = self.seen.clone();
         let editing = seen.editing && self.editing;
         let inner = if editing {
-            self.edit_area(t, cx).into_any_element()
+            self.edit_area(cx).into_any_element()
         } else {
             Self::crumb_bar(cx).into_any_element()
         };
@@ -110,8 +152,8 @@ impl AddressBar {
     }
 
     /// The path being typed, with the suggestions under it.
-    fn edit_area(&mut self, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let list = (!self.suggestions.is_empty()).then(|| self.suggestion_list(t, cx));
+    fn edit_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let list = (!self.suggestions.is_empty()).then(|| Region::Sheet.within(|| self.suggestion_list(cx)));
         div()
             .id("address-edit")
             .key_context(keys::EDIT)
@@ -151,6 +193,8 @@ impl AddressBar {
                     .aria_label(name.clone())
                     .when_some(item.detail.clone(), StatefulInteractiveElement::aria_description)
                     .aria_selected(active)
+                    // The keyboard stays in the box, so a screen reader has to be told.
+                    .read_out(active)
                     .test_support()
                     .w_full()
                     .px(space(2.))
@@ -192,8 +236,9 @@ impl AddressBar {
     }
 
     /// "Path suggestions", with the keys that work in it, and one row for each.
-    fn suggestion_list(&mut self, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows = self.suggestion_rows(t, cx);
+    fn suggestion_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = theme::tokens(cx).clone();
+        let rows = self.suggestion_rows(&t, cx);
         let panel = col()
             .id("address-suggestions")
             .role(Role::ListBox)
@@ -201,12 +246,8 @@ impl AddressBar {
             .test_support()
             .occlude()
             .p(space(1.))
-            .rounded(theme::size::RADIUS_SHEET)
-            .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .text_color(t.popover_foreground)
-            .shadow(theme::elevation::floating(cx))
+            .rounded(theme::size::RADIUS_FLOAT)
+            .floats(cx)
             .child(
                 row_start()
                     .justify_between()
@@ -275,7 +316,12 @@ impl AddressBar {
         let roots_chevron = (root != Start::Gone).then(|| self.roots_chevron(&t, cx));
         // The folders above those that fit, in a menu; narrower still, only the folder you're in.
         let dots = (folded > 0 && beside.dots).then(|| self.folded_crumbs(folded, &t, cx));
-        let crumbs_row = self.crumbs_row(folded, &t, cx);
+        let below = if folded == 0 {
+            self.below_shown(wide, beside, &t, window, cx)
+        } else {
+            0
+        };
+        let crumbs_row = self.crumbs_row(folded, below, &t, cx);
         let empty = Self::type_area(&t, cx);
         let copy = beside.copy.then(|| self.copy_button(&t, cx));
 
@@ -305,7 +351,8 @@ impl AddressBar {
         use std::hash::{Hash as _, Hasher as _};
         let seen = self.seen.clone();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for crumb in &seen.crumbs {
+        seen.crumbs.len().hash(&mut hasher);
+        for crumb in seen.crumbs.iter().chain(&seen.below) {
             (&crumb.name, crumb.place, crumb.archive).hash(&mut hasher);
         }
         let (rem, style) = (window.rem_size(), window.text_style());
@@ -334,6 +381,10 @@ impl AddressBar {
                 across(cell, window, cx)
             })
             .collect();
+        let below = seen.below.iter().enumerate();
+        let below = below
+            .map(|(i, crumb)| across(Self::below_cell(i, crumb, t, cx), window, cx))
+            .collect();
         let dots = if n == 0 {
             px(0.)
         } else {
@@ -356,6 +407,7 @@ impl AddressBar {
         let needs = Rc::new(Needs {
             of,
             crumbs,
+            below,
             dots,
             root,
             copy,
@@ -385,12 +437,34 @@ impl AddressBar {
             let cells = needs.crumbs[first..].iter().fold(px(0.), |sum, &cell| sum + cell);
             cells.max(ROW_LEAST.to_pixels(rem))
         };
-        let open = wide - BAR_PAD.to_pixels(rem) * 2. - needs.root - needs.copy - TYPE_AREA.to_pixels(rem);
+        let open = room(wide, &needs, rem);
         if from(0) <= open + px(0.5) {
             return 0;
         }
         let left = if beside.dots { open - needs.dots } else { open };
         (1..n).find(|&first| from(first) <= left + px(0.5)).unwrap_or(n - 1)
+    }
+
+    /// How many of the folders below, the nearest first, have room after the crumbs. They go before any crumb folds.
+    fn below_shown(
+        &mut self,
+        wide: Pixels,
+        beside: Beside,
+        t: &theme::Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if self.seen.below.is_empty() {
+            return 0;
+        }
+        let needs = self.needs(beside, t, window, cx);
+        let open = room(wide, &needs, window.rem_size());
+        let mut used = needs.crumbs.iter().fold(px(0.), |sum, &cell| sum + cell);
+        let fits = |&&cell: &&Pixels| {
+            used += cell;
+            used <= open
+        };
+        needs.below.iter().take_while(fits).count()
     }
 
     /// The chevron after "This PC": the drives and places.
@@ -447,11 +521,12 @@ impl AddressBar {
         let given: Vec<Suggestion> = seen.crumbs.iter().take(folded).map(flyout::crumb_item).collect();
         let label = t!("Folders above");
         let menu = self.flyout_menu(flyout::At::Folded, cx);
+        let open = self.flyout.as_ref().is_some_and(|f| f.at == flyout::At::Folded);
         let button = div()
             .id("address-folded")
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_expanded(self.flyout.as_ref().is_some_and(|f| f.at == flyout::At::Folded))
+            .aria_expanded(open)
             .test_support()
             .tab_index(0)
             .flex()
@@ -467,8 +542,12 @@ impl AddressBar {
             .hover(|s| s.bg(t.accent).text_color(t.foreground))
             .active(|s| s.bg(t.pressed))
             .focus_visible(|s| s.border_color(t.ring))
-            .tooltip(tip(label))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            // It would lie over the open menu.
+            .when(!open, |b| b.tooltip(tip(label)))
+            .on_click(cx.listener(move |this, click, window, cx| {
+                if this.has_shut(flyout::At::Folded, click) {
+                    return;
+                }
                 this.open_flyout(
                     flyout::At::Folded,
                     flyout::Items::Given(given.clone()),
@@ -494,8 +573,14 @@ impl AddressBar {
     }
 
     /// The crumbs that are not folded, from the start edge. The folder you're in gives up the end of its name when
-    /// it alone is wider than the row.
-    fn crumbs_row(&mut self, folded: usize, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// it alone is wider than the row. After it come the nearest `below` of the folders that the tab came out of.
+    fn crumbs_row(
+        &mut self,
+        folded: usize,
+        below: usize,
+        t: &theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let seen = self.seen.clone();
         let n = seen.crumbs.len();
         let cells: Vec<_> = seen
@@ -505,7 +590,9 @@ impl AddressBar {
             .skip(folded)
             .map(|(i, crumb)| self.crumb_cell(i, crumb, i + 1 == n, true, t, cx))
             .collect();
-        // Where each is painted, for the crumb under dragged files.
+        let below = seen.below.iter().enumerate().take(below);
+        let below: Vec<_> = below.map(|(i, crumb)| Self::below_cell(i, crumb, t, cx)).collect();
+        // Where each is painted, for the crumb under dragged files. The folders below are past the last crumb, and take none.
         let measure = self.measure.clone();
         let note_cells = move |cells: Vec<Bounds<Pixels>>, _: &mut Window, _: &mut App| {
             let mut m = measure.borrow_mut();
@@ -523,6 +610,7 @@ impl AddressBar {
             .min_w(ROW_LEAST)
             .overflow_hidden()
             .children(cells)
+            .children(below)
             // Files held over a folder crumb: a drop there goes into the folder, and the drag's words say so.
             // (One listener for the row, finding the crumb under the pointer from where they were painted.)
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
@@ -562,6 +650,52 @@ impl AddressBar {
                     Explorer::drop_files(paths, &dest, action, cx).detach();
                 });
             }))
+    }
+
+    /// The folder `i` places further down than the nearest that the tab came out of: dimmed, and a click goes there.
+    fn below_cell(i: usize, crumb: &CrumbView, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // For translators: a folder further down the path that the person has just come out of. A click leads there again.
+        let label = |name: String| t!("Back down to {name}", name = name);
+        let (target, middle) = (crumb.location.clone(), crumb.location.clone());
+        let button = div()
+            .id(("address-below", i))
+            .role(Role::Button)
+            .aria_label(label(crumb.name.clone()))
+            .test_support()
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .h(space(6.))
+            .px(space(1.5))
+            .rounded(theme::size::RADIUS_SM)
+            .border_1()
+            .border_color(hsla(0., 0., 0., 0.))
+            .cursor_pointer()
+            .text_color(t.muted_foreground)
+            .opacity(0.6)
+            .hover(|s| s.opacity(1.).bg(t.accent).text_color(t.foreground))
+            .active(|s| s.bg(t.pressed))
+            .focus_visible(|s| s.opacity(1.).border_color(t.ring))
+            .tooltip(tip(label(isolate(crumb.name.clone()).to_string())))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(target.clone(), window, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    this.open_in_new_tab(middle.clone(), cx);
+                }),
+            )
+            .child(isolate(crumb.name.clone()));
+        // The folder shown, before the nearest, has an arrow of its own.
+        let arrow = (i > 0).then(|| {
+            let ahead = if i18n::is_rtl() {
+                IconName::ChevronLeft
+            } else {
+                IconName::ChevronRight
+            };
+            icon(ahead).size_3p5().text_color(t.muted_foreground).opacity(0.6)
+        });
+        row_start().flex_none().items_center().children(arrow).child(button)
     }
 
     /// The empty part of the field: a click types a path.
@@ -684,6 +818,8 @@ impl AddressBar {
             t!("An archive, opened like a folder (read-only)")
         } else if crumb.location.is_recycle_bin() {
             t!("What you deleted, to restore or delete for good")
+        } else if let Some(place) = crumb.location.plugin_place() {
+            about(self.explorer.read(cx), place).unwrap_or_default()
         } else {
             // The tooltip shows the path as text.
             crumb.location.text().into_owned().into()
@@ -795,6 +931,11 @@ impl AddressBar {
             .child(button)
             .children(chevron)
     }
+}
+
+/// The room that a bar `wide` has for its crumbs, beside what `needs` says and the part that a click types a path in.
+fn room(wide: Pixels, needs: &Needs, rem: Pixels) -> Pixels {
+    wide - BAR_PAD.to_pixels(rem) * 2. - needs.root - needs.copy - TYPE_AREA.to_pixels(rem)
 }
 
 /// How wide `element` is with nothing to hold it in: it is laid out, and not drawn.

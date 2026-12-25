@@ -11,9 +11,11 @@ mod tests;
 
 use crate::actions;
 use crate::components::command_bar::keyed;
-use crate::components::menus::{Entry, MenuViewEvent, Node, OpenMenu, Opens, on_disk};
+use crate::components::file_list::not_compared_note;
+use crate::components::menus::{Entry, MenuViewEvent, Node, OpenMenu, Opens, on_disk, tooltip_under};
 use crate::components::pane_bars::end_group;
 use crate::explorer::{Comparison, Explorer, explorer, same_item};
+use crate::kit::isolate_name;
 use crate::kit::prelude::*;
 use crate::state::UiState;
 use crate::theme::Tone;
@@ -73,7 +75,7 @@ pub struct Deeper {
 }
 
 /// What Sync would do.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SyncPlan {
     /// How many items it would copy.
     pub count: usize,
@@ -81,6 +83,8 @@ pub struct SyncPlan {
     pub deep: bool,
     /// The other pane shows a folder Sync can copy into.
     pub other_writable: bool,
+    /// The folder it waits for ([`Explorer::sync_waits_for`]).
+    pub waits_for: Option<String>,
 }
 
 /// The bar over a pane.
@@ -195,6 +199,7 @@ pub fn bar_of(explorer: &Explorer, pane: usize) -> Bar {
             count: sync_count,
             deep: deep.is_some(),
             other_writable,
+            waits_for: explorer.sync_waits_for().map(str::to_owned),
         },
         diff_only: explorer.dual_view.diff_only,
     })
@@ -281,7 +286,7 @@ pub struct CompareBar {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The counts, each in its own color; "All match" when nothing differs.
+/// The counts, each in its own color; "All match" when everything was compared and nothing differs.
 fn tallies(comparison: &Comparison, pane: usize, t: &theme::Tokens) -> Vec<AnyElement> {
     let dark = t.dark;
     let mut tallies = Vec::new();
@@ -333,7 +338,13 @@ fn tallies(comparison: &Comparison, pane: usize, t: &theme::Tokens) -> Vec<AnyEl
             .into_any_element(),
         );
     }
-    if comparison.diff_paths.is_empty() {
+    let alike = comparison.alike();
+    if alike.uncompared > 0 {
+        let words = t!("{n} not compared", n = format_count(alike.uncompared));
+        let pill = badge("compare-uncompared", pane, words, t.muted, t.muted_foreground);
+        let pill = pill.tooltip(move |window, cx| tooltip_under(not_compared_note(alike).into(), window, cx));
+        tallies.push(pill.into_any_element());
+    } else if comparison.diff_paths.is_empty() {
         tallies.push(
             div()
                 .id(("compare-all-match", pane))
@@ -526,7 +537,13 @@ impl CompareBar {
 }
 
 /// A pill of text with a tinted fill.
-fn badge(id: &'static str, pane: usize, text: SharedString, fill: Hsla, ink: Hsla) -> impl IntoElement {
+fn badge(
+    id: &'static str,
+    pane: usize,
+    text: SharedString,
+    fill: Hsla,
+    ink: Hsla,
+) -> impl StatefulInteractiveElement + IntoElement {
     div()
         .id((id, pane))
         .role(Role::Group)
@@ -612,7 +629,7 @@ impl CompareBar {
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.foreground)
-                .child(isolate(format!("“{text}”")))
+                .child(isolate(i18n::quoted(text)))
         };
         let words = row_start()
             .min_w_0()
@@ -803,12 +820,19 @@ impl CompareBar {
         let sync_label = self.sync_label(info.sync.count, cx);
         let sync = pill(cx, &t, ("compare-sync", pane), true)
             .label(sync_label)
-            .tooltip(if info.sync.deep {
+            .tooltip(if let Some(name) = &info.sync.waits_for {
+                // For translators: why Sync is off while two folders are compared: the folder of this name is in both of
+                // them, and the person has opened it on one side only.
+                t!(
+                    "“{name}” is open in one pane only. Open it in the other one too, or this would copy to the wrong folder.",
+                    name = isolate_name(name.clone())
+                )
+            } else if info.sync.deep {
                 t!("Copy what's missing or newer here, in subfolders too, to the other pane")
             } else {
                 t!("Copy unique and newer items from this pane to the other pane")
             })
-            .disabled(!info.sync.other_writable || info.sync.count == 0)
+            .disabled(!info.sync.other_writable || info.sync.waits_for.is_some() || info.sync.count == 0)
             .on_click(cx.listener(|this, _, _, cx| this.sync(cx)));
 
         let end = end_group()

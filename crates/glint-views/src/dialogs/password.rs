@@ -218,8 +218,7 @@ impl Render for PasswordForm {
                 this.child(
                     div()
                         .id("password-error")
-                        .role(Role::Alert)
-                        .aria_label(error.clone())
+                        .tells(Role::Alert, error.clone())
                         .test_support()
                         .text_size(theme::size::XS)
                         .text_color(t.destructive)
@@ -275,11 +274,14 @@ pub fn ask_archive_password(
 ) {
     // The name is only shown.
     let name = base_name(&into_text(&path)).to_string();
+    // The dialog is made of the form, which closes it.
+    let view = cx.reserve_entity::<PasswordDialog>();
+    let dialog = view.entity_id();
     let form = cx.new(|cx| {
         PasswordForm::with_callback(
             path,
             move |window, cx| {
-                window.close_dialog(cx);
+                super::close(dialog, window, cx);
                 retry(window, cx);
             },
             window,
@@ -288,7 +290,7 @@ pub fn ask_archive_password(
     });
     let input = form.read(cx).input().clone();
     let title = t!("“{name}” is password-protected", name = isolate(name));
-    let view = cx.new(|_| PasswordDialog {
+    let view = cx.insert_entity(view, |_| PasswordDialog {
         title: title.clone(),
         form,
     });
@@ -462,8 +464,7 @@ impl Render for CompressPasswordDialog {
                 this.child(
                     div()
                         .id("compress-mismatch")
-                        .role(Role::Alert)
-                        .aria_label(t!("The two aren't the same."))
+                        .tells(Role::Alert, t!("The two aren't the same."))
                         .test_support()
                         .text_size(theme::size::XS)
                         .text_color(t.destructive)
@@ -510,6 +511,7 @@ fn compress_title(what: &Subject) -> SharedString {
 mod tests {
     use super::*;
     use crate::testing::{self, Host, has, role_of, type_into};
+    use gpui_kit::accesskit::Live;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::cell::RefCell;
@@ -524,8 +526,15 @@ mod tests {
         let one = Subject::One("report.docx".into());
         assert_eq!(compress_title(&one), "Compress “report.docx” with a password");
         assert_eq!(compress_title(&Subject::Many(3)), "Compress 3 items with a password");
-        // Spanish quotes a name as English does, so nothing could be told from it here.
-        for language in [Language::De, Language::Ar, Language::ZhHans, Language::Ru, Language::Pl] {
+        // Spanish and Portuguese quote a name as English does, so nothing could be told from them here.
+        for language in [
+            Language::De,
+            Language::Ar,
+            Language::ZhHans,
+            Language::Ru,
+            Language::Pl,
+            Language::He,
+        ] {
             // The count's sentence is the one the catalogs word already.
             let counted = speaking(language, || compress_title(&Subject::Many(3)));
             assert!(!counted.starts_with("Compress"), "{counted}");
@@ -613,7 +622,13 @@ mod tests {
             window.press("enter", cx);
         });
         settle(&mut visual, |cx| has(cx, "The password doesn't open it."));
-        assert_eq!(role_of(&mut visual, "The password doesn't open it."), Some(Role::Alert));
+        // Bug: it was only to be seen, and the dialog seemed not to answer.
+        let refused = testing::by_id(&mut visual, "password-error");
+        assert_eq!(refused.label(), Some("The password doesn't open it."));
+        assert_eq!(
+            (refused.role(), refused.live()),
+            (Some(Role::Alert), Some(Live::Polite))
+        );
         visual.update(|window, cx| assert!(window.has_active_dialog(cx), "a wrong password keeps the dialog"));
         visual.update(|window, cx| {
             window.press("ctrl-a", cx);
@@ -633,6 +648,29 @@ mod tests {
         // The count of passwords that opened something went up once, for whoever reads again.
         let unlocks = visual.update(|_, cx| unlocks(cx));
         assert_eq!(unlocks.read_with(&visual, |u, _| u.count()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_question_that_comes_up_while_the_password_is_tried_stays_when_the_dialog_closes(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let (mut visual, _) = window(cx, "s3cret");
+        let retried = Rc::new(RefCell::new(0));
+        let counted = retried.clone();
+        visual.update(|window, cx| {
+            ask_archive_password(window, cx, "C:\\a\\locked.7z".into(), move |_, _| {
+                *counted.borrow_mut() += 1;
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.input("s3cret", cx);
+            window.press("enter", cx);
+            crate::dialogs::interrupt(window, cx);
+        });
+        settle(&mut visual, |_| *retried.borrow() == 1);
+        assert!(has(&mut visual, "Sure?"));
+        assert!(!has(&mut visual, "“locked.7z” is password-protected"));
     }
 
     #[gpui_kit::test]

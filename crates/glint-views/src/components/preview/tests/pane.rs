@@ -1,9 +1,13 @@
 //! The pane: what it shows for nothing, one item and several, how long the old preview stays, and its width.
 
 use super::*;
-use crate::components::preview::{pane_width, quick_look, should_show, toggle_pane};
-use crate::explorer::FileOp;
-use crate::t;
+use crate::components::file_grid::labeled_in;
+use crate::components::preview::{has_room, pane_width, quick_look, should_show, toggle_pane};
+use crate::components::row_facts::fake;
+use crate::explorer::{FileOp, tags};
+use crate::{t, theme};
+use glint_model::marks::Marks;
+use glint_model::paths::base_name;
 use gpui_kit::{ScrollDelta, size};
 
 #[gpui_kit::test]
@@ -16,6 +20,26 @@ fn nothing_selected_shows_the_folders_card(cx: &mut TestAppContext) {
     assert!(env.entry_view().is_none());
     // The pane is a named region.
     assert!(env.has("Preview pane"));
+}
+
+#[gpui_kit::test]
+fn the_folder_on_the_card_is_in_the_color_of_its_label_and_follows_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let backend = fake::MarksBackend::with(&[]);
+    let hub: Arc<dyn tags::Backend> = backend.clone();
+    cx.update(|cx| {
+        tags::init_with(cx, hub);
+        row_facts::init_with(cx, fake::Media::with(vec![]));
+    });
+    let mut env = setup(cx);
+    let is_red = |env: &mut Env| testing::has_id(&mut env.visual, labeled_in(theme::label_tone(0x00ef_4444)));
+    assert!(!is_red(&mut env));
+    let red = testing::marks(Some("Red"), &[], None);
+    let folder = env.folder.clone();
+    env.visual.update(|_, cx| backend.change(&folder, red, cx));
+    env.until("a red folder", is_red);
+    env.visual.update(|_, cx| backend.change(&folder, Marks::default(), cx));
+    env.until("an ordinary folder", |env| !is_red(env));
 }
 
 /// The card counts the items of a folder that has been read. Of one whose first listing is on its way it says the
@@ -60,6 +84,45 @@ fn the_folders_card_counts_no_items_while_a_search_has_found_none(cx: &mut TestA
     };
     live.try_send(ended).expect("the search listens");
     env.until("the search has ended", |env| env.has("0 items"));
+}
+
+/// Bug: the card said of the folder that it has as many items as the search had found below it.
+#[gpui_kit::test]
+fn the_card_of_a_search_is_named_by_its_words_and_that_of_the_flat_view_by_its_folder(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let name = base_name(&env.folder).to_owned();
+    assert!(env.has(&name) && env.has("25 items"));
+    env.explorer.update(&mut env.visual, |e, cx| {
+        e.run_find("notes", &explorer::Wider::default(), cx).detach();
+    });
+    env.until("the search has ended", |env| env.has("“notes”"));
+    assert!(env.has("Search results") && env.has("1 item"));
+    assert!(!env.has(&name));
+    env.explorer
+        .update(&mut env.visual, |e, cx| e.toggle_flat_view(cx).detach());
+    env.until("all files are listed", |env| env.has(&name));
+    assert!(!env.has("Search results"));
+}
+
+#[gpui_kit::test]
+fn an_archive_that_is_open_has_its_own_picture_on_the_card_and_the_folders_in_it_have_a_folders(
+    cx: &mut TestAppContext,
+) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let pack = r"C:\x\pack.zip";
+    let inside = format!(r"{pack}\docs");
+    env.disk.archive_folder(pack, pack, vec![folder(pack, "docs")]);
+    env.disk.archive_folder(&inside, pack, Vec::new());
+    for (path, is_archive) in [(pack, true), (inside.as_str(), false)] {
+        env.explorer.update(&mut env.visual, |e, cx| {
+            e.navigate(Location::parse(path), NavOptions::default(), cx);
+        });
+        env.until("the card is about it", |env| env.has(base_name(path)));
+        let summary = env.pane.read_with(&env.visual, |pane, _| pane.summary().clone());
+        assert_eq!((summary.is_archive, summary.path.as_str()), (is_archive, path));
+    }
 }
 
 #[gpui_kit::test]
@@ -300,6 +363,24 @@ fn the_deck_is_mirrored_for_arabic(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn two_files_are_told_apart_by_their_dates_and_sizes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    for (names, told) in [
+        (&["notes.txt", "readme.md"][..], true),
+        (&["notes.txt", "readme.md", "photo.bmp"][..], false),
+    ] {
+        env.select_all_of(names);
+        assert_eq!(
+            env.has("“readme.md” is 1 min 40 s newer and 100 B bigger"),
+            told,
+            "{names:?}"
+        );
+        assert_eq!(env.has_id("preview-many-differ"), told, "{names:?}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_menu_of_several_items_opens_copies_and_shows_all_of_them(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut env = setup(cx);
@@ -452,6 +533,8 @@ fn the_panes_width_follows_the_saved_width_inside_its_limits() {
     near(pane_width(Some(100.), 400., rem, false), 176.);
     // From md the list keeps 30 rem.
     near(pane_width(Some(2000.), 1000., rem, true), 520.);
+    // Under 10 rem beside the list's 14 it would show nothing.
+    assert!(has_room(384., rem) && !has_room(383., rem));
 }
 
 #[test]
@@ -643,7 +726,7 @@ fn the_old_preview_stays_until_the_next_one_has_its_details(cx: &mut TestAppCont
     assert_eq!(env.shown_name().as_deref(), Some("notes.txt"));
     *env.fake.media.borrow_mut() = Some(Media {
         rows: vec![("Camera", "Canon EOS".into())],
-        place: None,
+        ..Media::default()
     });
     let (release, gate) = async_channel::bounded(1);
     *env.fake.media_gate.borrow_mut() = Some(gate);

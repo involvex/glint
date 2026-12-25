@@ -1,7 +1,7 @@
 //! [`CoreSource`] is the [`Source`] the app uses, which runs each call through glint-core on core's runtime.
 
 use super::actions_types::{Measured, PinState, QuarterTurn};
-use super::archive_types::{OpenHow, ProgressSink, StageProgress, StagePurpose, Staged};
+use super::archive_types::{OpenHow, ProgressSink, Promise, StageProgress, StagePurpose, Staged};
 use super::errors::{
     AccessError, ArchiveError, ClipboardError, CreateError, EjectError, FileOpError, FindError, InsideError,
     MountError, NewMenuError, OpenError, OpenWithError, QueueError, ResolveError, RevealError, ShellError, SizesError,
@@ -10,25 +10,31 @@ use super::errors::{
 use super::find_types::{FindOptions, Found, SearchIndex};
 use super::inside::{InsideEngine, InsideRequest};
 use super::ops_types::{
-    ClipboardFiles, ClipboardMode, FileOp, ItemResult, JobKind, MoveItem, NewItem, NewKind, Performed,
+    ClipboardFiles, ClipboardMode, CopyingInto, FileOp, ItemResult, JobKind, MoveItem, NewItem, NewKind, Performed,
 };
-use super::source::{CompressRequest, Effect, Fut, Resolved, Source};
-use super::types::{Drive, KnownFolder, KnownId, ListError, Listed};
+use super::source::{CompressRequest, DriveList, Effect, Fut, Resolved, Source};
+use super::types::{KnownFolder, KnownId, ListError, Listed};
 use crate::core_bridge;
+use crate::platform::launch;
 use crate::unheard::{Unheard, unheard};
 use glint_core::access::Access;
 use glint_core::archive::ExtractPurpose;
+use glint_core::fsx::{Fingerprint, fingerprint};
 use glint_core::host::async_runtime::{self, JoinError};
 use glint_core::host::ipc::Channel;
 use glint_core::host::{AppHandle, Manager as _, Window};
-use glint_core::links;
+use glint_core::index::Elsewhere;
+use glint_core::plugins::{Carried, Step};
 use glint_core::shell::Mover;
+use glint_core::{links, plugins};
+use glint_model::better_names::Told;
 use glint_model::covers::{self, Covers};
-use glint_model::location::Location;
-use glint_model::paths::into_text;
+use glint_model::location::{Location, Place};
+use glint_model::paths::{THIS_PC, into_text};
 use glint_win::text::exact_path;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// [`Source`] backed by glint-core.
@@ -143,9 +149,15 @@ impl Source for CoreSource {
         Box::pin(async move { running.await.ok().flatten() })
     }
 
-    fn drives(&self) -> Fut<Result<Vec<Drive>, JoinError>> {
-        let running = async_runtime::spawn(glint_core::fsx::list_drives());
-        Box::pin(async move { running.await? })
+    fn drives(&self) -> Fut<Result<DriveList, JoinError>> {
+        let (sender, late) = async_channel::unbounded();
+        // Nobody listens any more once there is a newer list.
+        let answered = move |drive| unheard(sender.try_send(drive), Unheard::Left);
+        let running = async_runtime::spawn(glint_core::fsx::list_drives(answered));
+        Box::pin(async move {
+            let drives = running.await??;
+            Ok(DriveList { drives, late })
+        })
     }
 
     fn known_folders(&self) -> Fut<Vec<KnownFolder>> {
@@ -154,9 +166,20 @@ impl Source for CoreSource {
     }
 
     fn resolve(&self, text: &str) -> Fut<Result<Resolved, ResolveError>> {
-        let running = async_runtime::spawn(glint_core::fsx::resolve_path(text.to_string()));
+        let text = text.to_string();
+        let running = async_runtime::spawn(async move {
+            let typed = text.clone();
+            let place = async_runtime::spawn_blocking(move || launch::typed_path(&typed)).await;
+            let path = place.ok().flatten().unwrap_or(text);
+            if path == THIS_PC {
+                return Ok(None);
+            }
+            glint_core::fsx::resolve_path(path).await.map(Some)
+        });
         Box::pin(async move {
-            let found = running.await??;
+            let Some(found) = running.await?? else {
+                return Ok(Resolved::Folder(Location::Place(Place::ThisPc)));
+            };
             // glint-core names what it found as text.
             Ok(if found.dir {
                 Resolved::Folder(Location::parse(&found.path))
@@ -183,23 +206,17 @@ impl Source for CoreSource {
         Box::pin(async move { Ok(running.await??) })
     }
 
-    fn watch(&self, folders: Vec<PathBuf>) -> bool {
+    fn watch(&self, folders: Vec<PathBuf>, again: bool) -> bool {
         let Some(window) = self.window() else {
             return false;
         };
-        let app = self.app.clone();
         // glint-core watches folders named as text.
         let folders = folders.into_iter().map(into_text).collect();
+        let watching = glint_core::watch::watch_dirs(window, folders, again);
         // The watchers are core's. A folder that can't be watched only isn't refreshed live (F5 still does), so the
         // failure is noted rather than said.
         async_runtime::spawn(async move {
-            let Some(state) = app.try_state::<glint_core::watch::FolderWatcher>() else {
-                glint_core::crash::note(format_args!(
-                    "no folder is refreshed live: core's watchers aren't set up"
-                ));
-                return;
-            };
-            if let Err(error) = glint_core::watch::watch_dirs(window, state, folders).await {
+            if let Err(error) = watching.await {
                 glint_core::crash::note(format_args!("a folder on screen isn't refreshed live: {error}"));
             }
         });
@@ -226,6 +243,24 @@ impl Source for CoreSource {
                 uncarried: done.uncarried,
             })
         })
+    }
+
+    fn carry_out(
+        &self,
+        steps: Vec<(usize, Step)>,
+        mover: Mover,
+        stop: Arc<AtomicBool>,
+        at: Channel<usize>,
+    ) -> Fut<Carried> {
+        let ended = |why: FileOpError| Carried {
+            trouble: Some(why.to_string()),
+            ..Carried::default()
+        };
+        let Some(window) = self.window() else {
+            return Box::pin(async move { ended(FileOpError::NoWindow) });
+        };
+        let running = async_runtime::spawn(async move { plugins::carry_out(window, steps, mover, &stop, &at).await });
+        Box::pin(async move { running.await.unwrap_or_else(|error| ended(error.into())) })
     }
 
     fn queue_add(
@@ -382,6 +417,28 @@ impl Source for CoreSource {
         glint_core::archive::cancel_archive_stage(lane);
     }
 
+    fn clipboard_promises(&self) -> bool {
+        glint_core::archive::clipboard_promises()
+    }
+
+    fn stage_promised(
+        &self,
+        promise: Promise,
+        lane: &str,
+        progress: ProgressSink,
+    ) -> Fut<Result<Staged, ArchiveError>> {
+        let (lane, channel) = (lane.to_string(), progress_channel(progress));
+        let running = match promise {
+            Promise::Copied => async_runtime::spawn(glint_core::archive::clipboard_stage(lane, channel)),
+            Promise::Dropped => async_runtime::spawn(glint_core::archive::dropped_stage(lane, channel)),
+        };
+        Box::pin(async move { Ok(running.await??) })
+    }
+
+    fn is_staged(&self, path: &Path) -> bool {
+        glint_core::archive::is_staged(path)
+    }
+
     fn unstage(&self, folder: &Path) -> Fut<Result<(), ArchiveError>> {
         let running = async_runtime::spawn(glint_core::archive::archive_unstage(folder.to_path_buf()));
         Box::pin(async move { Ok(running.await??) })
@@ -419,12 +476,30 @@ impl Source for CoreSource {
     }
 
     fn missing(&self, paths: Vec<PathBuf>) -> Fut<Vec<PathBuf>> {
-        let running = async_runtime::spawn_blocking(move || {
-            let gone = |path: &PathBuf| {
-                std::fs::symlink_metadata(exact_path(path)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            };
-            paths.into_iter().filter(|path| gone(path)).collect::<Vec<_>>()
+        let running = async_runtime::spawn_blocking(move || glint_core::fsx::gone(paths));
+        Box::pin(async move { running.await.unwrap_or_default() })
+    }
+
+    fn elsewhere(&self, path: PathBuf) -> Fut<Option<Elsewhere>> {
+        let running = async_runtime::spawn(glint_core::index::elsewhere(path));
+        Box::pin(async move { running.await.ok().flatten() })
+    }
+
+    fn folders_among(&self, paths: Vec<PathBuf>) -> Fut<Vec<PathBuf>> {
+        let running = async_runtime::spawn(async move {
+            let texts = paths.iter().map(into_text).collect();
+            let awake = glint_core::fsx::are_awake(texts).await.unwrap_or_default();
+            let awake = paths.into_iter().zip(awake);
+            let awake: Vec<_> = awake.filter_map(|(path, awake)| awake.then_some(path)).collect();
+            let is_folder = |path: &PathBuf| std::fs::metadata(exact_path(path)).is_ok_and(|found| found.is_dir());
+            let looking = async_runtime::spawn_blocking(move || awake.into_iter().filter(is_folder).collect());
+            looking.await.unwrap_or_default()
         });
+        Box::pin(async move { running.await.unwrap_or_default() })
+    }
+
+    fn fingerprints(&self, paths: Vec<PathBuf>) -> Fut<Vec<Option<Fingerprint>>> {
+        let running = async_runtime::spawn_blocking(move || paths.iter().map(|path| fingerprint(path)).collect());
         Box::pin(async move { running.await.unwrap_or_default() })
     }
 
@@ -529,6 +604,7 @@ impl Source for CoreSource {
                         path: request.path,
                         matching: request.options.matching,
                         exclusions: request.exclusions,
+                        hidden: request.hidden,
                         everything: request.everything,
                     };
                     glint_core::run_ripgrep_batched(window, text, request.id, request.max_results, state).await
@@ -539,6 +615,7 @@ impl Source for CoreSource {
                         path: request.path,
                         matching: request.options.matching,
                         exclusions: request.exclusions,
+                        hidden: request.hidden,
                         everything: request.everything,
                         ocr: request.options.ocr,
                     };
@@ -601,6 +678,19 @@ impl Source for CoreSource {
             let _ = found.try_send(covers::covers(rows));
         });
         Box::pin(async move { finding.recv().await.unwrap_or_default() })
+    }
+
+    fn told(&self, path: &Path) -> Fut<Told> {
+        // It goes with the future, which tells the reading that nobody waits for it any more.
+        let waiting = Arc::new(());
+        let waited_for = Arc::downgrade(&waiting);
+        let goes_on = move || waited_for.strong_count() > 0;
+        let running = async_runtime::spawn(glint_core::told::told(path.to_path_buf(), goes_on));
+        Box::pin(async move {
+            let told = running.await.unwrap_or_default();
+            drop(waiting);
+            told
+        })
     }
 
     fn search_index(&self) -> Fut<Option<SearchIndex>> {
@@ -756,7 +846,10 @@ fn core_op(op: FileOp) -> glint_core::shell::FileOp {
             taken,
         },
         FileOp::Purge { paths } => Core::Purge { paths },
-        FileOp::CopyInto { items } => Core::CopyInto { items: back(items) },
+        FileOp::CopyInto { items, by } => match by {
+            CopyingInto::Sync => Core::Sync { items: back(items) },
+            CopyingInto::Paste => Core::CopyInto { items: back(items) },
+        },
     }
 }
 

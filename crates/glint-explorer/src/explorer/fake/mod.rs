@@ -8,7 +8,10 @@ use super::find_types::{FindOptions, Found, SearchIndex};
 use super::ops_types::{ClipboardFiles, FileOp, JobKind, NewKind};
 use super::source::{CompressRequest, Effect, Resolved};
 use super::types::{Drive, KnownFolder, ListKind};
+use glint_core::index::Elsewhere;
+use glint_core::marks::carry::Uncarried;
 use glint_core::shell::Mover;
+use glint_model::better_names::Told;
 use glint_model::entries::{FileEntry, InArchive, RawEntry, Sort, SortKey, attr, sort_entries, with_details};
 use glint_model::paths::into_text;
 use std::cell::RefCell;
@@ -120,6 +123,14 @@ struct OpAnswers {
     cancel: bool,
     /// The most bytes an item may have to go to the Recycle Bin, when there is a limit.
     bin_limit: Option<u64>,
+    /// There is no Recycle Bin.
+    no_bin: bool,
+    /// An item that another program has open.
+    in_use: Option<PathBuf>,
+    /// A drive or share that doesn't answer, by a folder on it.
+    away: Option<PathBuf>,
+    /// The marks that the next operation leaves behind.
+    uncarried: Vec<Uncarried>,
 }
 
 #[derive(Default)]
@@ -132,17 +143,26 @@ struct State {
     drives: Vec<Drive>,
     /// Reading the drives waits here until released.
     drives_gate: Option<async_channel::Receiver<()>>,
+    late_drives: Option<async_channel::Receiver<Drive>>,
     known: Vec<KnownFolder>,
     resolves: HashMap<String, Resolved>,
     opens: HashMap<PathBuf, Option<PathBuf>>,
     watched: Vec<Vec<PathBuf>>,
+    /// How many times the watched folders were to be looked at again.
+    looks: usize,
     effects: Vec<Effect>,
     listed: Vec<String>,
+    /// What instant search knows of an item that isn't where it was.
+    elsewhere: Option<Elsewhere>,
     /// The folders asked for what stands for them ([`Source::covers`](super::Source::covers)), in order.
     looked_into: Vec<PathBuf>,
+    /// What files say of themselves.
+    told: HashMap<PathBuf, Told>,
     window: bool,
     bin_seq: u64,
     clipboard: Option<ClipboardFiles>,
+    /// The names of the files on the clipboard that have no path.
+    promised: Vec<String>,
     /// The name of the file a paste with no files on the clipboard makes (a picture or text there).
     paste_file: Option<String>,
     /// What Paste as link was asked to link, and where, in order.

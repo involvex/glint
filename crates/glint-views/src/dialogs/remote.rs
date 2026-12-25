@@ -582,7 +582,7 @@ impl RemoteDialog {
     /// Closes the dialog once a connection is saved, and opens the folder it was opened from to sign in, or the address
     /// of a new one.
     fn finish_save(&mut self, window: &mut Window, cx: &mut Context<Self>, made: &RemoteConnection, new: bool) {
-        window.close_dialog(cx);
+        super::close(cx.entity_id(), window, cx);
         if new {
             hidden::show_section(SidebarSection::Network, cx);
         }
@@ -678,12 +678,14 @@ impl RemoteDialog {
         };
         align_row(2.)
             .id("remote-test")
-            .role(if matches!(test, Test::Failed(_)) {
-                Role::Alert
-            } else {
-                Role::Status
-            })
-            .aria_label(line.clone())
+            .tells(
+                if matches!(test, Test::Failed(_)) {
+                    Role::Alert
+                } else {
+                    Role::Status
+                },
+                line.clone(),
+            )
             .test_support()
             .items_start()
             .text_size(theme::size::XS)
@@ -709,6 +711,7 @@ impl RemoteDialog {
         );
         if let Some(editing) = editing {
             let id = editing.id.clone();
+            let dialog = cx.entity_id();
             footer = footer.child(
                 Button::new("remote-remove")
                     .ghost()
@@ -717,7 +720,7 @@ impl RemoteDialog {
                     .label(t!("Remove"))
                     .on_click(move |_, window, cx| {
                         // Gone: the form closes too.
-                        remove_remote_then(window, cx, &id, WindowExt::close_dialog);
+                        remove_remote_then(window, cx, &id, move |window, cx| super::close(dialog, window, cx));
                     }),
             );
         }
@@ -892,6 +895,9 @@ pub fn open_with(
     let form = cx.new(|cx| Form::new(backend, editing, taken, cx));
     let view = cx.new(|cx| RemoteDialog::new(form.clone(), window, cx));
     super::show(window, cx, title, px(576.), view.clone());
+    // The name is what's typed first.
+    let name = view.read(cx).input(Field::Name).clone();
+    window.focus(&name.focus_handle(cx), cx);
     (form, view)
 }
 
@@ -1151,6 +1157,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_name_can_be_typed_as_the_dialog_opens(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = window(cx, Vec::new());
+        let (_, view) = open(&mut visual, &Fake::new(), None);
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.input("NAS", cx);
+        });
+        let name = view.read_with(&visual, |view, _| view.input(Field::Name).clone());
+        assert_eq!(name.read_with(&visual, |name, _| name.value()), "NAS");
+    }
+
+    #[gpui_kit::test]
     fn a_server_on_its_own_is_an_address_too(cx: &mut TestAppContext) {
         // Issue #72: a NAS's address alone, to pick one of its shares once signed in.
         let _guard = testing::lock();
@@ -1402,6 +1421,38 @@ mod tests {
         assert_eq!(fake.calls(), ["secret-delete nas"]);
         visual.run_until_parked();
         visual.update(|window, cx| assert!(!window.has_active_dialog(cx), "the form closed with it"));
+    }
+
+    #[gpui_kit::test]
+    fn a_question_that_comes_up_while_the_secret_is_kept_or_forgotten_stays_when_the_form_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let _guard = testing::lock();
+        let nas = saved("nas", "NAS", r"\\nas\photos");
+        let mut visual = window(cx, vec![nas.clone()]);
+        let fake = Fake::new();
+        let interrupted = |visual: &mut VisualTestContext, press: &'static str, call: &str| {
+            visual.update(|window, cx| {
+                window.render_frame(cx);
+                window.click(press, cx);
+                crate::dialogs::interrupt(window, cx);
+            });
+            settle(visual, "the change", |_| fake.calls().iter().any(|made| made == call));
+            testing::frames(visual);
+            assert!(has(visual, "Sure?"), "{press}");
+            assert!(!has(visual, "Edit “NAS”"), "{press}");
+            click(visual, "confirm-cancel");
+            visual.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        };
+        // Save.
+        let (_, view) = open(&mut visual, &fake, Some(nas.clone()));
+        let secret = view.read_with(&visual, |v, _| v.input(Field::Secret).clone());
+        type_into(&mut visual, &secret, "new");
+        interrupted(&mut visual, "remote-save", "secret-set nas new");
+        // Remove, which asks first.
+        open(&mut visual, &fake, Some(nas));
+        click(&mut visual, "remote-remove");
+        interrupted(&mut visual, "confirm-ok", "secret-delete nas");
     }
 
     #[gpui_kit::test]

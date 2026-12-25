@@ -3,6 +3,8 @@
 use super::{BIN_STORE, FakeDisk, Folder, empty_folder, key};
 use crate::explorer::source::{Effect, Resolved, Source};
 use crate::explorer::types::{Drive, KnownFolder, ListKind};
+use glint_core::index::Elsewhere;
+use glint_model::better_names::Told;
 use glint_model::entries::{FileEntry, Sort, SortKey, sort_entries};
 use glint_model::location::Location;
 use glint_model::paths::RECYCLE_BIN;
@@ -137,6 +139,14 @@ impl FakeDisk {
         self.state.borrow_mut().folders.remove(&key(path));
     }
 
+    /// Instant search knows that what was at `item` is at `now`, or in the Recycle Bin without one.
+    pub fn set_elsewhere(&self, item: &str, now: Option<&str>) {
+        self.state.borrow_mut().elsewhere = Some(Elsewhere {
+            item: item.into(),
+            now: now.map(PathBuf::from),
+        });
+    }
+
     /// Holds listings of `path` back until the returned sender sends (or is dropped).
     #[must_use]
     pub fn hold(&self, path: &str) -> async_channel::Sender<()> {
@@ -145,7 +155,8 @@ impl FakeDisk {
         gate
     }
 
-    /// Holds reads of `path` as a row ([`Source::entries_of`]) back until the returned sender sends (or is dropped).
+    /// Holds reads of `path` as a row ([`Source::entries_of`]), and the question whether it is a folder, back until the
+    /// returned sender sends (or is dropped).
     #[must_use]
     pub fn hold_row(&self, path: &str) -> async_channel::Sender<()> {
         let (gate, wait) = async_channel::bounded(1);
@@ -166,6 +177,14 @@ impl FakeDisk {
         gate
     }
 
+    /// What is sent is a drive that has answered after the drives were read.
+    #[must_use]
+    pub fn late_drives(&self) -> async_channel::Sender<Drive> {
+        let (sender, late) = async_channel::unbounded();
+        self.state.borrow_mut().late_drives = Some(late);
+        sender
+    }
+
     /// Sets the known folders that reading them answers.
     pub fn set_known(&self, known: Vec<KnownFolder>) {
         self.state.borrow_mut().known = known;
@@ -179,6 +198,11 @@ impl FakeDisk {
             Resolved::File(PathBuf::from(path))
         };
         self.state.borrow_mut().resolves.insert(text.to_string(), found);
+    }
+
+    /// The file at `path` says this of itself.
+    pub fn on_told(&self, path: impl Into<PathBuf>, told: Told) {
+        self.state.borrow_mut().told.insert(path.into(), told);
     }
 
     /// Makes opening `path` succeed. `folder` is the folder it turns out to be (a shortcut's target), or `None` when
@@ -217,6 +241,12 @@ impl FakeDisk {
     #[must_use]
     pub fn watch_calls(&self) -> usize {
         self.state.borrow().watched.len()
+    }
+
+    /// How many times the watched folders were to be looked at again.
+    #[must_use]
+    pub fn looks(&self) -> usize {
+        self.state.borrow().looks
     }
 
     /// The effects the model sent, in order.

@@ -132,11 +132,10 @@ pub fn init_with(cx: &mut App, housekeeping: bool) {
     cx.set_global(Core { app, events });
 }
 
-/// Core's states, registered with `manage`: the work in flight, the folder watcher, the thumbnail service and the
-/// tool installs. Without them core's `State<T>` lookups would panic.
+/// Core's states, registered with `manage`: the work in flight, the thumbnail service and the tool
+/// installs. Without them core's `State<T>` lookups would panic.
 fn register_states(app: &AppHandle) {
     app.manage(glint_core::AppState::default());
-    app.manage(glint_core::watch::FolderWatcher::default());
     app.manage(glint_core::thumbs::Thumbs::default());
     app.manage(glint_core::tools::Installs::default());
 }
@@ -308,6 +307,14 @@ pub fn call<T: Send + 'static, E: From<JoinError> + Send + 'static>(
     future: impl Future<Output = Result<T, E>> + Send + 'static,
 ) -> Call<T, E> {
     let joined = host::async_runtime::spawn(future);
+    Box::pin(async move { joined.await? })
+}
+
+/// As [`call`], for as long as somebody waits for the answer: a call that is dropped ends where it waits next.
+pub fn call_while_wanted<T: Send + 'static, E: From<JoinError> + Send + 'static>(
+    future: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Call<T, E> {
+    let joined = host::async_runtime::spawn_while_wanted(future);
     Box::pin(async move { joined.await? })
 }
 

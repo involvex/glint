@@ -6,6 +6,9 @@ use super::tests_view::{Rig, badge, chose, head, item, menu_with, rig};
 use super::view::{GRACE, MenuView, MenuViewEvent, OPEN_AFTER, inside_triangle};
 use crate::kit::prelude::*;
 use crate::testing;
+use gpui_kit::accesskit::Live;
+use gpui_kit::base::ScrollbarMode;
+use gpui_kit::component::Theme;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::cell::RefCell;
@@ -54,7 +57,23 @@ fn rig_at(cx: &mut TestAppContext, nodes: Vec<Node>, left: f32, top: f32) -> Rig
     rig
 }
 
+/// What a row has at either end beside its words and its keys.
+const ROW_PAD: Pixels = px(8.);
+
 impl Rig {
+    /// The thumb of the menu's scrollbar, as it is painted: a little wider while it is dragged.
+    fn thumb(&mut self) -> Bounds<Pixels> {
+        let thumb = self.visual.update(|window, cx| {
+            window.render_frame(cx);
+            let scale = window.scale_factor();
+            let painted = window.painted_quads().into_iter();
+            painted
+                .map(|quad| quad.bounds.map(|value| px(value.0 / scale)))
+                .find(|quad| (px(6.)..=px(8.)).contains(&quad.size.width) && quad.size.height > px(40.))
+        });
+        thumb.expect("the menu is long")
+    }
+
     fn bounds(&mut self, label: &str) -> Bounds<Pixels> {
         self.visual.update(|window, _| window.find_by_label(label).bounds())
     }
@@ -146,6 +165,40 @@ fn the_head_and_the_strip_stay_put_while_the_rows_scroll(cx: &mut TestAppContext
     assert_eq!(rig.bounds("setup.exe").origin, head_at);
     assert_eq!(rig.bounds("Cut").origin, strip_at);
     assert!(rig.bounds("Item menu").size.height <= px(526.));
+}
+
+/// Bug: the scrollbar lay over the last letters of the keys, and mirrored over their first ones.
+#[gpui_kit::test]
+fn the_scrollbar_is_beside_the_keys_and_is_dragged_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, (0..40).map(|i| item(&format!("Row {i}"))).collect());
+    rig.visual
+        .update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    for rtl in [false, true] {
+        testing::mirror(&mut rig.visual, rtl);
+        rig.frame();
+        let first = rig.bounds("Row 0");
+        let thumb = rig.thumb();
+        let is_beside = if rtl {
+            thumb.right() <= first.left() + ROW_PAD
+        } else {
+            thumb.left() >= first.right() - ROW_PAD
+        };
+        assert!(is_beside, "mirrored: {rtl}, {thumb:?} and {first:?}");
+        // Down, and back.
+        let mut drag = |way: Pixels| {
+            let from = rig.thumb().center();
+            let to = from + point(px(0.), way);
+            rig.visual.update(|window, cx| window.drag(from, to, cx));
+            rig.frame();
+            first.top() - rig.bounds("Row 0").top()
+        };
+        let moved = drag(px(50.));
+        assert!(moved > px(100.), "mirrored: {rtl}, {moved:?}");
+        assert_eq!(drag(px(-50.)), px(0.), "mirrored: {rtl}");
+        assert_eq!(rig.events(), vec![]);
+    }
+    testing::set_rtl(false);
 }
 
 #[gpui_kit::test]
@@ -242,6 +295,31 @@ fn the_arrows_and_escape_go_into_a_flyout_and_back_to_its_row(cx: &mut TestAppCo
     assert_eq!(rig.events(), vec![]);
     rig.press("escape");
     assert_eq!(rig.events(), vec![MenuViewEvent::Dismissed]);
+}
+
+/// Bug: a flyout's rows are drawn outside of what has the keyboard, so a screen reader stayed on the row that opened it.
+#[gpui_kit::test]
+fn the_row_the_keyboard_is_on_in_a_flyout_is_read_out(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig_at(cx, with_flyout(3), 100., 20.);
+    let read_out = |rig: &mut Rig| {
+        rig.frame();
+        rig.visual.update(|window, _| {
+            let rows = window.find_all_by_role(Role::MenuItem);
+            let live = rows.iter().filter(|row| row.live() == Some(Live::Polite));
+            live.filter_map(|row| row.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+    };
+    rig.press("down");
+    assert_eq!(read_out(&mut rig), [""; 0]);
+    rig.press("right");
+    assert_eq!(read_out(&mut rig), ["Inner 0"]);
+    rig.press("down");
+    assert_eq!(read_out(&mut rig), ["Inner 1"]);
+    rig.press("left");
+    assert_eq!(read_out(&mut rig), [""; 0]);
+    assert!(testing::heard(&mut rig.visual).starts_with("More, MenuItem"));
 }
 
 #[gpui_kit::test]

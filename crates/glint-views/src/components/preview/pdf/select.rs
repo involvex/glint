@@ -2,6 +2,8 @@
 //! read when it is copied.
 
 use super::PdfView;
+use crate::components::preview::on_page::{self, Grain};
+use crate::frames::each_frame;
 use crate::keep::Keep;
 use crate::kit::prelude::*;
 use glint_model::page_text::PageText;
@@ -11,10 +13,9 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often the pages scroll on while the pointer, selecting text, is above or below them: each frame at 60 Hz.
-const TICK: Duration = Duration::from_millis(16);
-/// How far they scroll each time, for every pixel that the pointer is away from them.
-const PULL: f32 = 0.16;
+/// How far the pages scroll in a second while the pointer, selecting text, is above or below them, for every pixel that
+/// it is away from them.
+const PULL: f32 = 10.;
 
 /// A place in the PDF's text: a byte of the text of a page (0 is the first).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,40 +24,8 @@ pub(super) struct Spot {
     pub(super) at: usize,
 }
 
-/// What a press of the button takes at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Grain {
-    Sign,
-    Word,
-    Line,
-}
-
-impl Grain {
-    /// A second press takes the word, and a third one the line.
-    fn of(presses: usize) -> Self {
-        match presses {
-            0 | 1 => Grain::Sign,
-            2 => Grain::Word,
-            _ => Grain::Line,
-        }
-    }
-
-    fn around(self, at: usize, text: &PageText) -> Range<usize> {
-        match self {
-            Grain::Sign => at..at,
-            Grain::Word => text.word(at),
-            Grain::Line => text.line(at),
-        }
-    }
-}
-
-/// The text selected: all from where it was begun to where it was drawn to, whichever comes first.
-#[derive(Clone, Debug)]
-pub(super) struct Selection {
-    begun: Range<Spot>,
-    drawn_to: Range<Spot>,
-    grain: Grain,
-}
+/// The text selected.
+pub(super) type Selection = on_page::Selection<Spot>;
 
 impl Selection {
     /// All of `pages`.
@@ -69,15 +38,7 @@ impl Selection {
             page: pages.end.saturating_sub(1),
             at: usize::MAX,
         };
-        Selection {
-            begun: start..start,
-            drawn_to: end..end,
-            grain: Grain::Sign,
-        }
-    }
-
-    pub(super) fn range(&self) -> Range<Spot> {
-        self.begun.start.min(self.drawn_to.start)..self.begun.end.max(self.drawn_to.end)
+        Selection::from_to(start, end)
     }
 
     /// The pages it is on.
@@ -162,21 +123,18 @@ impl PdfView {
     /// anywhere else it takes hold of the pages.
     pub(super) fn pointer_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.wanted = None;
         let begun = self.selection.take().filter(|_| event.modifiers.shift);
-        if let Some(begun) = begun {
-            let drawn_to = self.around(event.position, begun.grain);
-            self.selection = Some(Selection {
-                drawn_to: drawn_to.unwrap_or_else(|| begun.drawn_to.clone()),
-                ..begun
-            });
+        if let Some(mut begun) = begun {
+            if let Some(to) = self.around(event.position, begun.grain) {
+                begun.draw_to(to);
+            }
+            self.selection = Some(begun);
             self.draw_selection(window, cx);
         } else if self.is_over_text(event.position) {
             let grain = Grain::of(event.click_count);
-            self.selection = self.around(event.position, grain).map(|begun| Selection {
-                drawn_to: begun.clone(),
-                begun,
-                grain,
-            });
+            let begun = self.around(event.position, grain);
+            self.selection = begun.map(|begun| Selection::new(begun, grain));
             self.draw_selection(window, cx);
         } else {
             let scroll = self.scroll.get();
@@ -191,21 +149,15 @@ impl PdfView {
     /// The pointer selects text until the button comes up. The pages scroll on while it is above or below them.
     fn draw_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drag = Some(Drag::Text);
-        self.pulling.hold(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(TICK).await;
-                if this.update_in(cx, Self::pull).is_err() {
-                    return;
-                }
-            }
-        }));
+        self.pulling.hold(each_frame(Self::pull, window, cx));
     }
 
     /// Scrolls toward the pointer when it is past an edge of the pages, and selects as far as it is.
-    fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pull(&mut self, since: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let at = window.mouse_position();
         let pages = self.scroll.get().viewport;
-        let past = |at: Pixels, from: Pixels, to: Pixels| f32::from(at - at.clamp(from, to)) * PULL;
+        let past =
+            |at: Pixels, from: Pixels, to: Pixels| f32::from(at - at.clamp(from, to)) * PULL * since.as_secs_f32();
         let (across, down) = (
             past(at.x, pages.left(), pages.right()),
             past(at.y, pages.top(), pages.bottom()),
@@ -220,7 +172,7 @@ impl PdfView {
             return;
         };
         if let (Some(drawn_to), Some(selection)) = (self.around(at, grain), &mut self.selection) {
-            selection.drawn_to = drawn_to;
+            selection.draw_to(drawn_to);
             cx.notify();
         }
     }
@@ -291,11 +243,7 @@ mod tests {
 
     fn from_to(begun: (usize, usize), drawn_to: (usize, usize)) -> Selection {
         let spot = |(page, at)| Spot { page, at };
-        Selection {
-            begun: spot(begun)..spot(begun),
-            drawn_to: spot(drawn_to)..spot(drawn_to),
-            grain: Grain::Sign,
-        }
+        Selection::from_to(spot(begun), spot(drawn_to))
     }
 
     #[test]
@@ -315,16 +263,5 @@ mod tests {
         assert_eq!(all.on_page(2, 0), 0..0);
         assert!(!all.range().is_empty());
         assert!(from_to((2, 3), (2, 3)).range().is_empty());
-    }
-
-    #[test]
-    fn a_selection_by_words_keeps_the_word_it_was_begun_with() {
-        let spot = |at| Spot { page: 0, at };
-        let mut selection = from_to((0, 0), (0, 0));
-        (selection.begun, selection.grain) = (spot(10)..spot(14), Grain::Word);
-        selection.drawn_to = spot(20)..spot(23);
-        assert_eq!(selection.range(), spot(10)..spot(23));
-        selection.drawn_to = spot(2)..spot(5);
-        assert_eq!(selection.range(), spot(2)..spot(14));
     }
 }

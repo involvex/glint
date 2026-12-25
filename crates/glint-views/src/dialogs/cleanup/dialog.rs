@@ -6,8 +6,10 @@ use super::rules::{
     grouping_titles, size_at, size_titles, sort_at, sort_titles,
 };
 use super::{Item, LANE};
+use crate::components::cursor::asks_for_menu;
 use crate::components::file_grid::thumbnail::{self, Thumbnails, Want};
 use crate::components::menus::{Entry, MenuViewEvent, Node, OpenMenu, Opens, visible_items};
+use crate::components::shown::show_files;
 use crate::core_bridge;
 use crate::explorer::{self, LaunchTarget};
 use crate::kit::prelude::*;
@@ -149,6 +151,8 @@ pub struct CleanupDialog {
     /// The row menu that is open, if any, and the line it is for.
     menu: Option<OpenMenu>,
     menu_line: usize,
+    /// The line chosen or unchosen last and which of the two it was, which Shift and a click on another go on from.
+    turned: Option<(usize, bool)>,
     scroll: UniformListScrollHandle,
     /// The line the keyboard is on.
     cursor: usize,
@@ -239,6 +243,7 @@ impl CleanupDialog {
             shown: None,
             last_footer: None,
             menu: None,
+            turned: None,
             menu_line: 0,
             scroll: UniformListScrollHandle::new(),
             cursor: 0,
@@ -295,8 +300,9 @@ impl CleanupDialog {
                 count,
                 size,
                 stayed,
+                for_good,
             } => {
-                let message = recycled_message(*kind, *count, *size, *stayed);
+                let message = recycled_message(*kind, *count, *size, *stayed, *for_good);
                 window.push_notification(Notification::success(message).id::<RecycledToast>(), cx);
             }
         }
@@ -337,6 +343,7 @@ impl CleanupDialog {
                     cx,
                 );
             });
+            show_files(cx);
         }
     }
 
@@ -382,8 +389,9 @@ impl CleanupDialog {
         if unchanged {
             return;
         }
-        // What a menu was opened on may be gone from the list now.
+        // What a menu was opened on may be gone from the list now, and the lines have moved.
         self.menu = None;
+        self.turned = None;
         let Some(source) = ready else {
             self.shown = None;
             self.cursor = 0;
@@ -501,6 +509,7 @@ impl CleanupDialog {
             Some(Line::Row { item, .. }) => {
                 if let Some(found) = shown.scan.items.get(item) {
                     let on = !chosen.contains(&found.path);
+                    self.turned = Some((ix, on));
                     self.model
                         .update(cx, |model, cx| model.toggle(std::slice::from_ref(&found.path), on, cx));
                 }
@@ -519,10 +528,30 @@ impl CleanupDialog {
                     })
                     .unwrap_or_default();
                 let all = !paths.is_empty() && paths.iter().all(|path| chosen.contains(path));
+                self.turned = Some((ix, !all));
                 self.model.update(cx, |model, cx| model.toggle(&paths, !all, cx));
             }
             None => {}
         }
+    }
+
+    /// Shift and a click, or Shift+Space: every row from the line turned last to line `ix` is chosen, or unchosen, as that
+    /// one was.
+    fn toggle_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let (Some((from, on)), Some(shown)) = (self.turned, &self.shown) else {
+            self.toggle_shown(ix, cx);
+            return;
+        };
+        let lines = shown.ready.lines.get(from.min(ix)..=from.max(ix)).unwrap_or_default();
+        let paths: Vec<String> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Row { item, .. } => shown.ready.scan.items.get(*item),
+                Line::Group(_) => None,
+            })
+            .map(|item| item.path.clone())
+            .collect();
+        self.model.update(cx, |model, cx| model.toggle(&paths, on, cx));
     }
 
     /// Chooses what a helper picks of what is shown, instead of what was chosen (`helper.pick`): Ctrl+A and the
@@ -599,7 +628,7 @@ impl CleanupDialog {
         let name = if name.is_empty() { folder.to_string() } else { name };
         let width = dialog_width(window.viewport_size().width);
         let view = cx.entity();
-        window.close_dialog(cx);
+        crate::dialogs::close(view.entity_id(), window, cx);
         crate::dialogs::show(
             window,
             cx,
@@ -742,7 +771,8 @@ impl CleanupDialog {
 
     /// The results are one tab stop: Up and Down move, Page Up and Page Down jump a page (the rows the viewport
     /// holds), Home and End go to the ends, Ctrl+A chooses everything listed, Space chooses the line as Enter does
-    /// (`Confirm`), or a whole group on its heading, and the menu key (or Shift+F10) opens the line's menu.
+    /// (`Confirm`), or a whole group on its heading, Shift+Space the rows up to the line, and the menu key (or Shift+F10)
+    /// opens the line's menu.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let lines = self.line_count();
         if lines == 0 {
@@ -750,7 +780,7 @@ impl CleanupDialog {
         }
         let modifiers = event.keystroke.modifiers;
         // The menu key and Shift+F10 open the cursor line's menu, as a right click does.
-        if event.keystroke.key == "menu" || (event.keystroke.key == "f10" && modifiers.shift) {
+        if asks_for_menu(&event.keystroke) {
             self.open_cursor_menu(window, cx);
             cx.stop_propagation();
             return;
@@ -760,7 +790,12 @@ impl CleanupDialog {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.modifiers.modified() {
+        if event.keystroke.key == "space" && modifiers == Modifiers::shift() {
+            self.toggle_to(self.cursor.min(lines - 1), cx);
+            cx.stop_propagation();
+            return;
+        }
+        if modifiers.modified() {
             return;
         }
         // Left and Right on a heading fold and unfold it.

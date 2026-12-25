@@ -1,19 +1,21 @@
 //! What the pointer does on the list besides clicking: a press on an item that turns into dragging the selection out of
-//! the window, a press on the empty part that turns into a rectangle selecting the rows it crosses, and the middle
-//! button's scrolling (`crate::components::autoscroll`).
+//! the window, a press on the empty part or beside a name that turns into a rectangle selecting the rows it crosses, and
+//! the middle button's scrolling (`crate::components::autoscroll`).
 //!
 //! A canvas under the list registers window-level mouse listeners while a press or a marquee is under way
 //! ([`FileList::tracking`] says so), so the drag follows the pointer wherever it goes in the window, and the button
 //! going up anywhere ends it.
 
-use super::{DragFromArchive, FileList, FileListEvent, Press, ROW_HEIGHT};
+use super::{DragFromArchive, FileList, FileListEvent, NameClick, Press, ROW_HEIGHT};
 use crate::components::autoscroll::{self, Autoscroll, Autoscrolls};
-use crate::explorer::Rows;
+use crate::explorer::{Rows, Selection};
+use crate::frames::{Frames, each_frame};
 use crate::keep::Keep;
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{self, DragEnd, DragError, Offer};
 use glint_model::entries::{FileEntry, is_archived, is_recycled};
 use glint_model::grid::{Point as ContentPoint, marquee_lines};
+use glint_model::num::saturating_usize;
 use glint_model::paths::into_text;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -28,8 +30,8 @@ use std::time::{Duration, Instant};
 pub(crate) const DRAG_AFTER: f32 = 6.;
 /// A marquee shows only once the pointer has moved this far on either axis (`< 4` on both: nothing yet).
 const MARQUEE_AFTER: f32 = 4.;
-/// How often the list scrolls while the pointer is held at its edge.
-const SCROLL_EVERY: Duration = Duration::from_millis(30);
+/// How many rows a second the list and the grid scroll while a marquee is held at their edge.
+pub(crate) const EDGE_ROWS: f32 = 16.;
 
 /// The lines a marquee covers.
 #[derive(Clone, Copy, PartialEq)]
@@ -48,34 +50,36 @@ impl From<Option<(usize, usize)>> for Covered {
     }
 }
 
-/// A rectangle being dragged over the list's empty part.
+/// A rectangle being dragged over the list.
 pub(super) struct Marquee {
     /// Where the button went down, in the list's content pixels (the scrolled part included).
     start: ContentPoint,
     /// Where the pointer is now, in window pixels.
     pointer: Point<Pixels>,
-    /// What was selected when the button went down with Ctrl held: it stays selected.
+    /// What was selected before the button went down with Ctrl or Shift held: it stays selected.
     base: Vec<PathBuf>,
     /// The pointer has moved far enough for the rectangle to show.
     drawn: bool,
     /// What the rectangle covered last: a move that changes neither of its lines changes nothing.
     last: Covered,
-    /// The task scrolling the list while the pointer is held beyond its top or bottom.
-    scroller: Keep<Task<()>>,
+    /// The frames that the list scrolls with while the pointer is held beyond its top or bottom.
+    scroller: Keep<Frames>,
 }
 
 /// The window-level mouse listeners a canvas under the list registers each frame: they do nothing unless a
-/// press or a marquee is being tracked.
+/// press or a marquee is being tracked, or a pen's second tap on a name waits to rename.
 #[derive(Clone)]
 pub(super) struct Tracker {
     this: WeakEntity<FileList>,
     tracking: Rc<Cell<bool>>,
+    name_click: Entity<NameClick>,
 }
 
 impl Tracker {
     /// Registers the listeners for this frame (call it while painting). `area` is the list's hitbox.
     pub(super) fn track(&self, area: HitboxId, window: &mut Window) {
         let (this, tracking) = (self.this.clone(), self.tracking.clone());
+        NameClick::hear_presses(&self.name_click, window);
         // Ctrl+wheel and a pinch zoom: taken before the list scrolls with the wheel (the capture phase comes first),
         // unless the pointer is over something drawn in front of the list, such as Quick Look, which takes them. A
         // pinch is tested as the wheel is: hover would say no while the keyboard was used last.
@@ -171,6 +175,16 @@ impl FileList {
         -f32::from(self.scroll.0.borrow().base_handle.offset().y)
     }
 
+    /// The first of `rows` that is in view, and how many fit in it.
+    pub(super) fn in_view(&self, rows: &Rows, window: &Window) -> (usize, usize) {
+        let line = f32::from(ROW_HEIGHT.to_pixels(window.rem_size()));
+        let top = saturating_usize(self.scroll_top() / line);
+        let page = saturating_usize(f32::from(self.area.get().size.height) / line).max(1);
+        // A group's title has no row, nor has a line that matched a search.
+        let first = (top..top + page).find_map(|at| layout_rows::row_of_line(rows, at));
+        (first.unwrap_or(0), page)
+    }
+
     /// A window position in the list's content pixels: from its left edge, from its top with the scrolled part
     /// included.
     fn content_point(&self, at: Point<Pixels>) -> ContentPoint {
@@ -186,6 +200,7 @@ impl FileList {
         Tracker {
             this: self.this.clone(),
             tracking: self.tracking.clone(),
+            name_click: self.name_click.clone(),
         }
     }
 
@@ -198,7 +213,11 @@ impl FileList {
 
     /// A press on an item may turn into a drag: remembered with where it began (`press.current`).
     pub(super) fn begin_press(&mut self, narrow_to: Option<PathBuf>, at: Point<Pixels>) {
-        self.press = Some(Press { narrow_to, at });
+        self.press = Some(Press {
+            narrow_to,
+            at,
+            sweeps: None,
+        });
         self.tracking.set(true);
     }
 
@@ -226,7 +245,15 @@ impl FileList {
             f32::from(event.position.y - press.at.y),
         );
         if dx.hypot(dy) >= DRAG_AFTER {
-            self.press = None;
+            let Some(press) = self.press.take() else { return };
+            if let Some(kept) = press.sweeps {
+                self.marquee_from(press.at, &kept);
+                if let Some(marquee) = self.marquee.as_mut() {
+                    marquee.pointer = event.position;
+                }
+                self.update_marquee(window, cx);
+                return;
+            }
             self.stop_tracking_if_idle();
             self.drag_out(window, cx);
         }
@@ -239,7 +266,7 @@ impl FileList {
             self.marquee = None;
             cx.notify();
         }
-        self.release(cx);
+        self.release(window, cx);
         self.stop_tracking_if_idle();
     }
 
@@ -297,17 +324,22 @@ impl FileList {
         .detach();
     }
 
-    /// A press on the empty part starts a marquee. Nothing shows until the pointer has moved; with Ctrl held
-    /// what was selected stays selected.
-    pub(super) fn begin_marquee(&mut self, at: Point<Pixels>, additive: bool, cx: &mut Context<Self>) {
-        let base = match (additive, self.explorer.read(cx).pane_tab(self.pane)) {
-            (true, Some(tab)) => tab.selection.iter().map(Path::to_path_buf).collect(),
-            _ => Vec::new(),
+    /// A press on the empty part starts a marquee. Nothing shows until the pointer has moved; what was selected stays
+    /// selected where it is `additive`.
+    pub(super) fn begin_marquee(&mut self, at: Point<Pixels>, additive: bool, cx: &App) {
+        let kept = match (additive, self.explorer.read(cx).pane_tab(self.pane)) {
+            (true, Some(tab)) => tab.selection.clone(),
+            _ => Selection::default(),
         };
+        self.marquee_from(at, &kept);
+    }
+
+    /// A marquee starts at `at`, and `kept` stays selected with what it covers.
+    fn marquee_from(&mut self, at: Point<Pixels>, kept: &Selection) {
         self.marquee = Some(Marquee {
             start: self.content_point(at),
             pointer: at,
-            base,
+            base: kept.iter().map(Path::to_path_buf).collect(),
             drawn: false,
             last: Covered::Unread,
             scroller: Keep::default(),
@@ -333,14 +365,7 @@ impl FileList {
         };
         if newly_drawn {
             // Held beyond the top or bottom, the list scrolls, and what comes into view is covered too.
-            let scroller = cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(SCROLL_EVERY).await;
-                    if !matches!(this.update_in(cx, FileList::scroll_tick), Ok(true)) {
-                        break;
-                    }
-                }
-            });
+            let scroller = each_frame(FileList::scroll_at_edge, window, cx);
             if let Some(marquee) = self.marquee.as_mut() {
                 marquee.scroller.hold(scroller);
             }
@@ -349,11 +374,10 @@ impl FileList {
         self.commit_marquee(window, cx);
     }
 
-    /// One step of the list scrolling under a held marquee: half a row towards the edge the pointer is at or beyond.
-    /// False once there is no marquee.
-    pub(super) fn scroll_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// One step of the list scrolling under a held marquee, towards the edge the pointer is at or beyond.
+    pub(super) fn scroll_at_edge(&mut self, since: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let Some(marquee) = self.marquee.as_ref().filter(|marquee| marquee.drawn) else {
-            return self.marquee.is_some();
+            return;
         };
         let area = self.area.get();
         let edge = space(6.).to_pixels(window.rem_size());
@@ -368,15 +392,14 @@ impl FileList {
             let row = f32::from(ROW_HEIGHT.to_pixels(window.rem_size()));
             let handle = self.scroll.0.borrow().base_handle.clone();
             let most = f32::from(handle.max_offset().y).max(0.);
-            let top = (self.scroll_top() + step * row / 2.).clamp(0., most);
+            let top = (self.scroll_top() + step * row * EDGE_ROWS * since.as_secs_f32()).clamp(0., most);
             handle.set_offset(point(px(0.), px(-top)));
             self.update_marquee(window, cx);
         }
-        true
     }
 
     /// Selects what the rectangle covers now, if that differs from last time: the rows it crosses, added to what was
-    /// selected with Ctrl; the first of them is the anchor, the last has the focus.
+    /// selected with Ctrl or Shift; the first of them is the anchor, the last has the focus.
     fn commit_marquee(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(marquee) = self.marquee.as_ref().filter(|marquee| marquee.drawn) else {
             return;
@@ -395,22 +418,25 @@ impl FileList {
             return;
         }
         marquee.last = covered.into();
-        // Grouped, the list's lines are headers and rows: what is covered is the rows among them.
-        let hits: Vec<usize> = covered
-            .into_iter()
-            .flat_map(|(first, last)| first..=last)
-            .filter_map(|line| layout_rows::row_of_line(&rows, line))
-            .collect();
-        let (first, last) = (hits.first().copied(), hits.last().copied());
-        let path_at = |i: Option<usize>| i.and_then(|i| rows.get(i)).map(|entry| entry.path.as_path());
-        let paths = marquee
-            .base
-            .iter()
-            .map(PathBuf::as_path)
-            .chain(hits.iter().filter_map(|&i| path_at(Some(i))));
-        let (anchor, focus) = (path_at(first), path_at(last));
-        self.explorer
-            .update(cx, |explorer, cx| explorer.set_selection(paths, anchor, focus, cx));
+        // Grouped, the list's lines are headers and rows: what is covered is the run of rows among them.
+        let run = covered.and_then(|(first, last)| {
+            let row = |line| layout_rows::row_of_line(&rows, line);
+            Some(((first..=last).find_map(row)?, (first..=last).rev().find_map(row)?))
+        });
+        let base = &marquee.base;
+        self.explorer.update(cx, |explorer, cx| {
+            if let Some((first, last)) = run.filter(|_| base.is_empty()) {
+                explorer.select_rows(&rows, first, last, cx);
+                return;
+            }
+            let path_at = |i| rows.get(i).map(|entry: &FileEntry| entry.path.as_path());
+            let hits = run
+                .into_iter()
+                .flat_map(|(first, last)| first..=last)
+                .filter_map(path_at);
+            let (anchor, focus) = run.map_or((None, None), |(first, last)| (path_at(first), path_at(last)));
+            explorer.set_selection(base.iter().map(PathBuf::as_path).chain(hits), anchor, focus, cx);
+        });
     }
 
     /// The rectangle, as a box in the list's own pixels (its top is the list's scroll-less top), or None.

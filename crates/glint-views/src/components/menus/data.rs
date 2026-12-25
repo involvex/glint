@@ -1,9 +1,10 @@
 //! What the menus read that isn't in the explorer: the editors and terminals found on this PC, the kinds File
-//! Explorer's New menu has, the tags on the items, the next Undo, the paired PCs.
+//! Explorer's New menu has, the plugins, the tags on the items, the next Undo, the paired PCs.
 //!
 //! The first two come from glint-core, read in the background ([`Sources`]) when the host is made and again each time
 //! a menu opens, so a menu never waits: it shows what was last read. Windows' own menu comes from there too, when it is
-//! asked for ([`windows`](super::windows)). Tests give [`Sources`] fakes.
+//! asked for ([`windows`](super::windows)). Tests give [`Sources`] fakes. The plugins are those of `crate::plugins`, which
+//! are read again then as well.
 
 use super::windows::ReadMenu;
 use crate::components::row_facts;
@@ -13,8 +14,9 @@ use glint_core::newmenu::NewKind;
 use glint_core::openers::Opener;
 use glint_model::custom::CustomCommand;
 use glint_model::marks::{Label, Marks};
+use glint_model::plugins::Plugin;
 use gpui_kit::App;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,6 +28,11 @@ pub struct MenuData {
     pub openers: Vec<Opener>,
     /// The kinds of file Windows' New menu has.
     pub new_kinds: Vec<NewKind>,
+    /// The plugins that can be used, whose commands the menus have.
+    pub plugins: Arc<[Plugin]>,
+    /// What lies around all that the menu is for, of the names that some of those commands are only for
+    /// (`crate::plugins::look_around`). The host looks each time a menu is asked for.
+    pub around: HashSet<String>,
     /// The tags each item has, by its path in lower case: what the rows read, for the items the menu is about. An item
     /// not read yet is missing.
     pub tags: HashMap<String, Vec<String>>,
@@ -37,6 +44,8 @@ pub struct MenuData {
     /// What Undo would take back, or None when there is nothing to undo.
     /// The host fills it from the explorer each time a folder menu opens.
     pub undo: Option<UndoWhat>,
+    /// What Redo would do again, filled as `undo` is.
+    pub redo: Option<UndoWhat>,
     /// The patterns of "Rename as" and the names of New's quick folders, from Settings (`quick_renames`,
     /// `quick_folders`): the host fills them each time a menu opens.
     pub quick_renames: Vec<String>,

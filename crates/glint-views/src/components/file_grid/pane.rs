@@ -4,10 +4,12 @@
 use super::{
     App, Cell, Context, DropOver, FileGrid, GridLayout, GridRoom, LAST_SIZE, Measured, Metrics, MouseDownEvent,
     MouseUpEvent, PaneView, Path, Pixels, Rc, Size, SortPlace, SortScope, Window, ahead, empty, handler, keep_place,
-    lego, nearest_f32, place_of, px, settle, size, state, theme, tile, top_of,
+    lego, nearest_f32, place_of, px, settle, size, state, tile, top_of,
 };
-use crate::components::file_list::calm::LeftOut;
+use crate::components::file_list::calm::{Bare, LeftOut};
+use crate::plugins::Signs;
 use glint_model::paths::RelativeTo;
+use std::path::PathBuf;
 
 impl FileGrid {
     /// What the pane's active tab holds, or `None` when the pane has no tab.
@@ -23,6 +25,8 @@ impl FileGrid {
                 SortPlace::RecycleBin
             } else if gallery {
                 SortPlace::Gallery
+            } else if tab.location.is_recent() {
+                SortPlace::Recent
             } else {
                 SortPlace::Folder
             },
@@ -33,10 +37,11 @@ impl FileGrid {
         let run = explorer.size_run(&tab.location).filter(|_| !search);
         // How the items differ from the other pane's (search results have none).
         let diffs = explorer.comparison_of(tab.id).filter(|_| !search);
-        let diff_same = diffs
+        let alike = diffs
             .as_ref()
             .filter(|_| explorer.dual_view.diff_only)
-            .map_or(0, |diffs| diffs.same);
+            .map(|diffs| diffs.alike())
+            .unwrap_or_default();
         // A search speaks for itself; a plain folder, the Gallery and Recent by what the listing holds.
         let place = if gallery {
             empty::Place::Gallery
@@ -47,22 +52,34 @@ impl FileGrid {
         };
         let left_out = LeftOut::of(explorer, tab).map(empty::Empty::LeftOut);
         let empty = match &tab.find {
-            Some(find) if left_out.is_some() && !find.running && find.error.is_none() => left_out,
+            Some(find) if left_out.is_some() && !find.running && !find.inside.running && find.error.is_none() => {
+                left_out
+            }
             Some(find) => {
                 let run = empty::Search {
                     query: find.query.clone(),
                     scope: find.scope.clone(),
-                    running: find.running,
+                    running: find.running || find.inside.running,
                     error: find.error.clone(),
                     skipped: find.skipped.clone(),
+                    lines: find.inside.looked(),
+                    not_inside: find.inside.left_out(),
                 };
-                empty::Empty::of_search(&run, tab.rows.is_empty(), state::settings(cx).show_hidden)
+                let none = tab.rows.is_empty();
+                if none && !run.running && run.error.is_none() && tab.narrows_results() {
+                    Some(empty::Empty::NoMatch {
+                        filter: tab.filter.clone(),
+                        among: empty::Narrowed::Results(run.scope),
+                    })
+                } else {
+                    // A search that ran before hidden items were shown didn't look at them.
+                    let hidden = state::settings(cx).show_hidden && !find.caveats.no_hidden;
+                    empty::Empty::of_search(&run, none, hidden)
+                }
             }
             None => (tab.rows.is_empty() && tab.listing.is_some()).then(|| {
                 let listed = tab.entries().len();
-                left_out.unwrap_or_else(|| {
-                    empty::Empty::of(&tab.filter, recycled, listed, scope.in_archive, diff_same, place)
-                })
+                left_out.unwrap_or_else(|| empty::Empty::of(&tab.filter, recycled, listed, Bare::of(tab), alike, place))
             }),
         };
         Some(PaneView {
@@ -87,6 +104,11 @@ impl FileGrid {
             sizes: run.map(|run| run.sizes.clone()),
             measuring: run.is_some_and(|run| run.running),
             diffs,
+            signs: if search {
+                Signs::default()
+            } else {
+                self.marks.read(cx).signs(&tab.location)
+            },
             empty,
             view_key,
         })
@@ -204,7 +226,7 @@ impl FileGrid {
         if self.placed_for.as_ref() != Some(&place_key) {
             self.placed_for = Some(place_key);
             self.autoscroll = None;
-            self.type_ahead.reset();
+            self.type_ahead.update(cx, |typed, _| typed.clear());
             self.scrolled_to = None;
             self.shown.set(0);
             self.set_scroll_top(if pane.saved > 0.0 {
@@ -233,6 +255,7 @@ impl FileGrid {
             pad: m.room.pad(),
             col_w: m.tile.width,
             content_w: m.room.width,
+            gutter: m.gutter,
             inset: m.room.rem * 0.125,
             rem: m.room.rem,
         });
@@ -258,6 +281,11 @@ impl FileGrid {
             if under.is_some() {
                 self.scrolled_to.clone_from(&focus);
             }
+        }
+        if let Some(path) = self.to_top.take()
+            && let Some(at) = pane.rows.position_of(&path)
+        {
+            self.set_scroll_top(m.wanted_top(nearest_f32(at / m.cols) * m.layout.row_height));
         }
         if focus != self.scrolled_to {
             let row = Self::focus_index(&pane.rows, &pane.selection);
@@ -314,7 +342,6 @@ impl FileGrid {
         pane: PaneView,
         m: &Measured,
         drop_over: Option<&DropOver>,
-        tokens: &theme::Tokens,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Rc<tile::Frame> {
@@ -359,6 +386,7 @@ impl FileGrid {
                 Some(DropOver::Tile(path) | DropOver::Lego { path, .. }) => Some(path.clone()),
                 _ => None,
             },
+            opening: self.held.waits_for().map(Path::to_path_buf),
             drop_pill: match drop_over {
                 Some(DropOver::Lego { path, recipe }) => Some((path.clone(), lego::pill_text(recipe).to_string())),
                 _ => None,
@@ -375,16 +403,19 @@ impl FileGrid {
             lines: m.line_count,
             beyond: (!m.guessed).then_some(if tall { 1 } else { 2 }),
             pad: m.room.pad(),
+            gutter: m.gutter,
             place: pane.scope,
             sizes: pane.sizes,
             measuring: pane.measuring,
             diffs: pane.diffs,
+            signs: pane.signs,
             scope: RelativeTo::new(&pane.searched),
             lane: pane.lane,
             scale: m.room.scale,
-            tokens: tokens.clone(),
             thumbs: self.thumbs.clone(),
-            covers: state::settings(cx).grid.folder_pictures.then(|| self.covers.clone()),
+            // A theme's own drawing of a folder has no pocket for them.
+            covers: (state::settings(cx).grid.folder_pictures && !crate::art::has_own_folder(cx))
+                .then(|| self.covers.clone()),
             facts: self.facts.clone(),
             facts_key: pane.view_key,
             asked: self.asked.clone(),
@@ -395,6 +426,8 @@ impl FileGrid {
             on_down: handler(cx, |this, (i, event): &(usize, MouseDownEvent), window, cx| {
                 this.tile_down(*i, event, window, cx);
             }),
+            on_pick: handler(cx, |this, path: &PathBuf, window, cx| this.pick(path, window, cx)),
+            name_click: self.name_click.clone(),
             on_right_up: handler(cx, |this, (i, event): &(usize, MouseUpEvent), _, cx| {
                 this.tile_context_menu(*i, event, cx);
             }),

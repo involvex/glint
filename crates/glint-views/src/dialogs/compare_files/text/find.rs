@@ -4,8 +4,8 @@ use super::TextPane;
 use super::helpers::side_tone;
 use crate::dialogs::compare_files::analysis::Analysis;
 use crate::kit::prelude::*;
-use crate::{t, theme};
-use glint_model::format::plural;
+use crate::{i18n, t, theme};
+use glint_model::format::{format_count, plural};
 use gpui_kit::{Bounds, MouseButton, MouseDownEvent, canvas, fill, point};
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ impl TextPane {
             let text = if count > 0 {
                 t!(
                     "{n} of {matches}",
-                    n = self.find.current.map_or(1, |c| c + 1).min(count),
+                    n = format_count(self.find.current.map_or(1, |c| c + 1).min(count)),
                     matches = plural(count, "matching row")
                 )
             } else {
@@ -104,7 +104,13 @@ impl TextPane {
             .w(space(3.))
             .flex_none()
             .h_full()
-            .border_l_1()
+            .map(|strip| {
+                if i18n::is_rtl() {
+                    strip.border_r_1()
+                } else {
+                    strip.border_l_1()
+                }
+            })
             .border_color(t.border)
             .bg(t.chrome.opacity(0.5))
             .cursor_pointer()

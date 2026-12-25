@@ -2,22 +2,47 @@
 
 use super::viewport::{Step, Viewport, Zoom};
 use super::{Load, PictureView};
-use crate::components::preview::previewer::{Copyable, Previewer, copy_color};
-use crate::components::preview::toolbar::ZoomCommand;
+use crate::components::preview::previewer::{Copyable, Framed, Previewer, copy_color};
+use crate::components::preview::toolbar::{ZoomCommand, pinch_zoom, wheel_zoom};
 use crate::kit::prelude::*;
-use crate::stage::{NOTCH, Notches};
 use gpui_kit::{Keystroke, MouseMoveEvent, PinchEvent, ScrollEvent};
 
-/// How much larger a notch of the wheel makes the picture.
-const WHEEL: f32 = 1.2;
 /// How far an arrow key, or a line of the wheel, moves it.
 const LINE: Pixels = px(48.);
 /// How much of its space a page is.
 const PAGE: f32 = 0.85;
 
+/// What the pointer does while its button is held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drag {
+    /// It moves the picture: where it was last.
+    Picture(Point<Pixels>),
+    /// It selects text.
+    Text,
+}
+
 impl Previewer for PictureView {
     fn is_ready(&self, _: &App) -> bool {
         !matches!(self.load, Load::Loading)
+    }
+
+    fn framed(&self, window: &Window) -> Option<Framed> {
+        let own = match &self.load {
+            Load::Loading => None,
+            Load::Ready(ready) => Some(ready.own.on_screen(window.scale_factor())),
+            Load::Failed(_) => return None,
+        };
+        let space = self.space.get().size;
+        Some(Framed { own, space })
+    }
+
+    /// All of it shows, so a press moves nothing in it, and there is no color to copy and no word to select there.
+    fn holds_box(&self, at: Point<Pixels>) -> bool {
+        self.room.is_quick_looks()
+            && self.space.get().contains(&at)
+            && !self.colors
+            && !self.is_over_text(at)
+            && self.shows_all()
     }
 
     fn page(&mut self, page: Page, cx: &mut Context<Self>) -> bool {
@@ -39,7 +64,17 @@ impl Previewer for PictureView {
     }
 
     fn copyable(&self, _: &Window, _: &App) -> Option<Copyable> {
-        self.pointer.and_then(|at| self.color_at(at)).map(Copyable::Color)
+        let color = self.pointer.and_then(|at| self.color_at(at)).map(Copyable::Color);
+        color.or_else(|| self.selected().map(Copyable::Text))
+    }
+
+    fn select_all(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_everything(cx);
+    }
+
+    /// All of it shows, so that no arrow moves it: a press on a word gave it the keyboard for Ctrl+C.
+    fn leaves_keys(&self, window: &Window, _: &App) -> bool {
+        self.focus.is_focused(window) && self.shows_all()
     }
 }
 
@@ -50,6 +85,12 @@ impl PictureView {
             Load::Ready(ready) => Some(ready.viewport),
             Load::Loading | Load::Failed(_) => None,
         }
+    }
+
+    /// Whether there is a picture and all of it shows: there is nothing to move then.
+    fn shows_all(&self) -> bool {
+        let shows = |viewport: Viewport| !viewport.can_pan(viewport.times(self.zoom));
+        self.viewport().is_some_and(shows)
     }
 
     /// Zooms to what `next` makes of the zoom there is. What is at `at` in the window stays there, or what is in the
@@ -90,7 +131,7 @@ impl PictureView {
     /// than its space shows, with Shift sideways. When that moves nothing the wheel is for what the picture is in.
     pub(super) fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if event.modifiers.control {
-            let factor = WHEEL.powf(Notches::of_wheel(&event.delta) / NOTCH);
+            let factor = wheel_zoom(&event.delta);
             self.zoom_to(|viewport, zoom| viewport.scaled(zoom, factor), Some(event.position), cx);
             cx.stop_propagation();
             return;
@@ -108,44 +149,56 @@ impl PictureView {
 
     /// Two fingers on a touchpad going apart or together.
     pub(super) fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
-        let factor = (1. + event.delta).max(0.1);
+        let factor = pinch_zoom(event);
         self.zoom_to(|viewport, zoom| viewport.scaled(zoom, factor), Some(event.position), cx);
         cx.stop_propagation();
     }
 
-    /// A press on the picture. With the colors lens it copies the color under it; else it takes hold of the picture,
-    /// and a second press goes between all of the picture and its own size.
+    /// A press on the picture. With the colors lens it copies the color under it, and on a word it selects. Else it takes
+    /// hold of the picture, and a second press goes between all of the picture and its own size.
     pub(super) fn on_pointer_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The keyboard stays where it is: in the files, whose arrow keys go on to the next picture.
+        // Unless a word is pressed, the keyboard stays where it is: in the files, whose arrow keys go on to the next
+        // picture.
         window.prevent_default();
         if self.colors {
             if let Some(hex) = self.color_at(event.position) {
                 copy_color(&hex, window, cx);
             }
-        } else if event.click_count == 2 {
+        } else if self.is_over_text(event.position) {
+            self.press_on_text(event, window, cx);
+        } else if window.clicks_on("preview-picture", event.click_count) == 2 {
             self.zoom_to(Viewport::toggled, Some(event.position), cx);
         } else {
-            self.drag = Some(event.position);
+            self.drag = Some(Drag::Picture(event.position));
             cx.notify();
         }
     }
 
-    pub(super) fn on_pointer_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if let Some(from) = self.drag {
-            if event.dragging() {
-                self.drag = Some(event.position);
-                self.move_by(event.position - from, cx);
-            } else {
-                self.let_go(cx);
-            }
-        }
+    /// The pointer moved over the picture's space.
+    pub(super) fn on_pointer_over(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.colors {
             self.pointer = Some(event.position);
+        }
+        if self.colors || self.is_over_text(event.position) != self.over_text {
             cx.notify();
         }
     }
 
-    /// The button came up: the picture stays where it is.
+    /// The pointer moved somewhere in the window: it moves the picture or selects text while the button is held.
+    pub(super) fn on_pointer_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        match self.drag {
+            None => {}
+            // The button came up where the window didn't hear it.
+            Some(_) if !event.dragging() => self.let_go(cx),
+            Some(Drag::Text) => self.select_to(event.position, cx),
+            Some(Drag::Picture(from)) => {
+                self.drag = Some(Drag::Picture(event.position));
+                self.move_by(event.position - from, cx);
+            }
+        }
+    }
+
+    /// The button came up.
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
             cx.notify();
@@ -165,11 +218,12 @@ impl PictureView {
     }
 
     /// The keys, while the picture or a tool under it has the keyboard.
-    pub(super) fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let taken = match ZoomCommand::of(&event.keystroke) {
-            Some(command) => self.zoom_with(command, cx),
-            None => self.arrow(&event.keystroke).is_some_and(|by| self.move_by(by, cx)),
-        };
+    pub(super) fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = self.text_key(&event.keystroke, window, cx)
+            || match ZoomCommand::of(&event.keystroke) {
+                Some(command) => self.zoom_with(command, cx),
+                None => self.arrow(&event.keystroke).is_some_and(|by| self.move_by(by, cx)),
+            };
         if taken {
             cx.stop_propagation();
         }

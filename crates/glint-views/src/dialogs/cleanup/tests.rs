@@ -203,7 +203,7 @@ fn source(fake: &Arc<Fake>) -> Source {
 }
 
 fn checked(cx: &mut VisualTestContext, start: &str) -> Option<bool> {
-    checkbox(cx, start).and_then(|element| element.checked())
+    checkbox(cx, start).and_then(|line| line.checked().or_else(|| line.selected()))
 }
 
 /// The line (a group's heading or an item) named with `start`: a line is named by its path, size and date (or its
@@ -784,6 +784,60 @@ fn recycling_asks_first_with_what_goes_and_cancel_keeps_it(cx: &mut TestAppConte
     assert_eq!(disk.ops().len(), 1);
 }
 
+/// Bug: on a share the button and the question spoke of the Recycle Bin and of Ctrl+Z, and the notice said "Recycled".
+#[gpui_kit::test]
+fn on_a_drive_with_no_recycle_bin_they_are_said_to_go_for_good(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let disk = FakeDisk::new();
+    disk.folder(
+        r"\\server\team",
+        vec![
+            file(r"\\server\team", "a.mkv", 3 * GB, 1),
+            file(r"\\server\team", "b.mkv", 2 * GB, 1),
+        ],
+    );
+    with_explorer(&mut visual, &disk);
+    let films = [r"\\server\team\a.mkv", r"\\server\team\b.mkv"];
+    let fake = Fake::new();
+    let found = films.iter().map(|film| item(film, 2 * GB, 1, "video")).collect();
+    fake.answer(Kind::Big, Answer::Found(scan_of(found)));
+    let view = open_dialog(&mut visual, r"\\server\team", Kind::Big, &fake);
+    settle(&mut visual, |cx| has_check(cx, "a.mkv"));
+    assert_eq!(
+        label_of(&mut visual, "cleanup-recycle").as_deref(),
+        Some("Delete for good")
+    );
+
+    let said = Rc::new(std::cell::Cell::new(None));
+    let heard = said.clone();
+    let model = view.read_with(&visual, |view, _| view.model().clone());
+    let _subscription = visual.update(|_, cx| {
+        cx.subscribe(&model, move |_, event: &CleanupEvent, _| {
+            if let CleanupEvent::Recycled { for_good, .. } = event {
+                heard.set(Some(*for_good));
+            }
+        })
+    });
+    let question = |visual: &mut VisualTestContext| {
+        click(visual, "cleanup-recycle");
+        let asked = by_id(visual, "confirm");
+        assert_eq!(asked.label(), Some("Delete for good"));
+        asked.description().unwrap_or_default().to_string()
+    };
+    click(&mut visual, ("cleanup-line", 1usize));
+    let one = question(&mut visual);
+    assert!(one.contains(".mkv") && one.contains("for good?"), "{one}");
+    click(&mut visual, "confirm-cancel");
+    click(&mut visual, ("cleanup-line", 2usize));
+    let both = question(&mut visual);
+    assert!(both.contains("2 files for good?"), "{both}");
+    *lock(&fake.gone) = films.map(String::from).to_vec();
+    click(&mut visual, "confirm-ok");
+    settle(&mut visual, |cx| !has_check(cx, "a.mkv"));
+    assert_eq!(said.get(), Some(true));
+}
+
 #[gpui_kit::test]
 fn recycling_skips_the_question_when_settings_say_so(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -828,7 +882,7 @@ fn recycling_says_what_went(cx: &mut TestAppContext) {
     click(&mut visual, "confirm-ok");
     settle(&mut visual, |cx| !has_check(cx, "app\\target"));
     assert!(
-        matches!(said.borrow().as_slice(), [CleanupEvent::Recycled { kind: Kind::Junk, count: 1, size, stayed: 0 }] if *size == 2 * GB),
+        matches!(said.borrow().as_slice(), [CleanupEvent::Recycled { kind: Kind::Junk, count: 1, size, stayed: 0, for_good: false }] if *size == 2 * GB),
         "{:?}",
         said.borrow()
     );
@@ -1235,6 +1289,43 @@ fn the_keyboard_walks_the_results_and_chooses(cx: &mut TestAppContext) {
     assert_eq!(checked(&mut visual, "Rust builds"), Some(true));
 }
 
+/// Shift and a click, and Shift+Space, do to every row since the one before what was done to that one.
+#[gpui_kit::test]
+fn shift_chooses_and_unchooses_a_run_of_rows(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let fake = Fake::new();
+    let files = (1..=6u64).map(|n| item(&format!("C:\\Repos\\{n}.iso"), (10 - n) * GB, 0, "Disk images"));
+    fake.answer(Kind::Big, Answer::Found(scan_of(files.collect())));
+    let view = open_dialog(&mut visual, "C:\\Repos", Kind::Big, &fake);
+    settle(&mut visual, |cx| has_check(cx, "1.iso"));
+    let chosen = |visual: &mut VisualTestContext| {
+        let is_on = |n: &usize| by_id(visual, ("cleanup-line", *n)).selected() == Some(true);
+        (1..=6usize).filter(is_on).collect::<Vec<_>>()
+    };
+    // The heading is line 0.
+    click_line(&mut visual, 2, Modifiers::none());
+    click_line(&mut visual, 5, Modifiers::shift());
+    assert_eq!(chosen(&mut visual), [2, 3, 4, 5]);
+    click_line(&mut visual, 5, Modifiers::none());
+    click_line(&mut visual, 3, Modifiers::shift());
+    assert_eq!(chosen(&mut visual), [2]);
+
+    let focus = view.read_with(&visual, |view, _| view.focus_handle().clone());
+    visual.update(|window, cx| window.focus(&focus, cx));
+    for key in ["home", "down", "down", "down", "space", "down", "down", "shift-space"] {
+        testing::press(&mut visual, key);
+    }
+    assert_eq!(chosen(&mut visual), [2, 3, 4, 5]);
+}
+
+/// Clicks line `ix` of the results with `modifiers` held.
+fn click_line(cx: &mut VisualTestContext, ix: usize, modifiers: Modifiers) {
+    let at = by_id(cx, ("cleanup-line", ix)).bounds().center();
+    cx.simulate_click(at, modifiers);
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn escape_closes_the_dialog_and_focus_starts_inside_it(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1538,6 +1629,29 @@ fn changing_the_folder_rescans_it(cx: &mut TestAppContext) {
     assert_eq!(asked[0].options.start.as_deref(), Some("C:\\Repos"));
 }
 
+/// The dialog is shown again for another folder, and a question that came up meanwhile stays.
+#[gpui_kit::test]
+fn changing_the_folder_leaves_the_question_over_the_dialog_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let fake = Fake::new();
+    let _view = open_dialog(&mut visual, "C:\\Repos", Kind::Junk, &fake);
+    visual.run_until_parked();
+    pickers::fake::answer_with(vec![Ok(vec!["D:\\Data".to_string()])]);
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("cleanup-change-folder", cx);
+        crate::dialogs::interrupt(window, cx);
+    });
+    settle(&mut visual, |cx| {
+        label_of(cx, "cleanup-root").as_deref() == Some("D:\\Data")
+    });
+    // The dialog closes, and the question is what is left.
+    testing::press(&mut visual, "escape");
+    assert!(!has_id(&mut visual, "cleanup-root"));
+    assert!(has_id(&mut visual, "confirm-cancel"));
+}
+
 /// A picked name that reads as something else than a folder on a disk (a folder inside an archive, say) is
 /// refused, and the dialog says why and stays where it was.
 #[gpui_kit::test]
@@ -1688,10 +1802,10 @@ fn stop_from_the_progress_state_stops_the_scan(cx: &mut TestAppContext) {
     assert!(!has_id(&mut visual, "cleanup-progress"));
 }
 
-/// The results are one list: its rows are options, its headings toggles, and the keyboard's line says it is the
-/// cursor.
+/// The results are one list: its rows are options, its headings toggles, and a screen reader hears the line that the
+/// keyboard is on. Bug: that line was said to be selected, and whether an item is chosen wasn't said at all.
 #[gpui_kit::test]
-fn the_results_are_a_listbox_and_the_cursor_is_shown(cx: &mut TestAppContext) {
+fn the_results_are_a_listbox_and_the_keyboards_line_is_heard(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut visual = window(cx);
     let fake = Fake::new();
@@ -1702,19 +1816,22 @@ fn the_results_are_a_listbox_and_the_cursor_is_shown(cx: &mut TestAppContext) {
     // Its items are the list's options; a heading is a toggle.
     assert_eq!(role_check(&mut visual, "app\\target"), Some(Role::ListBoxOption));
     assert_eq!(role_check(&mut visual, "Rust builds"), Some(Role::CheckBox));
-    // The first line is the cursor at first, and only it says so.
-    let selected = |cx: &mut VisualTestContext, start: &str| checkbox(cx, start).and_then(|line| line.selected());
-    assert_eq!(selected(&mut visual, "Rust builds"), Some(true));
-    assert_eq!(selected(&mut visual, "app\\target"), Some(false));
-    // The keyboard moves it.
     let focus = view.read_with(&visual, |view, _| view.focus_handle().clone());
-    visual.update(|window, cx| {
-        window.focus(&focus, cx);
-        window.render_frame(cx);
-        window.press("down", cx);
-    });
-    assert_eq!(selected(&mut visual, "Rust builds"), Some(false));
-    assert_eq!(selected(&mut visual, "app\\target"), Some(true));
+    visual.update(|window, cx| window.focus(&focus, cx));
+    let first = testing::heard(&mut visual);
+    assert!(
+        first.starts_with("Rust builds") && first.ends_with("CheckBox"),
+        "{first}"
+    );
+    // The keyboard goes on, and Space chooses what it is on.
+    testing::press(&mut visual, "down");
+    let item = testing::heard(&mut visual);
+    assert!(item.starts_with("app\\target"), "{item}");
+    let was = checked(&mut visual, "app\\target");
+    assert_eq!(item.ends_with("ListBoxOption, selected"), was == Some(true), "{item}");
+    testing::press(&mut visual, "space");
+    let item = testing::heard(&mut visual);
+    assert_eq!(item.ends_with("ListBoxOption, selected"), was == Some(false), "{item}");
 }
 
 /// A row is named by what it found (path, size, date), not by the buttons it holds.

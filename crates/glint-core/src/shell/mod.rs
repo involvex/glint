@@ -11,7 +11,7 @@ use glint_model::custom::{CustomCommand, Target};
 use glint_model::paths::into_text;
 use glint_win::shell::drag::DropEffect;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thread::ShellThread;
 
@@ -21,6 +21,7 @@ mod error;
 mod file_op;
 mod imp;
 mod move_by_rename;
+mod pasted;
 mod restore;
 #[cfg(test)]
 mod tests;
@@ -28,12 +29,15 @@ pub(crate) mod thread;
 
 pub use clipboard::{
     Clip, ClipboardFiles, ClipboardMode, clipboard_clear, clipboard_get_files, clipboard_kind, clipboard_paste_file,
-    clipboard_paths, clipboard_set_files,
+    clipboard_paths, clipboard_set_files, clipboard_set_picture,
 };
 pub use error::{Error, WindowsError};
+pub(crate) use file_op::inner::same_volume;
 pub use file_op::{Back, Confirmation, Deleting, Done, FileOp, Mover, Performed, file_op};
 pub(crate) use file_op::{recycle, transfer};
+pub(crate) use imp::find_program;
 pub use imp::in_sta;
+pub use imp::pictures::{Decoded, decoded, decoded_size};
 pub use restore::Taken;
 
 pub(crate) fn owner(window: &Window) -> isize {
@@ -58,19 +62,19 @@ where
     Ok(rx.await?)
 }
 
-/// Explorer's Properties dialog for `path`, from a thread that isn't the UI's: where a share doesn't answer, Windows takes
-/// most of a minute to find the item. The thread lasts, as the dialog may go on using it.
+/// Explorer's Properties dialog for `paths`, one for all of them, from a thread that isn't the UI's: where a share doesn't
+/// answer, Windows takes most of a minute to find the item. The thread lasts, as the dialog may go on using it.
 ///
 /// # Errors
 ///
-/// When Windows doesn't let Glint into the share that `path` is on, or can't show the dialog.
-pub async fn show_properties(window: Window, path: PathBuf) -> Result<(), Error> {
+/// When Windows doesn't let Glint into a share that they are on, or can't show the dialog.
+pub async fn show_properties(window: Window, paths: Vec<PathBuf>) -> Result<(), Error> {
     let owner = owner(&window);
     let (tell, told) = tokio::sync::oneshot::channel();
     ShellThread::give(Box::new(move |own| {
         let shown = own
             .map_err(Error::from)
-            .and_then(|_| imp::show_properties(owner, &path));
+            .and_then(|_| imp::show_properties(owner, paths));
         // Whoever asked may be gone.
         let _ = tell.send(shown);
     }));
@@ -170,6 +174,22 @@ pub async fn start_drag(window: Window, paths: Vec<PathBuf>, allowed: DropEffect
     on_main(&window, move || imp::start_drag(owner, &paths, allowed)).await?
 }
 
+/// Drops `files` on `target` as File Explorer does: a program, or a shortcut to one, opens them. From a thread that
+/// lasts, as what takes them may go on using it.
+///
+/// # Errors
+///
+/// When an item isn't there any more, or `target` can't open the files.
+pub async fn drop_on(target: PathBuf, files: Vec<PathBuf>) -> Result<(), Error> {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    ShellThread::give(Box::new(move |own| {
+        let dropped = own.map_err(Error::from).and_then(|_| imp::drop_on(&target, &files));
+        // Whoever asked may be gone.
+        let _ = tell.send(dropped);
+    }));
+    told.await?
+}
+
 /// Opens Windows Terminal in `path`, or a Command Prompt where Terminal isn't installed.
 ///
 /// # Errors
@@ -186,7 +206,16 @@ pub async fn open_terminal(path: PathBuf) -> Result<(), Error> {
 ///
 /// When there are too many items for it, its program can't be found or started, or the task fails.
 pub async fn run_custom_command(command: CustomCommand, targets: Arc<[Target]>) -> Result<(), Error> {
-    spawn_blocking(move || imp::run_custom_command(&command, &targets)).await?
+    spawn_blocking(move || imp::run_custom_command(&command, &targets, None)).await?
+}
+
+/// [`run_custom_command`] for a command of the plugin in the folder at `plugin`.
+///
+/// # Errors
+///
+/// As [`run_custom_command`].
+pub(crate) fn run_plugin_command(command: &CustomCommand, targets: &[Target], plugin: &Path) -> Result<(), Error> {
+    imp::run_custom_command(command, targets, Some(plugin))
 }
 
 /// Opens the native Windows 11 Share flyout (Nearby Sharing, Phone Link, Outlook, Teams…) for `paths`.

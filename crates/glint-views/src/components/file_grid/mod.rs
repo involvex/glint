@@ -15,7 +15,6 @@ mod drop;
 mod empty;
 mod folder_picture;
 mod header;
-mod keys;
 mod pane;
 mod picture_size;
 mod pointer;
@@ -27,20 +26,30 @@ mod tile;
 pub mod thumbnail;
 
 pub use folder_picture::FolderPicture;
+#[cfg(test)]
+pub(crate) use folder_picture::labeled_in;
+pub(crate) use folder_picture::{SmallFolders, label_read, labeled_folder, open_folder};
+pub(crate) use tile::faded;
 
 #[cfg(test)]
 mod tests;
 
-use crate::actions::{GridLarger, GridReset, GridSmaller, OpenInNewTab, OpenItem, SelectAll, ShowItemMenu};
+use crate::actions::{GridLarger, GridReset, GridSmaller, OpenInNewTab, OpenItem, QuickLook, SelectAll, ShowItemMenu};
 use crate::components::autoscroll::{self, Autoscroll, Autoscrolls};
 use crate::components::file_list::calm::{self, Eased};
 use crate::components::file_list::lego;
+use crate::components::file_list::name_click::NameClick;
+use crate::components::held_files::HeldFiles;
 use crate::components::read_ahead::ReadAhead;
 use crate::components::row_facts::{self, RowFacts};
 use crate::components::shown::{Shown, shown_in};
+use crate::components::type_ahead::TypeAhead;
+use crate::components::whereabouts::Thumb;
 use crate::components::{disk_usage, time_machine};
 use crate::explorer::{self, Explorer, ExplorerEvent, LoadState, Rows, Selection, TabId};
+use crate::frames::Frames;
 use crate::kit::prelude::*;
+use crate::plugins::{self, PluginMarks, Signs};
 use crate::{i18n, state, t, theme};
 use covers::FolderCovers;
 use glint_model::columns::DESCENDING;
@@ -54,7 +63,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use thumbnail::Thumbnails;
 
 /// How far a press on a tile moves, in pixels, before it becomes a drag.
@@ -65,9 +74,6 @@ const MARQUEE_AFTER: f32 = 4.0;
 
 /// Held within this many rems of the body's top or bottom, a marquee scrolls.
 const MARQUEE_EDGE: f32 = 1.5;
-
-/// How often a marquee at the edge scrolls.
-const MARQUEE_TICK: Duration = Duration::from_millis(30);
 
 thread_local! {
     /// How big each pane's grid was last, so the next folder's grid has its tiles in its first frame.
@@ -85,7 +91,7 @@ pub enum FileGridEvent {
         position: Point<Pixels>,
         shift: bool,
     },
-    /// A right-click on the empty part: the folder's own menu.
+    /// A right-click on the empty part, or the menu key with no tile focused: the folder's own menu.
     BackgroundContextMenu { position: Point<Pixels> },
     /// A press on a tile moved far enough to be a drag: drag these out of the window (or into the other pane).
     /// `from_archive` says they are inside an archive and must be extracted first, and dragged as copies.
@@ -96,7 +102,7 @@ pub enum FileGridEvent {
     /// The zoom has nowhere to go: the tiles are at their biggest. The pane's stage gives a little, to say so.
     Limit { inward: bool },
     /// Contextual file-on-file drop ("File Lego") was dropped onto a target file tile.
-    FileLego(glint_model::file_lego::LegoRecipe),
+    FileLego(glint_model::file_lego::LegoAction),
 }
 
 impl EventEmitter<FileGridEvent> for FileGrid {}
@@ -115,7 +121,7 @@ struct Marquee {
     start: ContentPoint,
     /// Where the pointer is now, in the window.
     pointer: Point<Pixels>,
-    /// What was selected when it began, kept with Ctrl held.
+    /// What was selected when it began, kept with Ctrl or Shift held.
     base: Vec<PathBuf>,
     /// Whether the pointer has moved far enough to draw it.
     shown: bool,
@@ -144,13 +150,9 @@ impl Tiles {
         let at = self.rows.position_of(path)?;
         let cols = metrics.cols.max(1);
         let (row, col) = (at / cols, at % cols);
-        // The picture is in the middle of its cell, across (from the body's start edge: its right in Arabic).
+        // The picture is in the middle of its cell.
         let along = metrics.pad + (nearest_f32(col) + 0.5) * metrics.col_w - side / 2.;
-        let left = if i18n::is_rtl() {
-            f32::from(body.origin.x) + metrics.content_w - along - side
-        } else {
-            f32::from(body.origin.x) + along
-        };
+        let left = f32::from(body.origin.x) + metrics.left_of(along, side);
         let top = f32::from(body.origin.y) + nearest_f32(row) * metrics.row_height + tile::picture_top(metrics.rem)
             - self.scroll_top;
         Some(Bounds::new(point(px(left), px(top)), size(px(side), px(side))))
@@ -176,10 +178,24 @@ struct Metrics {
     col_w: f32,
     /// The width the rows are laid out in: the body less the scroll bar's gutter.
     content_w: f32,
+    /// How wide that gutter is, behind the end of the rows.
+    gutter: f32,
     /// The gap around a tile in its cell (`m-0.5`).
     inset: f32,
     /// The window's rem, for the distances that follow the text size.
     rem: f32,
+}
+
+impl Metrics {
+    /// Where something `wide` that begins `along` from the edge where the rows begin is, from the body's left edge. The
+    /// rows begin at the right one in Arabic. With no width it turns the one into the other either way.
+    fn left_of(&self, along: f32, wide: f32) -> f32 {
+        if i18n::is_rtl() {
+            self.content_w + self.gutter - along - wide
+        } else {
+            along
+        }
+    }
 }
 
 /// What the folder shown is, as far as the "Sort by" header's keys go.
@@ -197,10 +213,22 @@ struct SortScope {
 enum SortPlace {
     Folder,
     Gallery,
+    Recent,
     RecycleBin,
 }
 
 impl SortScope {
+    /// What the tiles are called for a screen reader.
+    fn name(self) -> SharedString {
+        if self.in_search {
+            t!("Search results")
+        } else if self.recycled() {
+            t!("Recycle Bin")
+        } else {
+            t!("Files")
+        }
+    }
+
     fn recycled(self) -> bool {
         self.place == SortPlace::RecycleBin
     }
@@ -209,15 +237,15 @@ impl SortScope {
         self.place == SortPlace::Gallery
     }
 
-    /// Rows come from many folders, or from the Recycle Bin.
+    /// Rows come from many folders, and say from which.
     fn located(self) -> bool {
-        self.in_search || self.recycled()
+        self.in_search || matches!(self.place, SortPlace::Recent | SortPlace::RecycleBin)
     }
 
     /// Rows read marks (labels, tags, comments) here: in a folder, a search or Recent; not in the Recycle Bin, the
     /// Gallery or an archive.
     fn marked(self) -> bool {
-        self.place == SortPlace::Folder && !self.in_archive
+        matches!(self.place, SortPlace::Folder | SortPlace::Recent) && !self.in_archive
     }
 }
 
@@ -229,7 +257,7 @@ enum DropOver {
     /// A file tile ready for a File Lego recipe.
     Lego {
         path: PathBuf,
-        recipe: glint_model::file_lego::LegoRecipe,
+        recipe: glint_model::file_lego::LegoAction,
     },
     /// The folder the grid shows.
     Pane,
@@ -272,6 +300,8 @@ pub struct FileGrid {
     zooms: u64,
     /// The list gave way to the grid: the item to show where the list had it, taken by the next frame.
     landing: Option<crate::stage::Anchor>,
+    /// The item that the next frame brings to the top.
+    to_top: Option<PathBuf>,
     /// And the tiles on their way from their rows, while that lasts.
     morph: Option<crate::stage::Morph>,
     /// The tiles on their way to their places since a few items came or went (`settle.rs`).
@@ -285,17 +315,21 @@ pub struct FileGrid {
     /// It had no row then: a new file in a big folder is selected a moment before the rows are in order with it.
     awaits_row: bool,
     press: Option<Press>,
+    /// A pen's second tap on a name, which renames the item.
+    name_click: Entity<NameClick>,
     /// The pointer rests on a tile: the wait before its item is looked at ahead (`aware::rest_on`).
     resting: Option<Task<()>>,
     /// The folder the keyboard is on, read ahead after a moment.
     read_ahead: ReadAhead,
     /// The tags of the tiles: the dots.
     facts: Entity<RowFacts>,
+    /// What plugins say of them.
+    marks: Entity<PluginMarks>,
     /// The tiles the tags were last asked for, so a frame that draws the same ones asks nothing again.
     asked: Rc<RefCell<Option<tile::Asked>>>,
     marquee: Option<Marquee>,
     /// Scrolls the body while a marquee is held at its edge; dropped with the marquee.
-    marquee_scroll: Option<Task<()>>,
+    marquee_scroll: Option<Frames>,
     /// The middle button's scrolling, while it is on.
     autoscroll: Option<Autoscroll>,
     /// The items being dragged out of the window, dimmed until it is over.
@@ -304,11 +338,13 @@ pub struct FileGrid {
     drop_over: Option<DropOver>,
     /// File-on-file dwell state while dragging over a non-folder tile.
     lego_hover: Option<lego::Hover>,
+    /// What the files held over it do.
+    held: HeldFiles,
     /// The Ctrl+wheel and pinch zoom's count: a notch is one step; finer wheels add up to it.
     wheel: crate::stage::Notches,
     /// What the folders read ahead hold: their tiles say it.
     peeks: crate::components::file_list::Peeks,
-    type_ahead: keys::TypeAhead,
+    type_ahead: Entity<TypeAhead>,
     /// The scrub overlay of the video tile the pointer is on.
     scrub: scrub::ScrubSlot,
     /// The box that renames a tile in place (F2): it follows `Tab::renaming`.
@@ -336,7 +372,7 @@ impl FileGrid {
         let explorer = explorer::explorer(cx);
         let thumbs = thumbnail::thumbnails(cx);
         let covers = cx.new(|_| FolderCovers::new(explorer.clone()));
-        let facts = row_facts::shared(cx);
+        let (facts, marks) = (row_facts::shared(cx), plugins::marks(cx));
         let asked: Rc<RefCell<Option<tile::Asked>>> = Rc::default();
         let id = cx.entity_id();
         let forget = asked.clone();
@@ -356,50 +392,27 @@ impl FileGrid {
                 forget.take();
                 cx.notify();
             }),
+            cx.observe(&marks, |_, _, cx| cx.notify()),
             // The tile size, the text size.
             cx.observe_global::<state::UiState>(|_, cx| cx.notify()),
-            cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| {
-                if matches!(event, ExplorerEvent::TabsChanged | ExplorerEvent::PaneFocused) {
-                    this.stop_pointer();
-                    cx.notify();
-                }
-                // A folder read ahead: its tile can say what is in it.
-                if matches!(event, ExplorerEvent::PrefetchReady) {
-                    cx.notify();
-                }
-                // Other rows (or other tiles in them) need their tags asked for.
-                if matches!(
-                    event,
-                    ExplorerEvent::RowsChanged(_)
-                        | ExplorerEvent::ListingChanged { .. }
-                        | ExplorerEvent::TabsChanged
-                        | ExplorerEvent::ViewChanged(_)
-                ) {
-                    this.asked.take();
-                    // The focused item may have its row now.
-                    if std::mem::take(&mut this.awaits_row) {
-                        this.scrolled_to = None;
-                    }
-                }
-                if matches!(event, ExplorerEvent::ListingChanged { tab, .. } if this.shows_tab(*tab, cx)) {
-                    this.covers.update(cx, |covers, _| covers.listed());
-                }
-                // What follows from the tab changing is done as it changes, not while drawing.
-                this.follow(window, cx);
+            cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
+                this.explorer_changed(event, window, cx);
             }),
         ];
         let service = thumbs.clone();
         subscriptions.push(cx.on_release(move |_, cx| {
             service.update(cx, |thumbs, cx| thumbs.release(id, cx));
         }));
+        let (focus, scroll) = (cx.focus_handle(), UniformListScrollHandle::new());
+        let name_click = cx.new(|_| NameClick::new(explorer.clone(), pane, focus.clone(), scroll.clone()));
         let mut grid = Self {
             pane,
             explorer,
             eased: Eased::default(),
             thumbs,
             covers,
-            focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
+            focus,
+            scroll,
             body: Rc::new(Cell::new(Bounds::default())),
             busy: Rc::new(Cell::new(false)),
             shown: Rc::new(Cell::new(0)),
@@ -411,6 +424,7 @@ impl FileGrid {
             zoomed_to: None,
             zooms: 0,
             landing: None,
+            to_top: None,
             morph: None,
             settle: settle::Kept::default(),
             placed_for: None,
@@ -419,9 +433,11 @@ impl FileGrid {
             awaits_row: false,
             scroll_ahead: ahead::ScrollAhead::default(),
             press: None,
+            name_click,
             resting: None,
             read_ahead: ReadAhead::default(),
             facts,
+            marks,
             asked,
             marquee: None,
             marquee_scroll: None,
@@ -429,9 +445,10 @@ impl FileGrid {
             dragging: None,
             drop_over: None,
             lego_hover: None,
+            held: HeldFiles::default(),
             wheel: crate::stage::Notches::default(),
             peeks: crate::components::file_list::Peeks::default(),
-            type_ahead: keys::TypeAhead::default(),
+            type_ahead: cx.new(|_| TypeAhead::new(glint_win::input::keyboards)),
             scrub: scrub::ScrubSlot::default(),
             rename: None,
             thumb: 0.,
@@ -443,6 +460,41 @@ impl FileGrid {
         };
         grid.follow(window, cx);
         grid
+    }
+
+    /// The explorer says what changed in it.
+    fn explorer_changed(&mut self, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event, ExplorerEvent::TabsChanged | ExplorerEvent::PaneFocused) {
+            self.stop_pointer();
+            cx.notify();
+        }
+        // A folder read ahead: its tile can say what is in it.
+        if matches!(event, ExplorerEvent::PrefetchReady) {
+            cx.notify();
+        }
+        // Other rows (or other tiles in them) need their tags asked for.
+        if matches!(
+            event,
+            ExplorerEvent::RowsChanged(_)
+                | ExplorerEvent::ListingChanged { .. }
+                | ExplorerEvent::TabsChanged
+                | ExplorerEvent::ViewChanged(_)
+        ) {
+            self.asked.take();
+            // The focused item may have its row now.
+            if std::mem::take(&mut self.awaits_row) {
+                self.scrolled_to = None;
+            }
+        }
+        // An item asked for by another program can be the one that the keyboard was on, far from what is in view.
+        if matches!(event, ExplorerEvent::FlashChanged) && self.explorer.read(cx).flashes_focus(self.pane) {
+            self.scrolled_to = None;
+        }
+        if matches!(event, ExplorerEvent::ListingChanged { tab, .. } if self.shows_tab(*tab, cx)) {
+            self.covers.update(cx, |covers, _| covers.listed());
+        }
+        // What follows from the tab changing is done as it changes, not while drawing.
+        self.follow(window, cx);
     }
 
     /// The explorer changed: what follows from the pane's tab is done here, not while drawing. The rename box
@@ -473,14 +525,9 @@ impl FileGrid {
         let cols = metrics.cols.max(1);
         let (row, col) = (at / cols, at % cols);
         let body = self.body.get();
-        // The tile's start edge, from the body's start edge (its left, or its right in Arabic).
         let along = metrics.pad + nearest_f32(col) * metrics.col_w + metrics.inset;
         let width = (metrics.col_w - 2. * metrics.inset).max(1.);
-        let left = if i18n::is_rtl() {
-            f32::from(body.origin.x) + metrics.content_w - along - width
-        } else {
-            f32::from(body.origin.x) + along
-        };
+        let left = f32::from(body.origin.x) + metrics.left_of(along, width);
         let top = f32::from(body.origin.y) + nearest_f32(row) * metrics.row_height + metrics.inset - self.scroll_top();
         let height = (metrics.row_height - 2. * metrics.inset).max(1.);
         let spot = Bounds::new(point(px(left), px(top)), size(px(width), px(height))).intersect(&body);
@@ -526,6 +573,12 @@ impl FileGrid {
         cx.notify();
     }
 
+    /// Has the next frame bring the item at `path` to the top, also when it is in view already.
+    pub fn bring_to_top(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.to_top = Some(path);
+        cx.notify();
+    }
+
     /// The grid's focus: whether the keyboard is in the grid. [`FileGrid::focus`] gives it the keyboard.
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
@@ -555,6 +608,7 @@ impl FileGrid {
         self.dragging = None;
         self.drop_over = None;
         self.lego_hover = None;
+        self.held = HeldFiles::default();
     }
 
     /// Lets go of a press or a marquee in progress.
@@ -695,6 +749,8 @@ struct PaneView {
     /// The sizes are being measured now.
     measuring: bool,
     diffs: Option<Arc<explorer::Comparison>>,
+    /// What plugins say of the items.
+    signs: Signs,
     /// Why there is nothing to show, when there is nothing.
     empty: Option<empty::Empty>,
 }
@@ -777,8 +833,10 @@ impl FileGrid {
                         tab.find.is_some(),
                     )
                 });
-        let frame = self.frame(pane, &measured, drop_over.as_ref(), &tokens, window, cx);
-        let body = self.body(&frame, scope, empty, &measured, &tokens, cx);
+        let is_headed = !state::settings(cx).hides.column_heads;
+        let header = is_headed.then(|| self.header(sort, scope, cx).into_any_element());
+        let frame = self.frame(pane, &measured, drop_over.as_ref(), window, cx);
+        let body = self.body(&frame, empty, &measured, sort.key, window, cx);
         let body = col()
             .relative()
             .flex_1()
@@ -789,8 +847,11 @@ impl FileGrid {
                 this.child(Self::loading_state(cx))
             });
 
+        // It has the keyboard: with a role, a screen reader hears of the tile that the arrows are on.
         col()
             .id(("file-grid-pane", self.pane))
+            .role(Role::Group)
+            .aria_label(scope.name())
             .relative()
             .key_context("FileList")
             .track_focus(&self.focus)
@@ -801,6 +862,7 @@ impl FileGrid {
             // the window's light cut off at its edge).
             .on_key_down(cx.listener(FileGrid::key_down))
             .on_action(cx.listener(|this, _: &OpenItem, _, cx| this.open_selected(cx)))
+            .on_action(cx.listener(|this, _: &QuickLook, _, cx| this.space(cx)))
             .on_action(cx.listener(|this, _: &OpenInNewTab, _, cx| this.open_selected_in_tabs(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 if let Some((rows, _)) = this.snapshot(cx) {
@@ -813,11 +875,13 @@ impl FileGrid {
             .on_action(cx.listener(|this, _: &ShowItemMenu, _, cx| this.keyboard_menu(cx)))
             // Files dropped in (from File Explorer, the desktop, the other pane): every grid hears every move and
             // answers when the pointer is over it.
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| this.files_over(event, cx)))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                this.files_over(event, window, cx);
+            }))
             .on_drop(cx.listener(|this, drop: &ExternalPaths, window, cx| {
                 this.files_dropped(drop, window.mouse_position(), cx);
             }))
-            .child(self.header(sort, scope, cx))
+            .children(header)
             .child(body)
             .children((drop_over == Some(DropOver::Pane) && !scope.in_search).then(|| {
                 // A dashed accent outline over a faint accent fill.

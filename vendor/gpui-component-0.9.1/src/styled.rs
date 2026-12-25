@@ -154,6 +154,10 @@ pub trait ThemeStyled: Styled + Sized {
     /// drift apart. See [`popover_shadow`] for what the shadow is modelled on.
     fn popover_style(self, cx: &App) -> Self;
 
+    /// Glint: makes it of the theme's glass ([`crate::Theme::glass`]), if it has one, in place of its fill, its
+    /// border's color and its shadow.
+    fn glass_style(self, cx: &App) -> Self;
+
     /// Round this element as far as its size allows — a circle if it is square,
     /// a pill if it is not — unless the theme squares its corners.
     ///
@@ -191,6 +195,17 @@ impl<T: Styled + Sized> ThemeStyled for T {
             .text_color(theme.popover_foreground)
             .shadow(popover_shadow(popover_ring(cx), 1.))
             .rounded(theme.radius)
+            .glass_style(cx)
+    }
+
+    fn glass_style(self, cx: &App) -> Self {
+        match cx.theme().glass {
+            Some(glass) => self
+                .bg(gpui::transparent_black())
+                .border_color(gpui::transparent_black())
+                .glass(glass),
+            None => self,
+        }
     }
 }
 
@@ -295,6 +310,53 @@ pub(crate) fn focus_style<T: Styled + ParentElement>(
             .border_color(color)
             .refine_style(&corner_radii_refinement(radius)),
     )
+}
+
+/// Glint: how thick the line at the foot of a field is that has the keyboard ([`crate::Theme::field_foot`]).
+const FIELD_FOOT: Pixels = px(2.);
+
+/// Glint: the color of the edge that a field with the keyboard has itself. One with a line at its foot has none: the
+/// border of an element is painted over all that is in it, so [`field_focus_style`] puts the edge under the line.
+pub(crate) fn field_edge(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.field_foot {
+        theme.input.opacity(0.)
+    } else {
+        theme.ring
+    }
+}
+
+/// Glint: a text field that has the keyboard, as [`ThemeStyled::focus_ring_style`] has it, or with a line at its foot
+/// where the theme says so.
+pub(crate) fn field_focus_style<T: Styled + ParentElement>(
+    mut element: T,
+    window: &Window,
+    cx: &App,
+) -> T {
+    if !cx.theme().field_foot {
+        return element.focus_ring_style(window, cx);
+    }
+    let rem_size = window.rem_size();
+    let round = corner_radii_refinement(corner_radii(element.style(), rem_size));
+    // The place of what is in it begins inside its border.
+    let out = border_widths(element.style(), rem_size).map(|width| -*width);
+    let line = |color: Hsla| {
+        div()
+            .absolute()
+            .top(out.top)
+            .right(out.right)
+            .bottom(out.bottom)
+            .left(out.left)
+            // The corners of a line fade into what the element is filled with.
+            .bg(color.opacity(0.))
+            .border_color(color)
+            .refine_style(&round)
+    };
+    let (edge, foot) = (cx.theme().input, cx.theme().ring);
+    element
+        .border_color(field_edge(cx))
+        .child(line(edge).border_1())
+        .child(line(foot).border_b(FIELD_FOOT))
 }
 
 /// Paint only the outside band, preserving translucent control backgrounds.

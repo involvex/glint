@@ -15,7 +15,7 @@ mod junk;
 mod leftovers;
 mod search;
 
-use crate::fsx::ms_since;
+use crate::fsx::{self, ms_since};
 use crate::host::async_runtime::{JoinError, spawn_blocking};
 use crate::proc::{Missing, Slot};
 use big::find_big;
@@ -52,6 +52,9 @@ pub enum Error {
     /// Sizing what was found failed.
     #[error(transparent)]
     Sizes(#[from] crate::sizes::Error),
+    /// The folder itself couldn't be read, so nothing is known of what is in it.
+    #[error("{}", fsx::describe(.0))]
+    Root(io::Error),
     /// The blocking task panicked or ended without an answer.
     #[error(transparent)]
     Task(#[from] JoinError),
@@ -273,8 +276,10 @@ static WINDOWS: LazyLock<String> = LazyLock::new(|| {
         .to_lowercase()
 });
 
-/// Whether `path` is where Clean up never looks: Windows' own folder, or one of [`OFF_LIMITS`].
-fn off_limits(path: &str) -> bool {
+/// Whether `path` is Windows' own folder, the Recycle Bin's or the one of the restore points, or in one of them. Clean up
+/// never looks there.
+#[must_use]
+pub fn off_limits(path: &str) -> bool {
     off_limits_lower(&path.to_lowercase())
 }
 
@@ -310,6 +315,12 @@ struct Run {
 }
 
 impl Run {
+    /// Ends the run: its process stops, and so does one that it starts only now.
+    fn end(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.child.close();
+    }
+
     /// Whether this run is still wanted.
     ///
     /// # Errors
@@ -334,8 +345,7 @@ fn start(lane: &str) -> Run {
         .unwrap_or_else(PoisonError::into_inner)
         .insert(lane.to_string(), run.clone());
     if let Some(old) = old {
-        old.stop.store(true, Ordering::SeqCst);
-        old.child.kill();
+        old.end();
     }
     run
 }
@@ -344,8 +354,7 @@ fn start(lane: &str) -> Run {
 pub fn cancel_cleanup(lane: &str) {
     let run = RUNS.lock().unwrap_or_else(PoisonError::into_inner).remove(lane);
     if let Some(run) = run {
-        run.stop.store(true, Ordering::SeqCst);
-        run.child.kill();
+        run.end();
     }
 }
 
@@ -463,7 +472,8 @@ impl Reporter {
 ///
 /// # Errors
 ///
-/// Any error from that search: see [`find_junk`], [`find_empty`], [`find_leftovers`] and [`find_big`].
+/// Any error from that search: see [`find_junk`], [`find_empty`], [`find_leftovers`] and [`find_big`]. [`Error::Root`]
+/// when it found nothing because `root` can't be read.
 fn scan(
     root: &str,
     mode: Mode,
@@ -472,12 +482,17 @@ fn scan(
     use_index: bool,
     progress: &Reporter,
 ) -> Result<Report, Error> {
-    match mode {
+    let report = match mode {
         Mode::Junk => find_junk(root, options, run, use_index, progress),
         Mode::Empty => find_empty(root, options, run, use_index, progress),
         Mode::Temporary => find_leftovers(root, options, run, use_index, progress),
         Mode::Big { at_least } => find_big(root, at_least.max(1), options, run, use_index, progress),
+    }?;
+    // fd says nothing of a folder that it can't read, which is not the same as one with nothing to clean up.
+    if report.items.is_empty() {
+        fsx::read_some(Path::new(root), 1).map_err(Error::Root)?;
     }
+    Ok(report)
 }
 
 /// What Clean up's `mode` finds below `root`, for the tab `lane` (a newer scan there, or Stop, ends

@@ -6,31 +6,46 @@
 //! text, and a space is typed. Escape hands the keyboard back to the box, clearing the text box it leaves; from the box
 //! itself it closes it.
 //!
+//! Space closes the box as it is let go of. The Space that opened the box does so too, unless it was a quick tap: held,
+//! it shows the item for only as long.
+//!
 //! Quick Look's goes through a list. Its owner says where in it the item is ([`Look::set_position`]), and hears which
-//! item is asked for next ([`LookEvent::Step`]).
+//! item is asked for next and what is to be done to the one shown ([`LookEvent`]). Time Machine listens to neither: its
+//! item is a copy of a file as it was.
+//!
+//! A recording has little to show, and its list is what one goes on with while it plays: the box is a card over the
+//! list then, no higher than what is in it, and what is around it isn't dimmed. A picture and a video have the box in
+//! their own shape.
+//!
+//! The box is dragged by its header, and by a picture or a video in it that has no other use for the press
+//! ([`EntryEvent::Hold`]). It stays where it was put until it closes. `look/place.rs` says where it is.
 
+mod place;
+mod shape;
+
+use super::choose::Body;
 use super::frame::{EntryEvent, EntryView, HEADER, Place, Position, header_action};
 use super::handover::Handover;
-use super::player::SEEK_SMALL;
+use super::on_page::following;
+use super::picture::ahead;
+use super::player::{Kind, SEEK_SMALL};
 use super::toolbar::ZoomCommand;
+use crate::kit::DialogView;
 use crate::kit::prelude::*;
 use crate::{actions, i18n, t, theme};
 use glint_model::entries::FileEntry;
-use gpui_kit::Action;
-use std::cell::Cell;
-use std::rc::Rc;
+use gpui_kit::{Action, CursorStyle};
+pub(super) use place::ends_a_drag;
+use place::{Laid, Placement};
+pub(super) use shape::Shape;
+use std::time::{Duration, Instant};
 
-/// The most the dialog measures in the usual state, and the margin it keeps to the window's edges, in rem.
-const MAX_WIDTH: f32 = 80.;
-const MAX_HEIGHT: f32 = 56.;
-const MARGIN: f32 = 2.;
-/// The margin when it is maximized, in rem; nothing else limits it then.
-const MAXIMIZED_MARGIN: f32 = 0.625;
-
-/// The width under which the header has no room for everything in one line, in rem.
-const NARROW: f32 = 40.;
 /// The width of the buttons to the items beside this one, over the start of the header, as [`space`] counts.
 pub(super) const STEPS: f32 = 16.;
+
+/// A Space that opened the box and is down for this long is held, and no tap. Its repeats don't tell: another key ends them,
+/// and right after a tap the next key may be down before Space is up.
+const PEEK: Duration = Duration::from_millis(600);
 
 /// Which item of the list a key or a button of the box's asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,11 +61,38 @@ pub enum Step {
 pub enum LookEvent {
     /// Another item of the list is asked for, if there is a list.
     Step(Step),
+    /// Delete: the item is to go to the Recycle Bin.
+    Delete,
+    /// Alt and a digit: the item is to get the label at this place, or to lose it. None, for Alt+0, takes off whichever
+    /// it has.
+    Label(Option<usize>),
+    /// Ctrl+C: the item is to be copied, as nothing in its preview is selected.
+    Copy,
+    /// Ctrl+Z: the last of these changes is to be taken back.
+    Undo,
     /// It was closed, with a key or its button.
     Closed,
 }
 
 impl EventEmitter<LookEvent> for Look {}
+
+impl LookEvent {
+    /// What `keystroke` asks to be done to the item. These keys are in no table ([`crate::actions`]): bound outside the
+    /// file list, Delete, Ctrl+C and Ctrl+Z would be taken from the text boxes.
+    fn of(keystroke: &Keystroke) -> Option<Self> {
+        let modifiers = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "delete" if !modifiers.modified() => Some(Self::Delete),
+            "c" if modifiers == Modifiers::control() => Some(Self::Copy),
+            "z" if modifiers == Modifiers::control() => Some(Self::Undo),
+            digit if modifiers == Modifiers::alt() => {
+                let nth: usize = digit.parse().ok()?;
+                Some(Self::Label(nth.checked_sub(1)))
+            }
+            _ => None,
+        }
+    }
+}
 
 /// One item's preview, large.
 pub struct Look {
@@ -62,9 +104,13 @@ pub struct Look {
     /// The keyboard's place on the buttons to the items before and after.
     previous: FocusHandle,
     next: FocusHandle,
-    /// Read by the dialog's builder, which runs again whenever the window draws.
-    maximized: Rc<Cell<bool>>,
-    _subscriptions: [Subscription; 2],
+    maximized: bool,
+    /// Where it is in the window, and how large.
+    place: Placement,
+    /// From when on letting go of Space closes the box (the executor's clock). None for a Space that isn't the box's: one
+    /// pressed in something inside it, or with Ctrl, Shift or Alt.
+    closes_from: Option<Instant>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Look {
@@ -85,8 +131,12 @@ impl Look {
             |this, _, event: &EntryEvent, window, cx| match event {
                 EntryEvent::Close => Self::close(window, cx),
                 EntryEvent::ToggleMaximize => this.toggle_maximize(cx),
+                EntryEvent::Hold(at) => this.hold(*at),
+                EntryEvent::InStrip => this.place.keep_strip(),
             },
         );
+        let resized = cx.observe_window_bounds(window, |this, _, _| this.place.forget());
+        cx.on_release(|_, _| ahead::let_go()).detach();
         Look {
             id,
             preview,
@@ -94,8 +144,10 @@ impl Look {
             focus: cx.focus_handle(),
             previous: cx.focus_handle().tab_stop(true),
             next: cx.focus_handle().tab_stop(true),
-            maximized: Rc::default(),
-            _subscriptions: [focus_lost, header],
+            maximized: false,
+            place: Placement::new(cx),
+            closes_from: Some(cx.background_executor().now() + PEEK),
+            _subscriptions: [focus_lost, header, resized],
         }
     }
 
@@ -111,7 +163,6 @@ impl Look {
     }
 
     /// Whether its preview is all there.
-    #[cfg(test)]
     #[must_use]
     pub fn at_rest(&self, cx: &App) -> bool {
         self.preview.read(cx).at_rest(cx)
@@ -121,7 +172,12 @@ impl Look {
     #[cfg(test)]
     #[must_use]
     pub fn is_maximized(&self) -> bool {
-        self.maximized.get()
+        self.maximized
+    }
+
+    /// Whether it is a card over the list, for what it shows now.
+    fn is_card(&self, cx: &App) -> bool {
+        !self.maximized && self.view(cx).read(cx).body() == Body::Player(Kind::Audio)
     }
 
     /// Shows `entry` in place of the item before it, once its preview is ready.
@@ -149,8 +205,9 @@ impl Look {
     }
 
     fn toggle_maximize(&mut self, cx: &mut Context<Self>) {
-        let maximized = !self.maximized.get();
-        self.maximized.set(maximized);
+        let maximized = !self.maximized;
+        self.maximized = maximized;
+        self.place.forget();
         self.preview
             .update(cx, |preview, cx| preview.set_maximized(maximized, cx));
         cx.notify();
@@ -170,19 +227,22 @@ impl Look {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (maximized, focus) = {
-            let look = look.read(cx);
-            (look.maximized.clone(), look.focus.clone())
-        };
+        DialogView::set(look, cx);
+        let focus = look.read(cx).focus.clone();
+        let look = look.clone();
+        // It runs again whenever the window draws, so the box goes by what is shown in it then.
         window.open_dialog(cx, move |dialog, window, cx| {
-            let (width, height) = extent(window.viewport_size(), maximized.get(), f32::from(theme::rem_size(cx)));
-            match from(window, cx) {
+            let Laid { size, foot, by } = look.update(cx, |look, cx| look.lay_out(window, cx));
+            let dialog = match from(window, cx) {
                 Some(from) => dialog.opens_from(from),
                 None => dialog,
+            };
+            match foot {
+                Some(foot) => dialog.stands_on(foot).dims(false),
+                None => dialog.h(size.height).centered(),
             }
-            .w(px(width))
-            .h(px(height))
-            .centered()
+            .w(size.width)
+            .moved_by(by)
             .close_button(false)
             .p_0()
             // Escape and Enter are the box's, not the dialog layer's.
@@ -194,32 +254,29 @@ impl Look {
     }
 }
 
-/// Whether the box has too little room in `window` for a header of one line.
-pub(super) fn is_narrow(window: &Window, maximized: bool, cx: &App) -> bool {
-    let rem = f32::from(theme::rem_size(cx));
-    extent(window.viewport_size(), maximized, rem).0 < NARROW * rem
-}
-
-/// The dialog's width and height in a window of `viewport`, in pixels, with `rem` pixels to the rem.
-fn extent(viewport: Size<Pixels>, maximized: bool, rem: f32) -> (f32, f32) {
-    let margin = if maximized { MAXIMIZED_MARGIN } else { MARGIN } * rem;
-    let side = |room: Pixels, most: f32| {
-        let room = (f32::from(room) - margin * 2.).max(0.);
-        if maximized { room } else { room.min(most * rem) }
-    };
-    (side(viewport.width, MAX_WIDTH), side(viewport.height, MAX_HEIGHT))
+/// What plays in the open box pauses.
+pub fn pause(cx: &mut App) {
+    if let Some(look) = DialogView::<Look>::get(cx) {
+        let preview = look.read(cx).preview.clone();
+        preview.update(cx, |preview, cx| preview.suspend(cx));
+    }
 }
 
 /// What a key of the box's does.
 impl Look {
-    /// Does `act` while the box itself has the keyboard. In a view or a text box inside it the key is that one's, and
-    /// goes on to it.
+    /// Whether the keys are the box's: it has the keyboard itself, or a view that leaves them to it.
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window) || self.view(cx).read(cx).leaves_keys(window, cx)
+    }
+
+    /// Does `act` while the keys are the box's. In a view or a text box inside it the key is that one's, and goes on to
+    /// it.
     fn own<A: Action>(
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _: &A, window, cx| {
-            if this.focus.is_focused(window) {
+            if this.has_keys(window, cx) {
                 act(this, window, cx);
             } else {
                 cx.propagate();
@@ -243,7 +300,13 @@ impl Look {
 
     /// A key that asks for another item of the list.
     fn steps<A: Action>(step: Step, cx: &Context<Self>) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-        Self::own(move |_, _, cx| cx.emit(LookEvent::Step(step)), cx)
+        Self::own(
+            move |this, _, cx| {
+                this.place.step(false);
+                cx.emit(LookEvent::Step(step));
+            },
+            cx,
+        )
     }
 
     /// Enter: opens the item, as its button does.
@@ -267,12 +330,37 @@ impl Look {
         });
     }
 
-    /// Keys that nothing inside took. The zoom's are typed in a text box, so they are the box's own; Page Down and Page
-    /// Up scroll the preview from its buttons too.
+    /// Keys that nothing inside took. Those that a text box has a use for, such as Space and Delete, are the box's own;
+    /// Page Down and Page Up scroll the preview from its buttons too.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window)
-            && let Some(command) = ZoomCommand::of(&event.keystroke)
-        {
+        let own = self.has_keys(window, cx);
+        if event.keystroke.key == "space" {
+            let closes = own && !event.keystroke.modifiers.modified();
+            // A repeat is no press of its own.
+            if !event.is_held {
+                self.closes_from = closes.then(|| cx.background_executor().now());
+            }
+            if closes {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // A view inside that has the keyboard takes Ctrl+C itself while something is selected in it.
+        let asked = LookEvent::of(&event.keystroke).filter(|asked| own || *asked == LookEvent::Copy);
+        if let Some(asked) = asked {
+            let view = self.view(cx).clone();
+            // One press is one change, however long the key is held.
+            if !event.is_held {
+                // What is selected in the preview is marked there after Escape too, and is what Ctrl+C is for then.
+                let copies = asked == LookEvent::Copy;
+                if !copies || !view.update(cx, |view, cx| view.copy_selected(window, cx)) {
+                    cx.emit(asked);
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if own && let Some(command) = ZoomCommand::of(&event.keystroke) {
             let view = self.view(cx).clone();
             if view.update(cx, |view, cx| view.zoom_with(command, cx)) {
                 cx.stop_propagation();
@@ -282,6 +370,18 @@ impl Look {
         if let Some(page) = Page::of(&event.keystroke) {
             self.page(page, cx);
             cx.stop_propagation();
+        }
+    }
+
+    /// Space was let go of. The box closes now and not at the press, or the key's repeats would come to the list, which
+    /// opens it again with each. No action is bound to Space here: an action isn't told that its key is held or let go of.
+    fn on_key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "space" {
+            return;
+        }
+        let from = self.closes_from.take();
+        if from.is_some_and(|from| from <= cx.background_executor().now()) && self.has_keys(window, cx) {
+            Self::close(window, cx);
         }
     }
 }
@@ -294,7 +394,11 @@ impl Look {
         let button = |id, glyph, name, hint, step, focus: &FocusHandle| {
             header_action(Place::QuickLook.prefix(), id, glyph, name, hint)
                 .track_focus(focus)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(LookEvent::Step(step))))
+                .on_click(cx.listener(move |this, press: &ClickEvent, _, cx| {
+                    let under_pointer = !press.is_keyboard() && !this.maximized && !this.is_card(cx);
+                    this.place.step(under_pointer);
+                    cx.emit(LookEvent::Step(step));
+                }))
         };
         let previous = button(
             "previous",
@@ -331,6 +435,7 @@ impl Look {
 impl Render for Look {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx);
+        let dragged = self.place.is_dragged().then_some(CursorStyle::Arrow);
         let name = self.view(cx).read(cx).entry().name.clone();
         let (left, right) = if i18n::is_rtl() {
             (Step::Next, Step::Previous)
@@ -352,10 +457,6 @@ impl Render for Look {
             .bg(t.popover)
             .text_start()
             .on_action(cx.listener(|this, _: &actions::QuickLookBack, window, cx| this.back(window, cx)))
-            .on_action(Self::own::<actions::CloseQuickLook>(
-                |_, window, cx| Self::close(window, cx),
-                cx,
-            ))
             .on_action(Self::own::<actions::OpenItem>(|this, _, cx| this.open_item(cx), cx))
             .on_action(Self::steps::<actions::QuickLookLeft>(left, cx))
             .on_action(Self::steps::<actions::QuickLookRight>(right, cx))
@@ -386,25 +487,12 @@ impl Render for Look {
             .on_action(cx.listener(|this, _: &actions::QuickLookSeekLeft, _, cx| this.seek(false, cx)))
             .on_action(cx.listener(|this, _: &actions::QuickLookSeekRight, _, cx| this.seek(true, cx)))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             // Tab goes as the header reads: from the box to its own buttons, which are drawn over the preview, and then
             // into the preview.
             .child(div().size_full().tab_group().tab_index(1).child(self.preview.clone()))
             .children(self.position.map(|position| self.step_buttons(position, cx)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::size;
-
-    #[test]
-    fn the_dialog_keeps_a_margin_and_grows_with_the_text_up_to_its_most() {
-        let window = |width, height| size(px(width), px(height));
-        assert_eq!(extent(window(1000., 700.), false, 16.), (936., 636.));
-        assert_eq!(extent(window(3000., 2000.), false, 16.), (1280., 896.));
-        assert_eq!(extent(window(3000., 2000.), false, 20.), (1600., 1120.));
-        assert_eq!(extent(window(3000., 2000.), true, 16.), (2980., 1980.));
-        assert_eq!(extent(window(20., 10.), false, 16.), (0., 0.), "no room at all");
+            .child(self.place.measured(cx.entity_id()))
+            .child(following(dragged, Self::drag, Self::let_go, cx))
     }
 }

@@ -47,6 +47,7 @@ fn paste_says_how_many_files_it_would_paste_or_move() {
 fn a_picture_says_paste_picture_and_text_or_nothing_has_no_paste_words() {
     let _guard = testing::lock();
     assert_eq!(paste::paste_words(&Clip::Picture).as_deref(), Some("Paste picture"));
+    assert_eq!(paste::paste_words(&Clip::Promised).as_deref(), Some("Paste files"));
     assert!(paste::paste_words(&Clip::Text(None)).is_none());
     assert!(paste::paste_words(&Clip::Path("C:\\a".into())).is_none());
     assert!(paste::paste_words(&Clip::Empty).is_none());
@@ -80,11 +81,8 @@ fn the_paste_tooltip_names_the_files_and_where_they_are_from() {
         "Paste (Ctrl+V): a.txt, from C:\\"
     );
     assert_eq!(tip(&Clip::Empty), "Paste (Ctrl+V)");
-    assert_eq!(tip(&Clip::Text(None)), "Paste text as a new .txt file (Ctrl+V)");
-    assert_eq!(
-        tip(&Clip::Path("C:\\a".into())),
-        "Paste text as a new .txt file (Ctrl+V)"
-    );
+    assert_eq!(tip(&Clip::Text(None)), "Paste text as a new file (Ctrl+V)");
+    assert_eq!(tip(&Clip::Path("C:\\a".into())), "Paste text as a new file (Ctrl+V)");
     assert_eq!(tip(&Clip::Picture), "Paste picture as a new PNG file (Ctrl+V)");
 }
 

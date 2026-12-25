@@ -10,11 +10,14 @@
 //! change both.
 //!
 //! In a window that answers a program's dialog the folders to offer come first (`rows::Offer`), and what Glint's own
-//! window keeps is left out: the Workspaces button, the connections to add and the menus that arrange the sidebar.
+//! window keeps is left out: the Workspaces button, the pinned files, the connections to add and the menus that arrange
+//! the sidebar.
 
 mod draw;
 mod drop;
 mod edit;
+mod files;
+mod foot;
 pub mod groups;
 pub mod hidden;
 mod interact;
@@ -28,8 +31,12 @@ mod tag_dialogs;
 mod tree;
 pub mod workspaces;
 
+use crate::components::file_grid::SmallFolders;
 use crate::components::menus::SidebarSeat;
+use crate::components::plugin_pages::ways;
+use crate::components::row_facts;
 use crate::components::seen_listing::SeenListing;
+use crate::components::slim::{self, SlimCell};
 use crate::components::tab_strip::menu as tab_menu;
 use crate::core_bridge;
 use crate::explorer::tags;
@@ -39,19 +46,21 @@ use crate::persistence::Persistence;
 use crate::platform::file_dialog;
 use crate::state::UiState;
 use crate::{persistence, state, t, theme};
+pub use foot::settings_button;
 use glint_core::fsx::CloudDrive;
 use glint_model::entries::{FileEntry, RawEntry, with_details};
 use glint_model::file_types::kind_of;
 use glint_model::location::Location;
 use glint_model::marks::Label as MarkLabel;
 use glint_model::paths::into_text;
+use glint_model::plugins::Plugin;
 use glint_model::sidebar::{SidebarPart, SidebarSection};
-use glint_model::store::{CloudSettings, PinnedSet, RemoteConnection, SavedSearch};
+use glint_model::store::{CloudSettings, PinKind, PinnedSet, RemoteConnection, SavedSearch};
 use order::Landing;
 pub use order::{DraggedPlace, place_is_dragged};
 use rows::{
-    Inputs, Label, LabelRow, Line, Offer, Row, build_edit_rows, build_rows, is_label, lines as lay_out, shown_labels,
-    shown_tags,
+    Inputs, Label, LabelRow, Line, Offer, Row, Tiled, build_edit_rows, build_rows, is_label, lines as lay_out,
+    shown_labels, shown_tags,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -130,7 +139,17 @@ const TREE_TEXT: Rems = rems(0.8125);
 
 /// Spacing units above and below a row's words: with them a row is 30 px at the usual text size (it was 36), and
 /// the whole rail of a new PC is in sight without a scroll.
-pub(super) const ROW_PAD: f32 = 1.;
+pub(super) fn row_pad() -> Rems {
+    theme::size::row_pad(space(1.))
+}
+
+/// `row` marked as the place that is shown: a quiet fill, or what else the person has things marked by.
+pub(super) fn shown_here<E: Styled + ParentElement>(row: E, cx: &App) -> E {
+    let mark = theme::here_mark(cx);
+    row.bg(mark.fill)
+        .border_color(mark.edge)
+        .children(mark.line.map(|line| edge_line(line, LineAt::Start)))
+}
 
 /// The rail's width, in rems, from which a drive's line has room for how much is free on it after its whole name
 /// (at the width the rail starts with, the number would cut "New Volume (D:)" before its letter; the bar says how
@@ -181,15 +200,17 @@ struct Seen {
     location: Location,
     known: Arc<[crate::explorer::KnownFolder]>,
     drives: Arc<[crate::explorer::Drive]>,
+    plugins: Arc<[Plugin]>,
     listing: Option<SeenListing>,
     switches: Switches,
     clouds: CloudSettings,
-    /// Quick access as tiles, the sections folded, the parts hidden, and the sections' order (the settings').
-    tiles: bool,
+    /// The sections that are tiles, the ones folded, the parts hidden, and the sections' order (the settings').
+    tiles: Tiled,
     folded: Vec<String>,
     hidden: Vec<String>,
     order: Vec<String>,
     pinned: Vec<Location>,
+    pinned_files: Vec<Location>,
     pin_names: BTreeMap<String, String>,
     quick_pins: BTreeSet<String>,
     /// The pinned groups, and the one that is on screen.
@@ -231,6 +252,9 @@ struct Clouds {
     /// Whether they are being looked for.
     reading: bool,
 }
+
+/// The files a drag has, and those among them that can be pinned.
+type DraggedPins = (Vec<PathBuf>, Vec<(Location, PinKind)>);
 
 /// The places and the folder tree.
 pub struct Sidebar {
@@ -285,10 +309,18 @@ pub struct Sidebar {
     /// How text was drawn when the rows were measured.
     measured_at: theme::TextLook,
     folder_tone: Option<KindTone>,
+    /// The labels of the folders in sight.
+    folders: SmallFolders,
     /// The row (its [`Row::key`]) a drag of files is over and would drop into: lit while the drag is.
     drop_hover: Option<String>,
-    /// The files that a drag over a title that pins has, and the folders among them.
-    dragged_folders: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    /// Where the files that are being dragged are over the rows.
+    over: drop::Over,
+    /// The row that files are held over, its closed folder, and the wait before that opens.
+    held_over: Option<(usize, Location, Task<()>)>,
+    /// The files that a drag over a title that pins has, and those among them that can be pinned.
+    dragged_pins: Option<DraggedPins>,
+    /// What the pinned files are drawn from.
+    files: files::Files,
     /// Where a title or a pinned place that is being dragged would land.
     landing: Option<Landing>,
     /// The sidebar is being edited (`edit.rs`).
@@ -299,6 +331,7 @@ pub struct Sidebar {
     offer: Option<Offer>,
     /// The eject buttons' focus, by drive, so Tab reaches them.
     eject_focus: HashMap<String, FocusHandle>,
+    slim: SlimCell,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -320,6 +353,8 @@ impl Sidebar {
     pub fn with_sources(sources: Sources, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = explorer(cx);
         let focus = cx.focus_handle().tab_stop(true);
+        let files = files::Files::new(cx);
+        let facts = row_facts::shared(cx);
         let subscriptions = vec![
             cx.observe(&explorer, |this, _, cx| this.refresh_if_changed(cx)),
             cx.observe_global::<Persistence>(Sidebar::refresh_if_changed),
@@ -333,13 +368,22 @@ impl Sidebar {
                     this.refresh(cx);
                 })
             },
-            // Coming back to the window: the saved searches' counts and the cloud drives are read again.
+            // Coming back to the window: the saved searches' counts, the cloud drives and the pinned files in sight are
+            // read again.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.recount(cx);
                     this.read_clouds(cx);
+                    this.read_files_in_sight(cx);
                 }
             }),
+            cx.observe(&files.thumbs, |this, _, cx| this.pictures_came(cx)),
+            cx.observe(&facts, |this, _, cx| {
+                if this.folders.changed(cx) {
+                    cx.notify();
+                }
+            }),
+            cx.on_release(|this, cx| this.files.release(cx)),
         ];
         let offer = file_dialog::asked(cx).map(|asked| Offer {
             folders: file_dialog::offered(cx),
@@ -380,13 +424,18 @@ impl Sidebar {
             scroll_to_current: false,
             measured_at: theme::text_look(cx),
             folder_tone: None,
+            folders: SmallFolders::default(),
             drop_hover: None,
-            dragged_folders: None,
+            over: drop::Over::default(),
+            held_over: None,
+            dragged_pins: None,
+            files,
             landing: None,
             editing: false,
             switched: 0,
             offer,
             eject_focus: HashMap::new(),
+            slim: SlimCell::default(),
             _subscriptions: subscriptions,
         };
         // The bottom edge's fade follows the scroll: the view is drawn again only when it flips. The list still
@@ -407,6 +456,12 @@ impl Sidebar {
         this.read_tags(cx);
         this.refresh(cx);
         this
+    }
+
+    /// Where the window says how far open the sidebar is, where it opens on hover.
+    #[must_use]
+    pub fn slim(&self) -> &SlimCell {
+        &self.slim
     }
 
     /// Whether the list has rows below the ones in view (as of the last layout).
@@ -461,7 +516,7 @@ impl Sidebar {
     /// What the rows are built from now, and the folder shown's listing (which the tree is told about, and `Seen`
     /// holds only weakly).
     fn gather(&self, cx: &App) -> (Seen, Option<ShownListing>) {
-        let (location, known, drives, listing) = {
+        let (location, known, drives, plugins, listing) = {
             let e = self.explorer.read(cx);
             // The tree holds its folders as text.
             let listing = tree_listing(e).map(|l| (l.path.text().into_owned(), l.entries.clone()));
@@ -469,6 +524,7 @@ impl Sidebar {
                 e.current_location().clone(),
                 e.known_folders().clone(),
                 e.drives().clone(),
+                e.plugins().clone(),
                 listing,
             )
         };
@@ -480,7 +536,7 @@ impl Sidebar {
                     tree_follows: s.sidebar.tree_follows,
                     show_hidden: s.show_hidden,
                 },
-                s.sidebar.sidebar_tiles,
+                Self::tiled(cx),
                 s.sidebar_folded.clone(),
                 s.sidebar_hidden.clone(),
                 s.sidebar_order.clone(),
@@ -488,10 +544,11 @@ impl Sidebar {
                 s.find_exclusions.clone(),
             )
         };
-        let (pinned, pin_names, quick_pins, saved, remotes) = persistence::app(cx)
+        let (pinned, pinned_files, pin_names, quick_pins, saved, remotes) = persistence::app(cx)
             .map(|a| {
                 (
                     a.pinned.clone(),
+                    a.pinned_files.clone(),
                     a.pin_names.clone(),
                     a.quick_pins.clone(),
                     a.saved_searches.clone(),
@@ -502,6 +559,7 @@ impl Sidebar {
         let seen = Seen {
             known,
             drives,
+            plugins,
             listing: listing.as_ref().map(|(_, entries)| SeenListing::of(entries)),
             location,
             switches,
@@ -511,6 +569,7 @@ impl Sidebar {
             hidden,
             order,
             pinned,
+            pinned_files,
             pin_names,
             quick_pins,
             groups: persistence::pinned_sets(cx).to_vec(),
@@ -537,6 +596,20 @@ impl Sidebar {
         if now.clouds.in_sidebar && !self.seen.as_ref().is_some_and(looked) {
             self.read_clouds(cx);
         }
+        // The pinned files: when they change, and when a drive comes or goes, as one of them may be there now.
+        let read = |seen: &Seen| {
+            let drives = now.drives.iter().map(|drive| &drive.path);
+            seen.pinned_files == now.pinned_files && seen.drives.iter().map(|drive| &drive.path).eq(drives)
+        };
+        if self.offer.is_none() && !self.seen.as_ref().is_some_and(read) {
+            self.files.keep(&now.pinned_files);
+            // Somebody asks for one by pinning it, wherever it is.
+            let had = self.seen.as_ref().map(|seen| &seen.pinned_files);
+            let is_new = |file: &Location| had.is_some_and(|had| !had.contains(file));
+            let (new, others) = now.pinned_files.iter().cloned().partition(is_new);
+            self.read_files(new, cx);
+            Self::read_quick_files(others, cx);
+        }
         // Hidden folders shown or hidden: what is open is read again.
         if show_hidden != self.last_hidden {
             self.last_hidden = show_hidden;
@@ -558,13 +631,11 @@ impl Sidebar {
             if folder_tree && tree_follows {
                 // The places whose folders the sidebar draws: a tile hangs none, and a hidden place isn't there.
                 // The tree holds its folders as text.
-                let is_tile = |p: &Location| {
-                    now.tiles && SidebarSection::of_pin(p, &now.quick_pins) == SidebarSection::QuickAccess
-                };
+                let is_tile = |p: &Location| now.tiles.has_pin(p, &now.quick_pins);
                 let roots: Vec<String> = now
                     .known
                     .iter()
-                    .filter(|k| !now.tiles && !SidebarPart::Known(k.id).is_hidden(&now.hidden))
+                    .filter(|k| !now.tiles.quick_access && !SidebarPart::Known(k.id).is_hidden(&now.hidden))
                     .map(|k| into_text(&k.path))
                     .chain(now.pinned.iter().filter(|p| !is_tile(p)).map(|p| p.text().into_owned()))
                     .chain(now.drives.iter().map(|d| d.path.clone()))
@@ -608,11 +679,13 @@ impl Sidebar {
             drives: &now.drives,
             clouds: self.shown_clouds(&now),
             pinned: &now.pinned,
+            files: &now.pinned_files,
             pin_names: &now.pin_names,
             quick_pins: &now.quick_pins,
             groups: &groups::listed(&now.groups, now.front_group.as_deref()),
             saved: &now.saved,
             remotes: &now.remotes,
+            pages: &ways(&now.plugins),
             labels: &label_rows,
             tags: &shown,
             folder_tree: now.switches.folder_tree,
@@ -648,6 +721,7 @@ impl Sidebar {
         let kept = match persistence::app(cx) {
             Some(app) => {
                 seen.pinned == app.pinned
+                    && seen.pinned_files == app.pinned_files
                     && seen.pin_names == app.pin_names
                     && seen.quick_pins == app.quick_pins
                     && seen.groups == app.pinned_sets
@@ -667,6 +741,7 @@ impl Sidebar {
             && seen.location == *e.current_location()
             && Arc::ptr_eq(&seen.known, e.known_folders())
             && Arc::ptr_eq(&seen.drives, e.drives())
+            && Arc::ptr_eq(&seen.plugins, e.plugins())
             && seen.switches
                 == Switches {
                     folder_tree: s.sidebar.folder_tree,
@@ -674,11 +749,23 @@ impl Sidebar {
                     show_hidden: s.show_hidden,
                 }
             && seen.clouds == s.clouds
-            && seen.tiles == s.sidebar.sidebar_tiles
+            && seen.tiles == Self::tiled(cx)
             && seen.folded == s.sidebar_folded
             && seen.hidden == s.sidebar_hidden
             && seen.order == s.sidebar_order
             && seen.exclusions == s.find_exclusions
+    }
+
+    /// The sections that are tiles. In a sidebar that opens on hover none is: the strip has room for one icon a line.
+    fn tiled(cx: &App) -> Tiled {
+        if slim::is_on(cx) {
+            return Tiled::default();
+        }
+        let settings = state::settings(cx);
+        Tiled {
+            quick_access: settings.sidebar.sidebar_tiles,
+            pinned: settings.pinned.tiles,
+        }
     }
 
     /// Replaces the rows, and the part of the list that differs. The keyboard's row stays on the same thing.
@@ -713,7 +800,11 @@ impl Sidebar {
                 .map(|r| (r.key(), self.cursor.unwrap_or(0)));
             // Read while the list still has the lines that go.
             let next = self.shift_to(&built, &laid, cx);
+            if cx.has_active_drag() && !built.iter().map(Row::key).eq(self.rows.iter().map(Row::key)) {
+                self.over.rows_moved(cx);
+            }
             self.rows = built;
+            self.files.ask_again();
             self.lines = laid;
             self.list
                 .splice(same_start..old - same_end, new - same_start - same_end);
@@ -863,9 +954,16 @@ impl Sidebar {
         });
     }
 
-    /// Quick access as tiles, or as a list whose places open their folders.
-    fn toggle_tiles(cx: &mut Context<Self>) {
-        state::update(cx, |s| s.sidebar.sidebar_tiles = !s.sidebar.sidebar_tiles);
+    /// Quick access or Pinned as tiles, or as a list whose places open their folders.
+    fn toggle_tiles(section: SidebarSection, cx: &mut Context<Self>) {
+        state::update(cx, |s| {
+            let tiles = if section == SidebarSection::Pinned {
+                &mut s.pinned.tiles
+            } else {
+                &mut s.sidebar.sidebar_tiles
+            };
+            *tiles = !*tiles;
+        });
     }
 
     /// Opens or closes a folder in the tree; opening reads what is in it again.
@@ -965,7 +1063,7 @@ impl Sidebar {
     }
 
     /// The edge over the last visible row while more rows are below: a delicate hairline over translucent
-    /// Mica/aurora or a picture, or a soft gradient fade on opaque chrome.
+    /// Mica/aurora, a picture or a color that goes to another, or a soft gradient fade on chrome of one color.
     fn fade_below(t: &Tokens, cx: &App) -> AnyElement {
         if theme::chrome_clear(cx) {
             div()
@@ -1008,6 +1106,8 @@ impl Render for Sidebar {
         let _span = crate::perf::span("sidebar");
         let t = theme::tokens(cx).clone();
         self.prepare_frame(window, cx);
+        self.show_pictures(window, cx);
+        self.folders.begin();
         let fade = self.frame.fade_below.then(|| Self::fade_below(&t, cx));
         // The edit lists the places closer together and more of them, so none stays where it was as it begins or ends.
         let switched = self.switched;

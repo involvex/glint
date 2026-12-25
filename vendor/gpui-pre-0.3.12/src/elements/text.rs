@@ -1,8 +1,8 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
-    TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextAlign,
+    TextOverflow, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
     WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
@@ -581,10 +581,11 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text);
+        self.layout.align(window);
     }
 
     fn paint(
@@ -628,6 +629,8 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    /// Glint: what sets the rows in the bounds.
+    align: TextAlign,
 }
 
 impl TextLayout {
@@ -702,7 +705,22 @@ impl TextLayout {
 
                 let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
                 let (text, runs) = if let Some(truncate_width) = truncate_width {
-                    if let Some(max_lines) = text_style.line_clamp
+                    let (row_width, rows) = text_style
+                        .line_clamp
+                        .zip(wrap_width)
+                        .map_or((truncate_width, 1), |(rows, width)| (width, rows));
+                    if truncate_from == TruncateFrom::End
+                        && let Some(cut) = window.text_system().truncate_rtl_text(
+                            &text,
+                            font_size,
+                            &runs,
+                            row_width,
+                            rows,
+                            &truncation_affix,
+                        )
+                    {
+                        cut
+                    } else if let Some(max_lines) = text_style.line_clamp
                         && let Some(wrap_width) = wrap_width
                     {
                         line_wrapper.truncate_wrapped_line(
@@ -744,12 +762,13 @@ impl TextLayout {
 
                 let Some(lines) = window
                     .text_system()
-                    .shape_text(
+                    .shape_text_reading(
                         text,
                         font_size,
                         &runs,
                         wrap_width,            // Wrap if we know the width.
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                        text_style.reads_from_right,
                     )
                     .log_err()
                 else {
@@ -761,6 +780,7 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        align: TextAlign::default(),
                     });
                     return Size::default();
                 };
@@ -780,6 +800,7 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    align: TextAlign::default(),
                 });
 
                 size
@@ -794,6 +815,15 @@ impl TextLayout {
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
+    }
+
+    /// Glint: keeps how the text around this one is aligned, for the positions to be those that it is
+    /// painted at.
+    fn align(&self, window: &Window) {
+        if let Some(element_state) = self.0.borrow_mut().as_mut() {
+            let mut styles = window.text_style_stack.iter().rev();
+            element_state.align = styles.find_map(|style| style.text_align).unwrap_or_default();
+        }
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -882,7 +912,9 @@ impl TextLayout {
                 line_origin.y = line_bottom;
                 line_start_ix += line.len() + 1;
             } else {
-                let position_within_line = position - line_origin;
+                let mut position_within_line = position - line_origin;
+                let row = (position_within_line.y / line_height) as usize;
+                position_within_line.x -= line.row_left(row, element_state.align, bounds.size.width);
                 match line.index_for_position(position_within_line, line_height) {
                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
@@ -917,7 +949,10 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let mut position = line.position_for_index(ix_within_line, line_height)?;
+                let row = (position.y / line_height).round() as usize;
+                position.x += line.row_left(row, element_state.align, bounds.size.width);
+                return Some(line_origin + position);
             }
         }
 

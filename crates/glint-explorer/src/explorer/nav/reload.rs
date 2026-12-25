@@ -3,8 +3,9 @@
 use super::walk::{Walk, navigate_in};
 use super::{Landed, REREAD_PAUSE_MAX, REREAD_SLOW, Refresh, failure_notice};
 use crate::explorer::model::Explorer;
+use crate::explorer::source::{DriveList, Fut};
 use crate::explorer::tab::Rereading;
-use crate::explorer::types::{ExplorerEvent, ListKind, NavOptions, Notice, TabId};
+use crate::explorer::types::{Drive, DriveKind, ExplorerEvent, ListKind, NavOptions, Notice, TabId};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{into_text, same_path};
 use gpui_kit::AppContext as _;
@@ -39,15 +40,21 @@ impl Explorer {
         if t.location.is_this_pc() {
             return self.refresh_drives(cx);
         }
+        // Nothing was read for a plugin's page. It keeps itself up to date, and begins anew when the person asks for that
+        // ([`Explorer::refresh`]).
+        if t.location.is_page() {
+            return Task::ready(());
+        }
         // The tab is on its way to a folder. Reading the one it is leaving again would be the newer navigation
         // of the two, and the folder asked for would never open: a change on disk in the moment after Enter
         // took the tab back. The read waits for the navigation instead: `finish_navigation` does it if the tab
-        // still shows this folder then.
-        if t.loading {
+        // still shows this folder then. It waits for the read after an operation too, which selects what that did:
+        // the operation is a change on disk itself, often told of before the folder is read.
+        if t.loading || t.nav.selecting {
             t.nav.reload_waiting = true;
             return Task::ready(());
         }
-        let (location, was_archive) = (t.location.clone(), t.archive().is_some());
+        let location = t.location.clone();
         // The re-read's own navigation number: a newer navigation that takes the tab over meanwhile wins.
         let seq = t.nav.seq + 1;
         let landing = self.navigate_landing(
@@ -83,27 +90,26 @@ impl Explorer {
                 .ok();
                 return;
             }
-            this.update(cx, |_, cx| {
+            this.update(cx, |this, cx| {
+                if let Some(tab) = this.tabs.get_mut(&id) {
+                    tab.nav.gone = true;
+                }
                 cx.emit(ExplorerEvent::Notice(Notice::NoLongerAvailable {
                     // The notice names the folder as text.
                     path: location.text().into_owned(),
                 }));
+                this.say_where_it_went(id, &location, cx);
             })
             .ok();
-            let up_options = |silent: bool| NavOptions {
-                no_history: true,
-                silent,
-                tab: Some(id),
-                ..Default::default()
-            };
-            if !was_archive {
-                navigate_in(&this, cx, location.parent(), up_options(false)).await;
-                return;
-            }
-            // A changed (or deleted) archive: the nearest folder above that's still there, in it or out of it.
+            // The folder above can be gone too: with the drive, or with the archive that both were in.
             let mut at = location.parent();
             while !at.is_this_pc() {
-                if navigate_in(&this, cx, at.clone(), up_options(true)).await != Walk::Failed {
+                let up = NavOptions {
+                    no_history: true,
+                    silent: true,
+                    ..NavOptions::in_tab(id)
+                };
+                if navigate_in(&this, cx, at.clone(), up).await != Walk::Failed {
                     return;
                 }
                 if !this.update(cx, |this, _| this.tabs.contains_key(&id)).unwrap_or(false) {
@@ -111,7 +117,8 @@ impl Explorer {
                 }
                 at = at.parent();
             }
-            navigate_in(&this, cx, Location::Place(Place::ThisPc), up_options(false)).await;
+            // Nothing of its drive is there: Back leads to it once that is plugged in again.
+            navigate_in(&this, cx, Location::Place(Place::ThisPc), NavOptions::in_tab(id)).await;
         })
     }
 
@@ -184,22 +191,35 @@ impl Explorer {
 
     /// Sends the tabs showing `folder` or a folder in it to This PC: a Windows share's connection was removed.
     pub fn leave_place(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.leave(folder, self.tabs.keys().copied().collect(), cx);
+    }
+
+    /// Sends those of `tabs` that show `folder` or a folder in it to This PC. No tab has a way back down to there.
+    fn leave(&mut self, folder: &str, tabs: Vec<TabId>, cx: &mut Context<Self>) {
         let top = folder.trim_end_matches('\\').to_lowercase();
         if top.is_empty() {
             return;
         }
-        let leaving: Vec<TabId> = self
-            .tabs
-            .values()
-            .filter(|t| {
-                // The share comes as text, so the tab's location is compared as text.
-                let path = t.location.text().to_lowercase();
-                path == top || path.strip_prefix(&top).is_some_and(|rest| rest.starts_with('\\'))
-            })
-            .map(|t| t.id)
-            .collect();
-        for tab in leaving {
-            self.navigate(Location::Place(Place::ThisPc), NavOptions::in_tab(tab), cx);
+        let is_inside = |location: &Location| {
+            // The folder comes as text, so the tab's location is compared as text.
+            let path = location.text().to_lowercase();
+            path == top || path.strip_prefix(&top).is_some_and(|rest| rest.starts_with('\\'))
+        };
+        for tab in self.tabs.values_mut() {
+            tab.below.take_if(|below| is_inside(below));
+        }
+        cx.notify();
+        for tab in tabs {
+            let Some(inside) = self.tabs.get_mut(&tab).filter(|t| is_inside(&t.location)) else {
+                continue;
+            };
+            inside.nav.gone = true;
+            if inside.loading {
+                // On its way to another folder. Only if that doesn't open is this one read again.
+                self.reload(Some(tab), cx).detach();
+            } else {
+                self.navigate(Location::Place(Place::ThisPc), NavOptions::in_tab(tab), cx);
+            }
         }
     }
 
@@ -253,7 +273,7 @@ impl Explorer {
         .detach();
     }
 
-    /// F5: runs the search again when one is shown, otherwise re-reads the folder (`refresh`).
+    /// F5: runs the search again when one is shown, otherwise re-reads the folder, or begins a plugin's page anew.
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> Refresh {
         let id = self.active_tab_id();
         if let Some(find) = self.tabs.get(&id).and_then(|t| t.find.as_ref()) {
@@ -262,30 +282,72 @@ impl Explorer {
                 scope: find.scope.clone(),
             };
         }
+        if self.tabs.get(&id).is_some_and(|tab| tab.plugin_place().is_some()) {
+            cx.emit(ExplorerEvent::PageRefreshed(id));
+        }
+        cx.emit(ExplorerEvent::ListAgain);
         Refresh::Folder(self.reload(Some(id), cx))
     }
 
-    /// Reads the drives again. A failure keeps the drives already known.
+    /// Reads the drives again. A failure keeps the drives already known. One that is slow to answer gets its name and
+    /// size later.
     #[must_use = "dropping the task cancels the read; `.detach()` it to let it run"]
     pub fn refresh_drives(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let asked = Some(cx.background_executor().now());
         let reading = self.source.drives();
         cx.spawn(async move |this, cx| {
-            if let Ok(drives) = reading.await {
+            if let Ok(DriveList { drives, late }) = reading.await {
                 this.update(cx, |this, cx| {
-                    this.drives = drives.into();
-                    cx.emit(ExplorerEvent::DrivesChanged);
-                    // The drives name their tabs ("Local Disk (C:)").
-                    cx.notify();
+                    // A drive that is slow to answer holds its list up, and a newer one can be here first.
+                    if asked >= this.drives_asked {
+                        this.drives_asked = asked;
+                        this.show_drives(drives, cx);
+                        this.late_drives = Some(cx.spawn(async move |this, cx| {
+                            while let Ok(drive) = late.recv().await {
+                                this.update(cx, |this, cx| this.drive_answered(drive, cx)).ok();
+                            }
+                        }));
+                    }
                 })
                 .ok();
             }
         })
     }
 
+    /// Shows what a drive says that wasn't quick enough for the list.
+    fn drive_answered(&mut self, drive: Drive, cx: &mut Context<Self>) {
+        let mut drives = self.drives.to_vec();
+        if let Some(shown) = drives.iter_mut().find(|shown| shown.path == drive.path)
+            && *shown != drive
+        {
+            *shown = drive;
+            self.show_drives(drives, cx);
+        }
+    }
+
+    /// Shows the drives as Windows has them now. A tab on screen with a drive that went goes to This PC, where Back
+    /// leads to it again once the drive is back. The other tabs find out when they are shown.
+    fn show_drives(&mut self, drives: Vec<Drive>, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.drives, drives.into());
+        let drives = self.drives.clone();
+        cx.emit(ExplorerEvent::DrivesChanged);
+        // The drives name their tabs ("Local Disk (C:)").
+        cx.notify();
+        // The Linux distributions in the list aren't plugged in. Without any other drive in it, Windows couldn't tell.
+        let plugged_in = |drive: &&Drive| drive.kind != DriveKind::Wsl;
+        if drives.iter().any(|drive| plugged_in(&drive)) {
+            for drive in before.iter().filter(plugged_in) {
+                if drives.iter().all(|now| now.path != drive.path) {
+                    self.leave(&drive.path, self.visible_tabs(), cx);
+                }
+            }
+        }
+    }
+
     /// The folder's own date, read now in the background: milliseconds since 1970, as its row in its parent's list
     /// has them, or 0 when it can't be read. Every add, delete and rename in the folder moves it at once; the row
     /// catches up a moment later, and then the two agree.
-    pub fn folder_date(&self, path: &str) -> crate::explorer::source::Fut<i64> {
+    pub fn folder_date(&self, path: &str) -> Fut<i64> {
         let reading = self.source.entries_of(vec![PathBuf::from(path)]);
         Box::pin(async move { reading.await.first().map_or(0, |entry| entry.modified) })
     }

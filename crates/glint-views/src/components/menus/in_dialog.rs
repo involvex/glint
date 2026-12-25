@@ -40,7 +40,7 @@ fn works(run: &Run) -> bool {
     match run {
         Run::Command(command) => !matches!(
             command,
-            Command::OpenInNewTab | Command::ColumnsView | Command::CompareFiles
+            Command::OpenInNewTab | Command::ColumnsView | Command::CompareFiles | Command::SendToFolder
         ),
         Run::Do(task) => !matches!(
             task,
@@ -48,6 +48,7 @@ fn works(run: &Run) -> bool {
                 | Task::OpenInOtherPane { .. }
                 | Task::OpenSideBySide { .. }
                 | Task::TogglePin(_)
+                | Task::PinItems { .. }
                 | Task::NamePin(_)
                 | Task::MovePin { .. }
                 | Task::PutPin { .. }

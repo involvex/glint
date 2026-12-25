@@ -11,6 +11,7 @@ mod languages;
 mod reading;
 mod start;
 mod status;
+mod wrong;
 
 pub use convert::convert_to_utf8;
 pub use start::{Extent, Start};
@@ -35,11 +36,18 @@ use languages::Language;
 use reading::Reading;
 use status::Menu;
 use std::ops::Range;
+use wrong::Wrong;
 
 /// What the editor calls the grammar of `language`: one that it doesn't have, for plain text.
 fn grammar(language: Option<&Language>) -> &'static str {
     language.map_or("text", |language| language.grammar)
 }
+
+/// Whether long lines wrapped in the last text that was asked: the next one is shown the same way.
+#[derive(Clone, Copy, Default)]
+struct Wraps(bool);
+
+impl Global for Wraps {}
 
 /// Text and code, highlighted with the kit's Editor (read-only).
 pub struct TextPreview {
@@ -58,6 +66,9 @@ pub struct TextPreview {
     /// What the matches are marked with in the editor, and over that the one gone to.
     marks: RangeDecorationCollection,
     mark: RangeDecorationCollection,
+    wrong: Wrong,
+    /// What was just selected for a person to see it, until the text is laid out ([`TextPreview::show_selected`]).
+    unseen: Option<Range<usize>>,
     /// The menu that is open.
     menu: Option<(Menu, OpenMenu)>,
     line_box: Option<LineBox>,
@@ -66,8 +77,9 @@ pub struct TextPreview {
     reading: Option<Reading>,
     convert: Keep<Task<()>>,
     _settings: Subscription,
-    /// A search's line pressed in the list is shown here when it is this file's (`preview::Spot`).
-    _spot: Subscription,
+    /// A search's line pressed in the list is shown here when it is this file's (`preview::Spot`), and this is the
+    /// file's own preview ([`TextPreview::showing_lines`]).
+    spot: Keep<Subscription>,
 }
 
 impl EventEmitter<NoText> for TextPreview {}
@@ -76,13 +88,13 @@ impl TextPreview {
     /// The text of `entry`'s file, whose start has been read.
     pub fn new(entry: &FileEntry, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.observe_global_in::<state::UiState>(window, Self::apply_settings);
-        let spot = cx.observe_global_in::<super::Spot>(window, Self::show_spot);
         let numbers = state::settings(cx).text_search.show_line_numbers;
         let language = Language::of(entry);
+        let Wraps(wrap) = cx.try_global().copied().unwrap_or_default();
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(numbers)
-                .soft_wrap(false)
+                .soft_wrap(wrap)
                 .searchable(false)
                 .folding(false)
                 // Room under the last line is for typing the next one.
@@ -92,32 +104,31 @@ impl TextPreview {
                 .language(grammar(language))
                 .default_value(start.lines.clone())
         });
-        let [marks, mark] = editor.update(cx, |editor, cx| {
+        let [wrong, marks, mark] = editor.update(cx, |editor, cx| {
             editor.set_readonly(true, cx);
-            [(); 2].map(|()| editor.create_range_decorations_collection(Vec::new(), cx))
+            [(); 3].map(|()| editor.create_range_decorations_collection(Vec::new(), cx))
         });
-        let mut this = Self {
+        Self {
             entry: entry.clone(),
             start,
             encoding: None,
             language,
             editor,
             room: Room::new(cx),
-            wrap: false,
+            wrap,
             search: None,
             marks,
             mark,
+            wrong: Wrong::marked_with(wrong),
+            unseen: None,
             menu: None,
             line_box: None,
             more_button: cx.focus_handle().tab_stop(true),
             reading: None,
             convert: Keep::default(),
             _settings: settings,
-            _spot: spot,
-        };
-        // A search's line was pressed for this file while it was being read.
-        this.show_spot(window, cx);
-        this
+            spot: Keep::default(),
+        }
     }
 
     /// The text drawn at `place`, which says how much room there is for its tools.
@@ -127,16 +138,29 @@ impl TextPreview {
         self
     }
 
-    /// Whether long lines wrap (off at first).
+    /// It shows a search's line pressed in the list, also one that was pressed while the file was being read. Not for the
+    /// text in the place of a tree or a table: the frame turns to the text itself for a line, which is that one's to show.
+    #[must_use]
+    pub(super) fn showing_lines(mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        self.spot
+            .hold(cx.observe_global_in::<super::Spot>(window, move |this, window, cx| {
+                this.show_spot(place, window, cx);
+            }));
+        self.show_spot(place, window, cx);
+        self
+    }
+
+    /// Whether long lines wrap.
     #[cfg(test)]
     #[must_use]
     pub fn wrapping(&self) -> bool {
         self.wrap
     }
 
-    /// Wraps long lines or scrolls them sideways.
+    /// Wraps long lines or scrolls them sideways, here and in the next text.
     pub fn set_wrap(&mut self, wrap: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.wrap = wrap;
+        cx.set_global(Wraps(wrap));
         self.editor
             .update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
         cx.notify();
@@ -193,8 +217,8 @@ impl TextPreview {
         self.show_match(cx);
     }
 
-    /// Marks the match gone to and selects it. The editor scrolls to what is selected, and shows that only while it has
-    /// the keyboard.
+    /// Marks the match gone to, selects it and scrolls to it. The editor shows what is selected only while it has the
+    /// keyboard.
     fn show_match(&mut self, cx: &mut Context<Self>) {
         let current = self.search.as_ref().and_then(|search| search.matches.current());
         let tone = theme::found_tone(theme::tokens(cx));
@@ -203,6 +227,7 @@ impl TextPreview {
         if let Some(place) = current {
             self.editor
                 .update(cx, |editor, cx| editor.set_selected_range(place, cx));
+            self.show_selected(cx);
         }
         cx.notify();
     }
@@ -318,8 +343,12 @@ fn marked(place: &Range<usize>, tone: Hsla) -> RangeDecoration {
 
 impl Render for TextPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.unseen.is_some() {
+            cx.on_next_frame(window, Self::scroll_to_unseen);
+        }
         let little = self.room.is_little(cx);
-        let tools = in_corner(self.tools(cx));
+        // The lines start at the left whatever the window's language is.
+        let tools = in_corner(self.tools(cx), false);
         let tools = if little {
             self.room.with_the_pointer(tools, window, cx).into_any_element()
         } else {
@@ -347,7 +376,8 @@ impl Render for TextPreview {
                     )
                     .child(tools),
             )
-            .children((!little).then(|| self.status(cx)))
+            // With little room the line under the text comes with the box for a line, which is in it.
+            .children((!little || self.line_box.is_some()).then(|| self.status(cx)))
             .children(self.menu.as_ref().map(|(_, menu)| menu.layer()))
     }
 }

@@ -2,13 +2,16 @@
 //! presses and keys change the explorer, an Arabic name, and the Arabic interface.
 
 use super::*;
+use crate::components::preview::{Found, FoundAt, Passage, SheetRow, Spot};
+use crate::components::shortened::{drawn_instead, width_at};
 use crate::explorer::fake::{FakeDisk, file, folder, hidden, inside_event, inside_match, path_with_unit};
-use crate::explorer::{Choosing, ClipboardMode, ExplorerEvent, NavOptions, OpenHow, Request, ViewMode};
+use crate::explorer::{Choosing, ClipboardMode, ExplorerEvent, LaunchTarget, NavOptions, OpenHow, Request, ViewMode};
 use crate::testing::allocations::allocations_of;
 use crate::testing::{self, under};
 use glint_model::columns::ColumnId;
 use glint_model::entries::{RawEntry, SortKey, attr, with_details};
 use glint_model::file_dialog::FileKind;
+use glint_model::file_lego::LegoAction;
 use glint_model::groups::GroupBy;
 use glint_model::num::nearest_f64;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
@@ -75,6 +78,9 @@ fn open_setting(
     });
     cx.foreground_executor().block_test(task);
     let (mut visual, list) = testing::open_window(cx, |window, cx| cx.new(|cx| FileList::new(0, window, cx)));
+    list.update(&mut visual, |list, cx| {
+        list.typeahead = cx.new(|_| TypeAhead::new(testing::english_and_arabic));
+    });
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = events.clone();
     visual.update(|_, cx| {
@@ -248,6 +254,31 @@ fn the_header_has_a_button_per_column_that_sorts(cx: &mut TestAppContext) {
     assert_eq!(sort.map(|s| (s.key, s.desc)), Some((SortKey::Name, false)));
 }
 
+/// Issue #114: what is over the columns gives its room to the files.
+#[gpui_kit::test]
+fn without_the_column_heads_the_rows_begin_higher_and_the_columns_can_still_be_chosen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    let top = |ui: &mut Ui| {
+        ui.visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(("file-row", 0usize)).bounds().top()
+        })
+    };
+    let usual = top(&mut ui);
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.hides.column_heads = true));
+    ui.frame();
+    assert!(!testing::has_id(&mut ui.visual, "file-list-header"));
+    assert!(top(&mut ui) <= usual - px(24.), "{:?} of {usual:?}", top(&mut ui));
+    let list = ui.list.clone();
+    ui.visual
+        .update(|window, cx| list.update(cx, |list, cx| list.choose_columns(window, cx)));
+    ui.frame();
+    let is_open = |list: &FileList, _: &App| list.header_menu_view().is_some();
+    assert!(ui.list.read_with(&ui.visual, is_open));
+}
+
 #[gpui_kit::test]
 fn a_click_selects_only_it_ctrl_toggles_shift_extends_and_empty_space_clears(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -314,6 +345,24 @@ fn arrows_home_end_and_pages_move_the_selection_and_shift_extends(cx: &mut TestA
     assert_eq!(ui.selected(), ["beta.md"], "a page past the end stops at the last");
 }
 
+/// Bug: a screen reader was told that the keyboard is on the window, so no item was named as the arrows went over them. A
+/// row's place in the list was one too many, and of how many it is wasn't said.
+#[gpui_kit::test]
+fn a_screen_reader_hears_the_item_that_the_arrows_are_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.press("down");
+    assert_eq!(testing::heard(&mut ui.visual), "docs, ListBoxOption, selected, 1 of 4");
+    ui.press("end");
+    assert_eq!(
+        testing::heard(&mut ui.visual),
+        "beta.md, ListBoxOption, selected, 4 of 4"
+    );
+    // The box that a name is changed in has the keyboard itself.
+    ui.begin_rename("C:\\x\\beta.md");
+    assert_eq!(testing::heard(&mut ui.visual), "New name, TextInput");
+}
+
 #[gpui_kit::test]
 fn letters_jump_to_the_next_name_that_starts_with_them(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -325,8 +374,50 @@ fn letters_jump_to_the_next_name_that_starts_with_them(cx: &mut TestAppContext) 
     assert_eq!(ui.selected(), ["beta.md"]);
     ui.press("b");
     assert_eq!(ui.selected(), ["berry.png"], "and wraps");
+    // Nothing starts with z. A letter always goes on: Windows needs it to put an accent on it.
+    assert!(glint_kit::testing::passes_on(&mut ui.visual, "z"));
+    assert_eq!(ui.selected(), ["berry.png"]);
+}
+
+#[gpui_kit::test]
+fn a_letter_jumps_with_the_arabic_keyboard_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    // B, which types two letters there.
+    ui.press("b->لا");
+    assert_eq!(ui.selected(), ["berry.png"]);
+    ui.press("b->لا");
+    assert_eq!(ui.selected(), ["beta.md"]);
+}
+
+#[gpui_kit::test]
+fn letters_that_no_name_has_are_said_for_a_moment(cx: &mut TestAppContext) {
+    fn said(ui: &mut Ui, typed: &str) -> bool {
+        ui.frame();
+        testing::has(&mut ui.visual, &format!("Nothing matches “{typed}”"))
+    }
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.press("b");
+    assert!(!said(&mut ui, "b"));
+    ui.press("q");
+    assert!(said(&mut ui, "bq"));
     ui.press("z");
-    assert_eq!(ui.selected(), ["berry.png"], "nothing starts with z");
+    assert!(said(&mut ui, "bqz") && !said(&mut ui, "bq"));
+    let later = |ui: &mut Ui, seconds| {
+        ui.visual.executor().advance_clock(Duration::from_secs(seconds));
+        ui.visual.run_until_parked();
+    };
+    later(&mut ui, 1);
+    assert!(said(&mut ui, "bqz"));
+    later(&mut ui, 2);
+    assert!(!said(&mut ui, "bqz"));
+    // A letter that finds something takes it away at once, and so does another folder.
+    ui.press("q");
+    assert!(said(&mut ui, "q"));
+    later(&mut ui, 1);
+    ui.press("b");
+    assert!(!said(&mut ui, "q") && !said(&mut ui, "b"));
 }
 
 #[gpui_kit::test]
@@ -386,6 +477,202 @@ fn enter_and_a_double_click_open_a_folder(cx: &mut TestAppContext) {
     });
     ui.frame();
     assert_eq!(ui.path(), "C:\\x\\docs");
+}
+
+/// `C:\x` with folders enough to fill the list, each with a folder `inner` in it.
+fn many_folders() -> FakeDisk {
+    let disk = FakeDisk::new();
+    let names: Vec<String> = (0..60).map(|n| format!("folder {n:02}")).collect();
+    disk.folder("C:\\x", names.iter().map(|name| folder("C:\\x", name)).collect());
+    for name in &names {
+        let path = format!("C:\\x\\{name}");
+        disk.folder(&path, vec![folder(&path, "inner")]);
+        disk.folder(&format!("{path}\\inner"), Vec::new());
+    }
+    disk
+}
+
+impl Ui {
+    /// Asks a question over the list and closes it with one click on its Cancel. Gives where that button was.
+    fn click_a_question_away(&mut self) -> Point<Pixels> {
+        self.visual.update(crate::dialogs::interrupt);
+        self.frame();
+        let at = testing::bounds_of(&mut self.visual, "confirm-cancel").center();
+        testing::press_at(&mut self.visual, at, 1);
+        self.frame();
+        assert!(!self.visual.update(WindowExt::has_active_dialog));
+        at
+    }
+}
+
+#[gpui_kit::test]
+fn a_double_click_that_begins_on_a_dialogs_button_opens_nothing_under_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &many_folders(), "C:\\x");
+    let at = ui.click_a_question_away();
+    assert_eq!(ui.selected(), Vec::<String>::new());
+    // The second click lands on the row that was under the button.
+    testing::press_at(&mut ui.visual, at, 2);
+    ui.frame();
+    assert_eq!(ui.path(), "C:\\x", "the row had one click");
+    assert_eq!(ui.selected().len(), 1, "which selects it");
+    // Both clicks on the row open it.
+    testing::press_at(&mut ui.visual, at, 1);
+    testing::press_at(&mut ui.visual, at, 2);
+    ui.frame();
+    assert_ne!(ui.path(), "C:\\x");
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_the_empty_part_goes_up_once_settings_say_so(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x\\docs");
+    let row = ui.row_at(0);
+    let below = point(row.center().x, row.bottom() + px(40.));
+    let double_click = |ui: &mut Ui| {
+        testing::press_at(&mut ui.visual, below, 1);
+        testing::press_at(&mut ui.visual, below, 2);
+        ui.frame();
+    };
+    double_click(&mut ui);
+    assert_eq!(ui.path(), "C:\\x\\docs", "nothing until Settings say so");
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.list.double_click_up = true));
+    testing::press_at(&mut ui.visual, below, 1);
+    ui.frame();
+    assert_eq!(ui.path(), "C:\\x\\docs", "one click stays");
+    double_click(&mut ui);
+    assert_eq!(ui.path(), "C:\\x");
+    assert_eq!(
+        ui.selected(),
+        ["docs"],
+        "the folder it came from is selected, as Alt+Up leaves it"
+    );
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_an_empty_folders_button_doesnt_go_up(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    disk.folder("C:\\x\\kept", vec![hidden("C:\\x\\kept", ".secret")]);
+    let mut ui = open(cx, &disk, "C:\\x\\kept");
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.list.double_click_up = true));
+    ui.frame();
+    let button = testing::bounds_of(&mut ui.visual, "file-list-show-hidden").center();
+    // The first click shows the hidden file, and the second one lands on the empty part under it.
+    testing::press_at(&mut ui.visual, button, 1);
+    ui.frame();
+    testing::press_at(&mut ui.visual, button, 2);
+    ui.frame();
+    assert_eq!(ui.path(), "C:\\x\\kept");
+}
+
+#[gpui_kit::test]
+fn quick_clicks_go_one_folder_deeper_with_every_second_one(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &many_folders(), "C:\\x");
+    let at = ui.row_at(0).center();
+    let paths = [
+        "C:\\x",
+        "C:\\x\\folder 00",
+        "C:\\x\\folder 00",
+        "C:\\x\\folder 00\\inner",
+    ];
+    // Windows counts on while the clicks come soon enough after each other, whatever they open.
+    for (count, path) in (1..).zip(paths) {
+        testing::press_at(&mut ui.visual, at, count);
+        ui.frame();
+        assert_eq!(ui.path(), path, "after click {count}");
+    }
+}
+
+/// The left button pressed `count` times on `at`, with `held` down.
+fn quick_presses(ui: &mut Ui, at: Point<Pixels>, count: usize, held: Modifiers) {
+    for click_count in 1..=count {
+        testing::press_with_at(&mut ui.visual, at, click_count, held);
+        ui.frame();
+    }
+}
+
+#[gpui_kit::test]
+fn three_quick_clicks_open_a_file_once_and_so_do_three_on_a_line_found_in_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut ui, disk) = searched_inside(cx);
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.editor_path = "C:\\Code\\code.exe".into()));
+    let line = testing::by_id(&mut ui.visual, ("file-hit", 4usize)).bounds().center();
+    quick_presses(&mut ui, line, 3, Modifiers::none());
+    assert_eq!(disk.opened().len(), 1);
+
+    // A disc image is handed to the part that mounts it.
+    disk.folder("C:\\discs", vec![file("C:\\discs", "setup.iso", 100, 0)]);
+    let opened = Rc::new(Cell::new(0));
+    let (explorer, count) = (ui.explorer.clone(), opened.clone());
+    ui.visual.update(|_, cx| {
+        explorer.update(cx, |e, cx| {
+            e.navigate(Location::parse("C:\\discs"), NavOptions::default(), cx);
+        });
+        cx.subscribe(&explorer, move |_, event: &ExplorerEvent, _| {
+            if matches!(event, ExplorerEvent::Handoff(_)) {
+                count.set(count.get() + 1);
+            }
+        })
+        .detach();
+    });
+    ui.frame();
+    let row = ui.row_at(0).center();
+    quick_presses(&mut ui, row, 3, Modifiers::none());
+    assert_eq!(opened.get(), 1);
+}
+
+#[gpui_kit::test]
+fn a_double_click_with_ctrl_opens_a_new_tab_and_with_alt_the_properties(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    let asked = Rc::new(Cell::new(false));
+    let sink = asked.clone();
+    ui.visual.update(|_, cx| {
+        cx.on_action(move |_: &actions::Properties, _| sink.set(true));
+    });
+    let folder = ui.row_at(0).center();
+    quick_presses(&mut ui, folder, 2, Modifiers::control());
+    let tabs: Vec<String> = ui.explorer.read_with(&ui.visual, |e, _| {
+        let tabs = e.panes()[0].tabs.iter().filter_map(|&id| e.tab(id));
+        tabs.map(|tab| tab.location.text().into_owned()).collect()
+    });
+    assert_eq!(tabs, ["C:\\x", "C:\\x\\docs"]);
+    assert_eq!((ui.path().as_str(), ui.selected()), ("C:\\x", vec!["docs".to_string()]));
+    assert!(!asked.get());
+    quick_presses(&mut ui, folder, 2, Modifiers::alt());
+    assert!(asked.get());
+    assert_eq!(ui.path(), "C:\\x", "the folder wasn't opened");
+}
+
+#[gpui_kit::test]
+fn space_goes_on_with_the_name_being_typed_and_previews_at_any_other_time(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = FakeDisk::new();
+    let names = ["music.mp3", "my photos.txt", "my recipes.txt"];
+    disk.folder("C:\\x", names.map(|name| file("C:\\x", name, 1, 0)).to_vec());
+    let mut ui = open(cx, &disk, "C:\\x");
+    let looks = Rc::new(Cell::new(0));
+    let sink = looks.clone();
+    ui.visual.update(|_, cx| {
+        cx.on_action(move |_: &actions::QuickLook, _| sink.set(sink.get() + 1));
+    });
+    for key in ["m", "y", "space", "r"] {
+        ui.press(key);
+    }
+    assert_eq!((ui.selected(), looks.get()), (vec!["my recipes.txt".to_string()], 0));
+    // A pause ends the word.
+    ui.visual.executor().advance_clock(Duration::from_secs(1));
+    ui.press("space");
+    assert_eq!(looks.get(), 1);
+    // No name goes on with a space after an m.
+    ui.press("m");
+    ui.press("space");
+    assert_eq!(looks.get(), 2);
 }
 
 #[gpui_kit::test]
@@ -569,6 +856,14 @@ fn space_in_the_rename_box_types_a_space_not_quick_look(cx: &mut TestAppContext)
         bound(&mut ui, "shift-delete").is_empty(),
         "Shift+Delete in the rename box deletes nothing"
     );
+    assert!(
+        bound(&mut ui, "f7").is_empty(),
+        "F7 puts nothing in a new folder while one is named"
+    );
+    assert!(
+        bound(&mut ui, "ctrl-shift-a").is_empty(),
+        "nor does Ctrl+Shift+A select anything"
+    );
     // "alpha" is selected: typing replaces it, with a space in the middle.
     ui.visual.update(|window, cx| window.input("my", cx));
     ui.press("space");
@@ -576,6 +871,21 @@ fn space_in_the_rename_box_types_a_space_not_quick_look(cx: &mut TestAppContext)
     ui.press("enter");
     ui.wait_for_row("my file.txt");
     assert_eq!(renames(&disk), [renamed("C:\\x\\alpha.txt", "my file.txt")]);
+}
+
+/// The list binds these keys to the last change of files, and the box is inside the list.
+#[gpui_kit::test]
+fn undo_and_redo_in_the_rename_box_are_about_what_is_typed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.begin_rename("C:\\x\\alpha.txt");
+    ui.visual.update(|window, cx| window.input("g", cx));
+    for redo in ["ctrl-y", "ctrl-shift-z"] {
+        ui.press("ctrl-z");
+        assert_eq!(ui.box_text().as_deref(), Some("alpha.txt"));
+        ui.press(redo);
+        assert_eq!(ui.box_text().as_deref(), Some("g.txt"), "{redo}");
+    }
 }
 
 #[gpui_kit::test]
@@ -615,12 +925,105 @@ fn a_character_no_name_can_hold_is_refused(cx: &mut TestAppContext) {
     let disk = small_disk();
     let mut ui = open(cx, &disk, "C:\\x");
     ui.begin_rename("C:\\x\\alpha.txt");
-    ui.press("?");
+    for sign in ["?", "\\"] {
+        ui.press(sign);
+    }
     // Nothing replaced the selected "alpha".
     assert_eq!(ui.box_text().as_deref(), Some("alpha.txt"));
     ui.press("enter");
     ui.settle_rename(None);
     assert_eq!(renames(&disk), [], "the name is the one it had");
+}
+
+#[gpui_kit::test]
+fn a_new_folder_is_named_with_the_folders_in_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    let mut ui = open(cx, &disk, "C:\\x");
+    let new = explorer::NewItem::Folder;
+    let making = ui.explorer.update(&mut ui.visual, |e, cx| e.new_item(new, cx));
+    ui.visual.foreground_executor().block_test(making);
+    ui.frame();
+    ui.frame();
+    for sign in ["2", "\\", "q", "/"] {
+        ui.press(sign);
+    }
+    assert_eq!(ui.box_text().as_deref(), Some("2\\q"), "/ is in no name");
+    ui.visual
+        .write_to_clipboard(ClipboardItem::new_string("3\\drafts".into()));
+    ui.press("ctrl-v");
+    ui.press("enter");
+    ui.settle_rename(None);
+    assert_eq!(disk.names("C:\\x\\2\\q3"), ["drafts"]);
+}
+
+#[gpui_kit::test]
+fn a_name_that_cant_be_stays_in_the_box_with_the_keyboard(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.begin_rename("C:\\x\\alpha.txt");
+    ui.press("ctrl-a");
+    ui.visual.update(|window, cx| window.input("beta.md", cx));
+    ui.press("enter");
+    ui.frame();
+    assert_eq!(ui.box_text().as_deref(), Some("beta.md"), "that name is taken");
+    // Another one, right there.
+    ui.visual.update(|window, cx| window.input("2", cx));
+    ui.press("enter");
+    ui.wait_for_row("beta.md2");
+    ui.settle_rename(None);
+    ui.press("ctrl-a");
+    assert_eq!(ui.selected().len(), 4, "the list has the keyboard again");
+    // Whoever has gone elsewhere before a slow drive says no doesn't come back to an open box.
+    for key in ["enter", "tab"] {
+        ui.begin_rename("C:\\x\\beta.md");
+        ui.press("ctrl-a");
+        ui.visual.update(|window, cx| window.input("beta.md2", cx));
+        let focus = ui.list.read_with(&ui.visual, |list, _| list.focus.clone());
+        ui.visual
+            .update(|window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx));
+        ui.visual.update(|window, cx| focus.focus(window, cx));
+        ui.settle_rename(None);
+        assert_eq!(ui.box_text(), None, "after {key}");
+    }
+    // Nor does whoever leaves the box with that name in it.
+    ui.begin_rename("C:\\x\\beta.md");
+    ui.press("ctrl-a");
+    ui.visual.update(|window, cx| window.input("beta.md2", cx));
+    ui.click(0);
+    ui.settle_rename(None);
+    assert_eq!(ui.box_text(), None);
+}
+
+#[gpui_kit::test]
+fn a_pasted_title_is_made_to_fit_and_f2_selects_the_next_part_of_the_name(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.begin_rename("C:\\x\\alpha.txt");
+    let paste = |ui: &mut Ui, text: &str| {
+        ui.visual.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        ui.press("ctrl-v");
+        ui.box_text().expect("the box is open")
+    };
+    assert_eq!(
+        paste(&mut ui, "Report: Q3/Q4 results?\r\nDraft\r\n"),
+        "Report - Q3-Q4 results Draft.txt"
+    );
+    // What a name can have goes in as it is, over what is selected.
+    ui.press("f2");
+    assert_eq!(paste(&mut ui, "two  blanks "), "two  blanks .txt");
+    // Each F2 selects the next part, which is what is typed over.
+    for (times, typed, now) in [
+        (1, "a", "a.txt"),
+        (2, "b.md", "b.md"),
+        (3, "rs", "b.rs"),
+        (4, "c", "c.rs"),
+    ] {
+        (0..times).for_each(|_| ui.press("f2"));
+        ui.visual.update(|window, cx| window.input(typed, cx));
+        assert_eq!(ui.box_text().as_deref(), Some(now));
+    }
 }
 
 #[gpui_kit::test]
@@ -631,6 +1034,26 @@ fn an_empty_folder_says_so(cx: &mut TestAppContext) {
     let mut ui = open(cx, &disk, "C:\\e");
     assert_eq!(ui.labels(), Vec::<String>::new());
     assert_eq!(ui.role_of("This folder is empty"), Some(Role::Status));
+}
+
+/// Bug: an empty folder of a previous version, and a server that shares nothing, asked for files, which both refuse.
+#[gpui_kit::test]
+fn only_a_folder_that_takes_files_asks_for_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let old = r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy7\e";
+    let disk = FakeDisk::new();
+    for (path, bare) in [
+        ("C:\\e", calm::Bare::Plain),
+        (old, calm::Bare::ReadOnly),
+        (r"\\server", calm::Bare::ReadOnly),
+    ] {
+        disk.folder(path, vec![]);
+        let ui = open(cx, &disk, path);
+        let found = ui
+            .explorer
+            .read_with(&ui.visual, |e, _| calm::Bare::of(e.active_tab().expect("a tab")));
+        assert_eq!(found, bare, "{path}");
+    }
 }
 
 #[gpui_kit::test]
@@ -989,12 +1412,29 @@ fn cloud_files_and_locked_archive_items_carry_their_marks(cx: &mut TestAppContex
             with("online.txt", attr::OFFLINE),
             with("kept.txt", attr::PINNED),
             with("secret.zip", attr::IN_ARCHIVE | attr::ENCRYPTED),
+            file("C:\\c", "x.the-long-extension-of-some-program", 10, 1_700_000_000_000),
+            with("z.txt", attr::LINK),
         ],
     );
     let mut ui = open(cx, &disk, "C:\\c");
     assert_eq!(ui.role_of("Available when online"), Some(Role::Image));
     assert_eq!(ui.role_of("Always available on this device"), Some(Role::Image));
     assert_eq!(ui.role_of("Password-protected"), Some(Role::Image));
+    assert_eq!(ui.role_of("A link to another file"), Some(Role::Image));
+    // Bug: only a screen reader learned what the marks mean, a type that was cut stayed so, and where there is no date an
+    // empty box came up at the pointer.
+    for (id, i, has_one) in [
+        ("file-list-cloud", 0_usize, true),
+        ("file-list-lock", 2, true),
+        ("file-list-link", 4, true),
+        ("file-list-type", 0, false),
+        ("file-list-type", 3, true),
+        ("file-list-date", 0, false),
+        ("file-list-date", 3, true),
+    ] {
+        let at = testing::by_id(&mut ui.visual, (id, i)).bounds().center();
+        assert_eq!(testing::has_a_tip(&mut ui.visual, at), has_one, "{id} {i}");
+    }
 }
 
 #[gpui_kit::test]
@@ -1015,7 +1455,11 @@ fn dragging_a_column_edge_resizes_it_and_the_width_is_kept_in_the_settings(cx: &
         .visual
         .update(|window, _| window.find("file-list-sort-Size").bounds().size.width);
     assert_eq!(f32::from(after), 118.);
-    // A double-click on the edge gives the usual width back.
+    // A double-click on the edge gives the usual width back, when both clicks were on it.
+    let edge = testing::bounds_of(&mut ui.visual, "file-list-edge-size").center();
+    testing::second_click_at(&mut ui.visual, edge);
+    ui.frame();
+    assert_eq!(ui.visual.update(|_, cx| state::settings(cx).columns.size), kept);
     ui.visual
         .update(|window, cx| window.double_click("file-list-edge-size", cx));
     ui.frame();
@@ -1264,6 +1708,48 @@ fn where_the_list_is_scrolled_is_kept_for_the_folder_and_comes_back(cx: &mut Tes
     });
     assert!((offset - kept).abs() < 30., "restored {offset}, kept {kept}");
     assert!(ui.labels().iter().any(|l| l == "file000499.txt"));
+}
+
+/// Another program asks for an item in a folder that a tab shows already.
+#[gpui_kit::test]
+fn an_item_asked_for_comes_into_view_wherever_the_list_was_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &big_disk(500), "C:\\big");
+    let sees = |ui: &mut Ui| {
+        ui.frame();
+        ui.labels().contains(&"file000499.txt".to_string())
+    };
+    let ask = |ui: &mut Ui| {
+        let item = LaunchTarget {
+            path: Location::parse("C:\\big"),
+            select: Some("C:\\big\\file000499.txt".into()),
+        };
+        ui.explorer.update(&mut ui.visual, |e, cx| {
+            e.open_requested(&[item], cx);
+        });
+        ui.frame();
+    };
+    let leave_at = |ui: &mut Ui, top: f32| {
+        ui.list.update(&mut ui.visual, |list, _| {
+            list.scroll.0.borrow().base_handle.set_offset(point(px(0.), px(-top)));
+        });
+        ui.frame();
+    };
+    ask(&mut ui);
+    assert!(sees(&mut ui));
+    // The keyboard is on it still, and the list elsewhere.
+    leave_at(&mut ui, 0.);
+    assert!(!sees(&mut ui));
+    ask(&mut ui);
+    assert!(sees(&mut ui));
+    // And from another tab, whose folder's list comes back where it was left.
+    leave_at(&mut ui, 1000.);
+    ui.explorer.update(&mut ui.visual, |e, cx| {
+        e.new_tab(Some(Location::parse("C:\\big\\sub")), cx);
+    });
+    ui.frame();
+    ask(&mut ui);
+    assert!(sees(&mut ui));
 }
 
 #[gpui_kit::test]
@@ -1773,7 +2259,7 @@ fn pressing_one_item_of_a_selection_moves_the_focus_and_anchor_and_narrows_on_re
 }
 
 #[gpui_kit::test]
-fn a_drag_on_empty_space_selects_the_rows_it_crosses_and_ctrl_adds(cx: &mut TestAppContext) {
+fn a_drag_on_empty_space_selects_the_rows_it_crosses_and_ctrl_or_shift_adds(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut ui = open(cx, &small_disk(), "C:\\x");
     let last = ui.row_at(3);
@@ -1808,19 +2294,49 @@ fn a_drag_on_empty_space_selects_the_rows_it_crosses_and_ctrl_adds(cx: &mut Test
         "kept when the button is let go"
     );
 
-    // With Ctrl, what was selected stays.
-    ui.click(0);
-    ui.visual.update(|window, cx| window.change_modifiers(ctrl(), cx));
-    ui.down(below);
-    ui.drag_to(third);
-    ui.up(third);
-    ui.visual
-        .update(|window, cx| window.change_modifiers(Modifiers::default(), cx));
-    assert_eq!(ui.selected(), ["docs", "berry.png", "beta.md"]);
+    // With Ctrl or Shift, what was selected stays.
+    for held in [ctrl(), shift()] {
+        ui.click(0);
+        ui.visual.update(|window, cx| window.change_modifiers(held, cx));
+        ui.down(below);
+        ui.drag_to(third);
+        ui.up(third);
+        ui.visual
+            .update(|window, cx| window.change_modifiers(Modifiers::default(), cx));
+        assert_eq!(ui.selected(), ["docs", "berry.png", "beta.md"]);
+    }
     // A press on empty space that never moves just clears the selection.
     ui.down(below);
     ui.up(below);
     assert_eq!(ui.selected(), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn a_marquee_over_a_grouped_list_selects_the_rows_between_its_headers(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.group_by = GroupBy::Kind));
+    ui.frame();
+    let rows = ui.explorer.read_with(&ui.visual, |e, _| {
+        let tab = e.active_tab().expect("a tab");
+        tab.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>()
+    });
+    let last = ui.row_at(3);
+    let below = point(last.center().x, last.bottom() + px(40.));
+    ui.down(below);
+    // Up into the header of the two text files, on to the picture above it, and back to the last file.
+    let header = point(last.center().x, ui.row_at(2).top() - px(4.));
+    ui.drag_to(header);
+    assert_eq!(ui.selected(), ["alpha.txt", "beta.md"]);
+    for first in [1, 3] {
+        let to = ui.row_at(first).center();
+        ui.drag_to(to);
+        assert_eq!(ui.selected(), rows[first..]);
+        assert_eq!(ui.anchor().as_ref(), Some(&rows[first]));
+        assert_eq!(ui.focused().as_ref(), Some(&rows[3]));
+    }
+    ui.up(below);
 }
 
 #[gpui_kit::test]
@@ -1839,24 +2355,21 @@ fn a_marquee_held_beyond_the_bottom_scrolls_the_list_and_covers_what_comes_into_
     assert!(before < 28., "{before}");
     let covered = ui.selected().len();
     for _ in 0..10 {
-        let list = ui.list.clone();
-        ui.visual.update(|window, cx| {
-            list.update(cx, |list, cx| {
-                assert!(list.scroll_tick(window, cx));
-            });
-        });
+        testing::frame_after(&mut ui.visual, Duration::from_millis(32));
         ui.frame();
     }
-    // Half a row (14 px) a tick, and more as the focus follows the last row covered.
+    // Sixteen rows a second, and more as the focus follows the last row covered.
     let after = ui.list.read_with(&ui.visual, |list, _| list.scroll_top());
     assert!(after >= before + 140., "{before} -> {after}");
     assert!(ui.selected().len() > covered, "more rows are covered after the scroll");
     ui.up(held);
-    // The ticks stop once the marquee is over.
-    let list = ui.list.clone();
-    ui.visual.update(|window, cx| {
-        list.update(cx, |list, cx| assert!(!list.scroll_tick(window, cx)));
-    });
+    // It stops once the marquee is over.
+    let stopped = ui.list.read_with(&ui.visual, |list, _| list.scroll_top());
+    for _ in 0..10 {
+        testing::frame_after(&mut ui.visual, Duration::from_millis(32));
+    }
+    let still = ui.list.read_with(&ui.visual, |list, _| list.scroll_top());
+    assert!((still - stopped).abs() < 0.5, "{stopped} -> {still}");
 }
 
 #[gpui_kit::test]
@@ -1866,8 +2379,7 @@ fn the_middle_button_scrolls_the_list_held_or_clicked(cx: &mut TestAppContext) {
     let top = |ui: &Ui| ui.list.read_with(&ui.visual, |list, _| list.scroll_top());
     let ticks = |ui: &mut Ui| {
         for _ in 0..10 {
-            ui.visual.executor().advance_clock(Duration::from_millis(16));
-            ui.visual.run_until_parked();
+            testing::frame_after(&mut ui.visual, Duration::from_millis(16));
         }
         ui.frame();
     };
@@ -2554,9 +3066,18 @@ fn a_folder_row_shows_its_measured_size_and_an_ellipsis_while_it_is_measured(cx:
     });
 }
 
+mod added;
 mod facts;
 mod find_states;
+mod held;
 mod marks;
+mod name_click;
+mod name_line;
+mod open_in;
+mod rename_ideas;
+mod sweep;
+mod titles;
+mod whereabouts;
 
 #[gpui_kit::test]
 fn a_folder_read_ahead_says_what_it_holds_in_its_row(cx: &mut TestAppContext) {
@@ -2586,6 +3107,64 @@ fn a_folder_read_ahead_says_what_it_holds_in_its_row(cx: &mut TestAppContext) {
     ui.press("enter");
     assert_eq!(ui.path(), "C:\\x\\docs");
     assert_eq!(said(&mut ui, 0), None);
+}
+
+/// Of what a folder holds the words say more than the band of its kinds.
+#[gpui_kit::test]
+fn in_a_narrow_column_the_words_of_what_a_folder_holds_are_whole_as_long_as_its_band_is_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.press("down");
+    ui.visual.executor().advance_clock(Duration::from_millis(300));
+    let mut widths = |wide: f32| {
+        ui.visual.simulate_resize(size(px(wide), px(600.)));
+        ui.visual.update(|window, cx| {
+            window.render_frame(cx);
+            let width = |id: &'static str| window.find((id, 0usize)).bounds().size.width;
+            (width("file-list-peek"), width("file-list-peek-band"))
+        })
+    };
+    let (whole, full_band) = widths(1200.);
+    let words = whole - full_band;
+    let mut given_way = 0;
+    for wide in (200..700).rev().step_by(5) {
+        let (all, band) = widths(nearest_f32(wide));
+        if band > px(1.) {
+            assert!(
+                (all - band - words).abs() < px(1.),
+                "{wide}: {all} with a band of {band}"
+            );
+        }
+        given_way += usize::from(band < full_band - px(1.));
+    }
+    assert!(given_way > 0, "no column was narrow");
+}
+
+/// Bug: "2 folders · 13 files" was cut to "2 folders · 1…".
+#[gpui_kit::test]
+fn a_narrow_column_leaves_out_whole_facts_of_what_a_folder_holds(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (disk, docs) = (small_disk(), "C:\\x\\docs");
+    let mut items = vec![folder(docs, "a"), folder(docs, "b")];
+    items.extend((0..13).map(|n| file(docs, &format!("{n}.txt"), 1_024, 0)));
+    disk.folder(docs, items);
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.press("down");
+    ui.visual.executor().advance_clock(Duration::from_millis(300));
+    let mut said = Vec::new();
+    for wide in (200..900).rev().step_by(5) {
+        ui.visual.simulate_resize(size(px(nearest_f32(wide)), px(600.)));
+        let now = drawn_instead(&mut ui.visual, ("file-list-peek", 0_usize));
+        // The columns beside the names leave one after another, which gives the words more room again each time.
+        if !said.contains(&now) {
+            said.push(now);
+        }
+    }
+    let said = Vec::from_iter(said.iter().map(Option::as_deref));
+    assert_eq!(
+        said,
+        [None, Some("2 folders · 13 files…"), Some("2 folders…"), Some("")]
+    );
 }
 
 #[gpui_kit::test]
@@ -2725,6 +3304,25 @@ fn the_more_line_of_a_file_lists_the_rest_of_its_matching_lines_where_it_stands(
     assert_eq!(selected, Some(true));
 }
 
+/// Bug: a press with Ctrl that took the file out of the selection left its line waiting, and a click on the file's own row
+/// went to that line.
+#[gpui_kit::test]
+fn a_line_is_shown_only_while_its_file_is_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut ui, _disk) = searched_inside(cx);
+    let mut waits = |modifiers: Modifiers| {
+        ui.visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.click_with_modifiers(("file-hit", 3usize), modifiers, cx);
+        });
+        ui.frame();
+        ui.visual.read(App::has_global::<Spot>)
+    };
+    assert!(waits(Modifiers::default()));
+    assert!(!waits(ctrl()));
+    assert!(waits(ctrl()), "it is selected again");
+}
+
 /// The "Inside files" header says how many lines matched in how many files, in a whole sentence for one line, for
 /// several in one file and for several in several. A file the search's filters refuse counts for nothing, its lines
 /// in later batches too.
@@ -2802,11 +3400,17 @@ fn a_matching_line_shows_in_the_preview_when_pressed_and_opens_the_editor_at_it_
         window.click(("file-hit", 3usize), cx);
     });
     ui.frame();
-    let spot = ui.visual.update(|_, cx| {
-        cx.try_global::<crate::components::preview::Spot>()
-            .map(|spot| (spot.path.clone(), spot.line))
-    });
-    assert_eq!(spot, Some(("C:\\x\\big.rs".to_string(), 9)));
+    let spot = ui
+        .visual
+        .update(|_, cx| cx.try_global::<Spot>().map(|spot| spot.found.clone()));
+    let found = Found {
+        path: "C:\\x\\big.rs".into(),
+        at: FoundAt::Line {
+            line: 9,
+            first: Some(0..6),
+        },
+    };
+    assert_eq!(spot, Some(found));
     assert_eq!(disk.opened(), Vec::<(PathBuf, OpenHow)>::new());
     // Two presses, with an editor named in Settings: the editor opens the file at the line.
     ui.visual
@@ -2826,6 +3430,94 @@ fn a_matching_line_shows_in_the_preview_when_pressed_and_opens_the_editor_at_it_
             }
         )]
     );
+}
+
+/// Bug: the editor for code was given the PDF, at a line that it hasn't.
+/// A search for "needle" that found it in the document `name`, in lines with these labels and numbers.
+fn found_in_a_document(cx: &mut TestAppContext, name: &str, lines: &[(&str, u64)]) -> (Ui, FakeDisk) {
+    let disk = FakeDisk::new();
+    disk.folder("C:\\x", vec![file("C:\\x", name, 100, 0)]);
+    disk.live_inside();
+    let mut ui = open(cx, &disk, "C:\\x");
+    let explorer = ui.explorer.clone();
+    let task = explorer.update(&mut ui.visual, |e, cx| {
+        e.run_find("needle", &explorer::Wider::default(), cx)
+    });
+    cx.foreground_executor().block_test(task);
+    ui.frame();
+    let searches = disk.inside_searches();
+    let id = &searches.last().expect("it is looked into").1.id;
+    let found = lines.iter().map(|&(label, line)| glint_core::TextMatch {
+        label: Some(label.into()),
+        ..inside_match(&format!("C:\\x\\{name}"), "  a needle here\n", line, 4, 10)
+    });
+    let event = inside_event(id, glint_core::TextSaid::Matches(found.collect()));
+    explorer.update(&mut ui.visual, |e, cx| e.inside_heard(&event, cx));
+    ui.settle();
+    (ui, disk)
+}
+
+impl Ui {
+    /// What the preview is asked to show by a press on a matching line.
+    fn asked_by(&mut self, line: usize) -> Option<Found> {
+        self.visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(("file-hit", line), cx);
+        });
+        self.frame();
+        self.visual
+            .update(|_, cx| cx.has_global::<Spot>().then(|| cx.remove_global::<Spot>().found))
+    }
+}
+
+#[gpui_kit::test]
+fn a_passage_of_a_pdf_shows_in_the_preview_when_pressed_and_opens_the_pdf_in_its_own_app_when_double_pressed(
+    cx: &mut TestAppContext,
+) {
+    let _guard = testing::lock();
+    let (mut ui, disk) = found_in_a_document(cx, "report.pdf", &[("p. 3", 4), ("slide 3", 4)]);
+    // What opens it in its own app is told by the folder that comes up, as with a shortcut to one.
+    disk.folder("C:\\opened", Vec::new());
+    disk.on_open("C:\\x\\report.pdf", Some("C:\\opened"));
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.editor_path = "C:\\Code\\code.exe".into()));
+    ui.visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(("file-hit", 2usize)).label(), Some("Page 3: a needle here"));
+    });
+    let passage = Passage {
+        page: 3,
+        line: 4,
+        first: 4..10,
+        words: "needle".into(),
+    };
+    let found = Found {
+        path: "C:\\x\\report.pdf".into(),
+        at: FoundAt::Page(passage),
+    };
+    assert_eq!(ui.asked_by(2), Some(found));
+    assert_eq!(ui.asked_by(3), None, "a slide has no page to go to");
+    assert_eq!(ui.path(), "C:\\x");
+    ui.visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.double_click(("file-hit", 2usize), cx);
+    });
+    ui.frame();
+    assert_eq!(ui.path(), "C:\\opened");
+    assert_eq!(disk.opened(), Vec::<(PathBuf, OpenHow)>::new(), "not by the editor");
+}
+
+#[gpui_kit::test]
+fn a_matching_line_opens_the_editor_only_when_both_clicks_were_on_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut ui, disk) = searched_inside(cx);
+    ui.visual
+        .update(|_, cx| state::update(cx, |s| s.editor_path = "C:\\Code\\code.exe".into()));
+    ui.click_a_question_away();
+    let line = testing::by_id(&mut ui.visual, ("file-hit", 4usize)).bounds().center();
+    testing::press_at(&mut ui.visual, line, 2);
+    ui.frame();
+    assert_eq!(disk.opened(), Vec::<(PathBuf, OpenHow)>::new());
 }
 
 #[gpui_kit::test]
@@ -3042,8 +3734,7 @@ fn the_wheel_never_leaves_the_row_at_the_top_cut(cx: &mut TestAppContext) {
     list.update(&mut ui.visual, |list, cx| list.begin_marquee(from, false, cx));
     let edge = point(from.x, area.bottom() - px(4.));
     ui.drag_to(edge);
-    ui.visual
-        .update(|window, cx| list.update(cx, |list, cx| assert!(list.scroll_tick(window, cx))));
+    testing::frame_after(&mut ui.visual, Duration::from_millis(32));
     ui.frame();
     let held = list.read_with(&ui.visual, |list, _| list.scroll_top()) / row;
     assert!(near(held, end), "{held}, the end {end}");
@@ -3271,8 +3962,11 @@ fn a_tab_rename_that_fails_leaves_the_box_where_it_is(cx: &mut TestAppContext) {
             .read_with(&ui.visual, |e, _| e.rename_busy(e.active_tab_id()))
     );
     assert_eq!(ui.role_of("New name"), Some(Role::TextInput));
-    // The box is not stuck: Enter renames to what is typed (taken still, so it is told again), and closes it.
+    // The box is not stuck: Enter renames to what is typed (taken still, so it is told again), and Escape closes it.
     ui.press("enter");
+    ui.frame();
+    assert_eq!(ui.box_text().as_deref(), Some("beta.md"));
+    ui.press("escape");
     ui.settle_rename(None);
     assert_eq!(
         renames(&disk),
@@ -3311,7 +4005,7 @@ fn file_lego_hover_dwell_lights_target_and_emits_compare(cx: &mut TestAppContext
     let disk = FakeDisk::new();
     disk.folder(
         "C:\\notes",
-        vec![file("C:\\notes", "a.txt", 10, 0), file("C:\\notes", "b.txt", 20, 0)],
+        vec![file("C:\\notes", "a.txt", 10, 2), file("C:\\notes", "b.txt", 20, 1)],
     );
     let mut ui = open(cx, &disk, "C:\\notes");
     let answers = DropAnswers::default();
@@ -3328,12 +4022,12 @@ fn file_lego_hover_dwell_lights_target_and_emits_compare(cx: &mut TestAppContext
 
     let answer = answers.get();
     assert!(
-        matches!(&answer, Answer::Accept(u) if u.copy == "Compare with a.txt"),
-        "expected Compare with a.txt, got {answer:?}"
+        matches!(&answer, Answer::Accept(u) if u.copy == "Compare with “a.txt”"),
+        "expected Compare with “a.txt”, got {answer:?}"
     );
     assert_eq!(
         ui.frame_of().drop_pill,
-        Some((PathBuf::from("C:\\notes\\a.txt"), "Compare with a.txt".to_string()))
+        Some((PathBuf::from("C:\\notes\\a.txt"), "Compare with “a.txt”".to_string()))
     );
 
     // Dropping executes the File Lego event rather than regular file copy.
@@ -3347,10 +4041,71 @@ fn file_lego_hover_dwell_lights_target_and_emits_compare(cx: &mut TestAppContext
         },
     );
     ui.frame();
-    assert!(ui.events().iter().any(|ev| matches!(
-        ev,
-        FileListEvent::FileLego(r) if r.verb == "Compare"
-    )));
+    // The one that was dropped is the older one, which is on the left.
+    let compare = LegoAction::CompareFiles {
+        left: "C:\\notes\\b.txt".into(),
+        right: "C:\\notes\\a.txt".into(),
+    };
+    assert!(ui.events().contains(&FileListEvent::FileLego(compare)));
+}
+
+/// Bug: of two files of a search's results the one that was dropped was on the left, whatever their dates.
+#[gpui_kit::test]
+fn of_two_results_that_a_drop_compares_the_older_one_is_on_the_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = FakeDisk::new();
+    let (old, new) = ("C:\\notes\\2024", "C:\\notes\\2025");
+    disk.folder(
+        "C:\\notes",
+        vec![folder("C:\\notes", "2024"), folder("C:\\notes", "2025")],
+    );
+    disk.folder(old, vec![file(old, "plan.txt", 10, 1)]);
+    disk.folder(new, vec![file(new, "plan.txt", 20, 2)]);
+    let mut ui = open(cx, &disk, "C:\\notes");
+    let search = ui.explorer.update(&mut ui.visual, |e, cx| {
+        e.run_find("plan", &explorer::Wider::default(), cx)
+    });
+    cx.foreground_executor().block_test(search);
+    ui.frame();
+    let paths = [old, new].map(|folder| PathBuf::from(folder).join("plan.txt"));
+    let answers = DropAnswers::default();
+    for (dragged, onto) in [(&paths[1], &paths[0]), (&paths[0], &paths[1])] {
+        let row = ui.explorer.read_with(&ui.visual, |e, _| {
+            e.active_tab()
+                .and_then(|tab| tab.rows.position_of(onto))
+                .expect("it is among the results")
+        });
+        let at = ui.row_at(row).center();
+        ui.over(&answers, &[&glint_model::paths::into_text(dragged)], at);
+        ui.visual.background_executor.advance_clock(Duration::from_millis(260));
+        ui.frame();
+        ui.dispatch(
+            &answers,
+            DropEvent::Drop {
+                paths: vec![dragged.clone()],
+                x: f32::from(at.x),
+                y: f32::from(at.y),
+                drag: testing::drag_for(DropEffect::Copy),
+            },
+        );
+        ui.frame();
+    }
+    let compared = LegoAction::CompareFiles {
+        left: paths[0].clone(),
+        right: paths[1].clone(),
+    };
+    let events = ui.events();
+    let drops: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, FileListEvent::FileLego(_)))
+        .collect();
+    assert_eq!(
+        drops,
+        [
+            &FileListEvent::FileLego(compared.clone()),
+            &FileListEvent::FileLego(compared)
+        ]
+    );
 }
 
 #[gpui_kit::test]
@@ -3390,7 +4145,7 @@ fn file_lego_dwell_fills_a_ring_then_arms_with_the_cue_and_names_what_it_fills(c
     ui.frame();
     assert_eq!(lego::SNAPS.with(Cell::get), 1);
     assert_eq!(ui.frame_of().lego_arming, None);
-    let words = "Pack archive → bundle.zip";
+    let words = "Add to “bundle.zip”";
     assert_eq!(
         ui.frame_of().drop_pill,
         Some((PathBuf::from(r"C:\pack\bundle.zip"), words.to_string()))
@@ -3409,6 +4164,20 @@ fn file_lego_dwell_fills_a_ring_then_arms_with_the_cue_and_names_what_it_fills(c
         },
     );
     assert_eq!(lego::SNAPS.with(Cell::get), 1);
+
+    // Bug: a folder called as many call a list of checksums was one, and the archive was to be checked against it.
+    let real = testing::Scratch::new("lego-folder");
+    let sums = real.join("checksums");
+    std::fs::create_dir(&sums).expect("a folder");
+    let sums = glint_model::paths::into_text(&sums);
+    ui.over(&answers, &[&sums], archive);
+    ui.visual.run_until_parked();
+    ui.visual.background_executor.advance_clock(Duration::from_millis(300));
+    ui.over(&answers, &[&sums], archive);
+    assert_eq!(
+        ui.frame_of().drop_pill,
+        Some((PathBuf::from(r"C:\pack\bundle.zip"), words.to_string()))
+    );
 }
 
 #[gpui_kit::test]
@@ -3578,4 +4347,30 @@ fn nothing_eases_in_under_reduced_motion(cx: &mut TestAppContext) {
     ui.click(0);
     ui.frame();
     assert!(ui.frame_of().fresh.is_empty());
+}
+
+/// Bug: only "Costs…" was read of it, in each of a sheet's rows.
+#[gpui_kit::test]
+fn a_row_of_a_workbook_is_named_whole_and_shown_in_the_preview_when_pressed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let lines = [("Costs 2026, row 9", 1), ("Costs 2026, row 43", 2)];
+    let (mut ui, _disk) = found_in_a_document(cx, "budget.xlsx", &lines);
+    let (places, whole) = ui.visual.update(|window, cx| {
+        window.render_frame(cx);
+        let places = [2_usize, 3].map(|line| window.find(("file-hit-place", line)).bounds().size.width);
+        (places, width_at(theme::size::XS, "Costs 2026, row 43", window))
+    });
+    assert!(places == [places[0]; 2] && places[0] >= whole, "{places:?}, {whole:?}");
+    let row = |row, first| Found {
+        path: "C:\\x\\budget.xlsx".into(),
+        at: FoundAt::Row(SheetRow {
+            sheet: "Costs 2026".into(),
+            row,
+            first,
+            words: "needle".into(),
+        }),
+    };
+    assert_eq!(ui.asked_by(2), Some(row(9, Some(4..10))));
+    // A later part of a row that is too long for one line, where the places aren't those in the row.
+    assert_eq!(ui.asked_by(3), Some(row(43, None)));
 }

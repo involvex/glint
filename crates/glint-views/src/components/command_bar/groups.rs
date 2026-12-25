@@ -8,13 +8,15 @@ use super::{
 };
 use crate::components::basket_drawer::BasketDrawer;
 use crate::components::menus::MenuEvent;
+use crate::components::shown::choose_view;
 use crate::components::viz;
 use crate::kit::prelude::*;
 use crate::theme::{self, Tokens};
 use crate::{actions, i18n, notices, t};
 use glint_model::format::plural;
 use glint_model::store::ViewMode;
-use gpui_kit::{Anchor, Stateful, anchored, deferred};
+use glint_model::style::BarPart;
+use gpui_kit::{Stateful, anchored, deferred};
 
 impl CommandBar {
     /// The open menu, outside the island: it must not be cut at its edge.
@@ -25,15 +27,11 @@ impl CommandBar {
     /// The basket's drawer, when open: it opens upward from its pill, at the pill's start edge.
     pub(super) fn drawer_popup(&self, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
         self.drawer.read(cx).is_open().then(|| {
-            let rtl = i18n::is_rtl();
-            let at = match self.anchors.borrow().get("basket").copied() {
-                Some(bounds) => point(if rtl { bounds.right() } else { bounds.left() }, bounds.top() - px(6.)),
-                None => point(px(8.), window.viewport_size().height - px(56.)),
-            };
+            let (at, corner) = self.opens_at(self.anchors.borrow().get("basket").copied(), window);
             deferred(
                 anchored()
                     .position(at)
-                    .anchor(if rtl { Anchor::BottomRight } else { Anchor::BottomLeft })
+                    .anchor(corner)
                     .snap_to_window_with_margin(px(4.))
                     .child(self.drawer.clone()),
             )
@@ -161,7 +159,7 @@ impl CommandBar {
     /// The tools menu; where the tools would be, why the rest is greyed out, and Extract all for an archive.
     fn tools_buttons(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let f = &self.facts;
-        let labels = fold < Fold::Words;
+        let labels = self.has_words(fold, Fold::Words);
         let mut tools = Vec::new();
         // In an archive, a folder Windows keeps closed, or a server's list of shares, where the tools would be (they're
         // for folders on disk you may read): why the rest is greyed out.
@@ -198,7 +196,7 @@ impl CommandBar {
                         "tools",
                         IconName::Wrench,
                         t!("Tools"),
-                        fold < Fold::Pictures,
+                        self.has_words(fold, Fold::Pictures),
                         t!("Tools: File X-Ray, recent changes"),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.show_tools(window, cx))),
@@ -211,23 +209,27 @@ impl CommandBar {
 
     /// The group at the start edge: New, the edits, the tools. Each cluster is there only when something in it
     /// can act here; the dividers go between the clusters that are.
-    pub(super) fn left_group(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn left_group(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> (Stateful<Div>, bool) {
         let f = &self.facts;
-        let labels = fold < Fold::Words;
+        let labels = self.has_words(fold, Fold::Words);
         let group = row_start()
             .id("command-bar-start")
             .relative()
             .flex_none()
             .gap(space(0.5));
         if f.access.bin {
-            return self.bin_group(group, labels, t, cx);
+            return (self.bin_group(group, labels, t, cx), true);
         }
+        let hides = self.style.hides;
         let mut clusters: Vec<Vec<AnyElement>> = Vec::new();
-        let new = self.new_buttons(labels, t, cx);
-        clusters.push(new);
+        if !hides.has(BarPart::New) {
+            clusters.push(self.new_buttons(labels, t, cx));
+        }
         clusters.push(self.edit_buttons(fold, t, cx));
-        let tools = self.tools_buttons(fold, t, cx);
-        clusters.push(tools);
+        // Why a place is read-only is said there too, so nothing hides that.
+        if !hides.has(BarPart::Tools) || f.access.read_only {
+            clusters.push(self.tools_buttons(fold, t, cx));
+        }
         let mut group = group;
         let mut first = true;
         for cluster in clusters.into_iter().filter(|cluster| !cluster.is_empty()) {
@@ -237,7 +239,10 @@ impl CommandBar {
             first = false;
             group = group.children(cluster);
         }
-        group.child(width_probe(&self.measured, Width::Left, cx.entity_id()))
+        (
+            group.child(width_probe(&self.measured, Width::Left, cx.entity_id())),
+            !first,
+        )
     }
 
     /// Cut and Copy.
@@ -295,7 +300,7 @@ impl CommandBar {
                         id: "copy-other",
                         icon: IconName::CopyPlus,
                         label: t!("Copy to the other pane"),
-                        shown: true,
+                        shown: self.is_worded(),
                         tip: t!("Copy to the other pane"),
                         pressed: None,
                     },
@@ -311,7 +316,7 @@ impl CommandBar {
                         id: "move-other",
                         icon: IconName::FolderOutput,
                         label: t!("Move to the other pane"),
-                        shown: true,
+                        shown: self.is_worded(),
                         tip: t!("Move to the other pane"),
                         pressed: None,
                     },
@@ -339,7 +344,7 @@ impl CommandBar {
                 id: "compare",
                 icon: IconName::GitCompareArrows,
                 label: t!("Compare"),
-                shown: true,
+                shown: self.is_worded(),
                 tip: tip.clone(),
                 pressed: None,
             },
@@ -390,7 +395,8 @@ impl CommandBar {
             return more.into_iter().collect();
         }
         let worded = fold < Fold::More;
-        let paste = f.can_make().then(|| self.paste_button(fold, t, cx));
+        let pastes = f.can_make() && !self.style.hides.has(BarPart::Paste);
+        let paste = pastes.then(|| self.paste_button(fold, t, cx));
         let copied = if worded { self.copied_button(t, cx) } else { None };
         let basket = self.basket_button(fold, t, cx);
         if f.selected == 0 {
@@ -416,7 +422,7 @@ impl CommandBar {
 
     /// The basket's pill, while it holds anything: "Basket 3", which opens what can be done with it. With nothing in
     /// the basket there is no pill, and nothing of the basket is drawn, timed or watched.
-    fn basket_button(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn basket_button(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.basket == 0 {
             return None;
         }
@@ -437,19 +443,31 @@ impl CommandBar {
             0,
             self.anchored(
                 "basket",
-                menu_word(cx, t, "basket", IconName::Package, words, fold < Fold::Pictures, tip)
-                    .toggled(open)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        // The press that closed the drawer is this click's own: it does not open it again.
-                        if this.drawer.update(cx, BasketDrawer::take_just_dismissed) {
-                            return;
-                        }
-                        this.toggle_basket(window, cx);
-                    })),
+                menu_word(
+                    cx,
+                    t,
+                    "basket",
+                    IconName::Package,
+                    words,
+                    self.has_words(fold, Fold::Pictures),
+                    tip,
+                )
+                .toggled(open)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // The press that closed the drawer is this click's own: it does not open it again.
+                    if this.drawer.update(cx, BasketDrawer::take_just_dismissed) {
+                        return;
+                    }
+                    this.toggle_basket(window, cx);
+                })),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, window, cx| this.show_basket(window, cx)),
+                cx.listener(|this, _, window, cx| {
+                    // Not the toolbar's own menu too.
+                    cx.stop_propagation();
+                    this.show_basket(window, cx);
+                }),
             ),
         ))
     }
@@ -463,11 +481,16 @@ impl CommandBar {
         let off = !f.folder.in_folder || f.shows.find || f.access.read_only;
         let name = keyed("Paste ({0})", &[&actions::Paste]);
         let on_click = cx.listener(|this, _, window, cx| this.dispatch(Box::new(actions::Paste), window, cx));
-        let files = paste::paste_words(&self.clip).filter(|_| !off && fold < Fold::Pictures);
-        let ring = files
-            .is_some()
-            .then(|| viz::glint_ring("command-bar-paste", self.clip_turn, theme::size::RADIUS, cx));
-        let alone = (f.selected == 0 && fold < Fold::Words).then(|| t!("Paste"));
+        let files = paste::paste_words(&self.clip).filter(|_| !off && self.has_words(fold, Fold::Pictures));
+        let ring = files.is_some().then(|| {
+            viz::glint_ring(
+                "command-bar-paste",
+                self.clip_turn,
+                theme::size::RADIUS_BAR_BUTTON.now(),
+                cx,
+            )
+        });
+        let alone = (f.selected == 0 && self.has_words(fold, Fold::Words)).then(|| t!("Paste"));
         let Some(label) = files.or(alone) else {
             return tool(cx, t, "paste", IconName::ClipboardPaste, name, None)
                 .disabled(off)
@@ -518,7 +541,7 @@ impl CommandBar {
                 id: "go-to-copied",
                 icon: IconName::FolderInput,
                 label: t!("Go to copied path"),
-                shown: true,
+                shown: self.is_worded(),
                 tip,
                 pressed: None,
             },
@@ -585,11 +608,10 @@ impl CommandBar {
             })
     }
 
-    /// List, grid and columns, with the arrow for the grid's tile sizes.
+    /// List, grid and columns, with the arrow for the grid's tile sizes. While the tab shows its map or Time Machine, none
+    /// is pressed and each goes back to the files.
     fn view_switch(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
         let f = &self.facts;
-        // While the tab shows its disk usage map, neither is pressed and each goes back to the files.
-        let mapped = f.shows.mapped && !f.shows.find;
         let size_name = glint_model::grid::TILE_SIZES
             .iter()
             .find(|spec| spec.size == f.tile_size)
@@ -631,13 +653,13 @@ impl CommandBar {
             .rounded(theme::size::RADIUS)
             .bg(t.foreground.opacity(0.05))
             .children(views.into_iter().map(|(view, id, glyph, name)| {
-                let chosen = !mapped && f.view == view;
+                let chosen = f.view == Some(view);
                 tool(cx, t, id, glyph, name, Some(chosen))
                     .small()
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_view(view, cx)))
+                    .on_click(move |_, _, cx| choose_view(view, cx))
             }))
             // The tile sizes are the grid's: the arrow is there while the grid is the view.
-            .children((fold < Fold::Sizes && f.view == ViewMode::Grid && !mapped).then(|| {
+            .children((fold < Fold::Sizes && f.view == Some(ViewMode::Grid)).then(|| {
                 self.anchored(
                     "sizes",
                     arrow(cx, t, "tile-sizes", sizes)
@@ -667,7 +689,7 @@ impl CommandBar {
                     id: "disk-usage",
                     icon: IconName::LayoutDashboard,
                     label: t!("Disk usage"),
-                    shown: true,
+                    shown: self.is_worded(),
                     tip,
                     pressed: Some(f.shows.mapped),
                 },
@@ -694,7 +716,7 @@ impl CommandBar {
                     id: "folder-sizes",
                     icon,
                     label,
-                    shown: true,
+                    shown: self.is_worded(),
                     tip,
                     pressed: None,
                 },
@@ -706,7 +728,7 @@ impl CommandBar {
     }
 
     /// The command palette, by its whole name.
-    fn palette_button(t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn palette_button(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let name = keyed("Command palette ({0})", &[&actions::CommandPalette]);
         word(
             cx,
@@ -715,7 +737,7 @@ impl CommandBar {
                 id: "palette",
                 icon: IconName::Command,
                 label: t!("Command palette"),
-                shown: true,
+                shown: self.is_worded(),
                 tip: name.clone(),
                 pressed: None,
             },
@@ -778,24 +800,24 @@ impl CommandBar {
         let all = fold < Fold::Toggles;
         let mut switches = Vec::new();
         if all {
-            switches.push(Self::switch(hidden, t, cx).into_any_element());
+            switches.push(self.switch(hidden, t, cx).into_any_element());
         }
         if all && (f.shows.flat || f.folder.can_flat) {
-            let flat = div().flex_none().child(Self::switch(flat, t, cx));
+            let flat = div().flex_none().child(self.switch(flat, t, cx));
             switches.push(fade("flat-in", 0, flat));
         }
         if fold < Fold::Panes {
-            switches.push(Self::switch(preview, t, cx).into_any_element());
-            switches.push(Self::switch(dual, t, cx).into_any_element());
+            switches.push(self.switch(preview, t, cx).into_any_element());
+            switches.push(self.switch(dual, t, cx).into_any_element());
         }
         if all {
-            switches.push(Self::switch(compare, t, cx).into_any_element());
+            switches.push(self.switch(compare, t, cx).into_any_element());
         }
         switches
     }
 
     /// A switch's button: pressed while it is on.
-    fn switch(switch: Switch, t: &Tokens, cx: &mut Context<Self>) -> Button {
+    fn switch(&self, switch: Switch, t: &Tokens, cx: &mut Context<Self>) -> Button {
         let Switch {
             id,
             icon,
@@ -811,7 +833,7 @@ impl CommandBar {
                 id,
                 icon,
                 label,
-                shown: true,
+                shown: self.is_worded(),
                 tip: name.clone(),
                 pressed: Some(on),
             },
@@ -835,7 +857,7 @@ impl CommandBar {
                 "view-menu",
                 IconName::SlidersHorizontal,
                 t!("View"),
-                fold < Fold::Pictures,
+                self.has_words(fold, Fold::Pictures),
                 name.clone(),
             )
             .accessibility_label(name)
@@ -848,22 +870,26 @@ impl CommandBar {
     pub(super) fn right_group(&self, fold: Fold, t: &Tokens, cx: &mut Context<Self>) -> Stateful<Div> {
         let f = &self.facts;
         let mut group = row_start().id("command-bar-end").relative().flex_none().gap(space(0.5));
-        if fold < Fold::Views && f.can_view() {
+        let hides = self.style.hides;
+        if fold < Fold::Views && f.can_view() && !hides.has(BarPart::Views) {
             group = group.child(self.view_switch(fold, t, cx));
         }
         let mut tools = Vec::new();
-        if fold < Fold::Disk {
+        if fold < Fold::Disk && !hides.has(BarPart::Disk) {
             tools.extend(self.disk_buttons(t, cx));
         }
-        if fold < Fold::Panes {
-            tools.push(Self::palette_button(t, cx));
+        if fold < Fold::Panes && !hides.has(BarPart::Palette) {
+            tools.push(self.palette_button(t, cx));
         }
         if !tools.is_empty() {
             group = group.children(tools).child(divider(t));
         }
-        group = group.children(self.switches(fold, t, cx));
-        if fold >= Fold::Toggles {
-            group = group.child(self.view_menu(fold, t, cx));
+        if !hides.has(BarPart::Switches) {
+            group = group.children(self.switches(fold, t, cx));
+        }
+        // The menu has every switch, and the views while they have no buttons.
+        if fold >= Fold::Toggles || hides.has(BarPart::Switches) || hides.has(BarPart::Views) {
+            group = group.child(self.view_menu(self.view_fold(fold), t, cx));
         }
         group.child(width_probe(&self.measured, Width::Right, cx.entity_id()))
     }

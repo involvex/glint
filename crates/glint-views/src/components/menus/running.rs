@@ -1,17 +1,27 @@
 //! How the host shows a menu, and carries out what a menu's row chose.
 
 use super::open::give_back;
-use super::{MenuHost, MenuView, MenuViewEvent, Open, Run, Shown, Task};
+use super::{Command, MenuHost, MenuView, MenuViewEvent, Open, Run, Shown, Task};
 use crate::components::preview::Cover;
+use crate::components::sidebar::pins;
+use crate::components::this_pc;
 use crate::core_bridge::{self, main_window};
-use crate::explorer::{Explorer, NavOptions, OpenHow, try_explorer};
+use crate::explorer::{ClipboardMode, Explorer, NavOptions, OpenHow, try_explorer};
 use crate::kit::prelude::*;
-use crate::notices::report;
+use crate::notices::{corner, report};
 use crate::{aware, clipboard, t};
+use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::paths::{into_text, is_network_path};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Whether `item` is what pane `pane` has selected, which the commands go to.
+fn is_selected(item: &FileEntry, pane: usize, cx: &App) -> bool {
+    try_explorer(cx)
+        .and_then(|explorer| Some(explorer.read(cx).pane_tab(pane)?.selection.contains(&item.path)))
+        .unwrap_or(true)
+}
 
 impl MenuHost {
     /// Shows `nodes` at `at`, taking the keyboard.
@@ -32,6 +42,7 @@ impl MenuHost {
             return;
         }
         self.read_lists(false, cx);
+        crate::plugins::look_again(cx);
         let focus = window.focused(cx);
         let view = cx.new(|cx| MenuView::new(nodes, label, cx));
         let windows = self.windows_menus(&view, window);
@@ -74,8 +85,51 @@ impl MenuHost {
         Self::rest_aware(cx);
         cx.notify();
         give_back(&open.view, open.focus.as_ref(), &event, window, cx);
-        if let MenuViewEvent::Chose(run) = event {
-            self.run(run, open.pane, open.at, window, cx);
+        let MenuViewEvent::Chose(run) = event else { return };
+        match (run, open.targets.as_slice()) {
+            (Run::Command(command), [item]) if !is_selected(item, open.pane, cx) => {
+                Self::run_beside(command, item, window, cx);
+            }
+            (run, _) => self.run(run, open.pane, open.at, window, cx),
+        }
+    }
+
+    /// Chooses `command` in the menu that is open, for a test that doesn't draw it.
+    #[cfg(test)]
+    pub(crate) fn choose(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_view(MenuViewEvent::Chose(Run::Command(command)), window, cx);
+    }
+
+    /// Runs `command` with `item`, which the tab doesn't have selected, as a column beside its own shows it. Commands go
+    /// to the selection, so the item's folder opens first, with it selected, and what is renamed or deleted is seen.
+    /// The clipboard takes it from where it is, and a folder is just opened.
+    fn run_beside(command: Command, item: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(explorer) = try_explorer(cx) else {
+            return;
+        };
+        let path = &item.path;
+        let mut take = |mode| {
+            let paths = vec![path.clone()];
+            explorer.update(cx, |e, cx| e.copy_to_clipboard(paths, mode, cx).detach());
+        };
+        match command {
+            Command::Copy => take(ClipboardMode::Copy),
+            Command::Cut => take(ClipboardMode::Cut),
+            Command::CopyPath => clipboard::copy_paths(&[into_text(path)], window, cx),
+            Command::Open if item.dir => {
+                let folder = Location::from_path(path.clone());
+                explorer.update(cx, |e, cx| e.navigate(folder, NavOptions::default(), cx));
+            }
+            _ => {
+                let going = explorer.update(cx, |e, cx| e.reveal_in_app(path, cx));
+                cx.spawn_in(window, async move |_, cx| {
+                    if going.await {
+                        cx.update(|window, cx| window.dispatch_action(command.action(), cx))
+                            .ok();
+                    }
+                })
+                .detach();
+            }
         }
     }
 
@@ -110,11 +164,7 @@ impl MenuHost {
             }
             Task::OpenInNewTabs(paths) => {
                 if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| {
-                        for path in paths {
-                            e.open_in_new_tab(path, cx);
-                        }
-                    });
+                    explorer.update(cx, |e, cx| e.open_in_tabs(paths, cx));
                 }
             }
             Task::OpenInOtherPane { path, from } => {
@@ -138,13 +188,13 @@ impl MenuHost {
                 };
                 window.push_notification(notice, cx);
             }
-            Task::TogglePin(place) => crate::components::sidebar::pins::toggle(&place, window, cx),
-            Task::NamePin(place) => crate::components::sidebar::pins::ask_name(window, cx, place),
-            Task::MovePin { place, target } => {
-                crate::components::sidebar::pins::move_to(&place, &target, window, cx);
-            }
+            Task::TogglePin(place) => pins::toggle(&place, window, cx),
+            Task::PinItems { items, pin } => pins::set(&items, pin, window, cx),
+            Task::NamePin(place) => pins::ask_name(window, cx, place),
+            Task::MovePin { place, target } => pins::move_to(&place, &target, window, cx),
             Task::PutPin { place, section } => {
-                crate::components::sidebar::pins::put_in(&place, section, None, window, cx);
+                let kind = glint_model::store::PinKind::Folder;
+                pins::put_in(&place, kind, section, None, window, cx);
             }
             Task::HideInSidebar(part) => crate::components::sidebar::hidden::hide(part, window, cx),
             Task::RefreshDrives => {
@@ -152,6 +202,7 @@ impl MenuHost {
                     explorer.update(cx, |e, cx| e.refresh_drives(cx).detach());
                 }
             }
+            Task::Eject { drive, name } => this_pc::eject(&drive, name, window, cx),
             Task::GetAccess(tab) => {
                 if let Some(explorer) = explorer {
                     explorer.update(cx, |e, cx| e.get_access(tab, cx).detach());
@@ -174,7 +225,7 @@ impl MenuHost {
                 }
                 None => unanswered(t!("Couldn't run it as administrator"), window, cx),
             },
-            Task::ShowProperties(path) => show_properties(&path, window, cx),
+            Task::ShowProperties(path) => show_properties(vec![path], window, cx),
             Task::OpenIn { opener, name, path } => {
                 let work = glint_core::openers::open_in(opener, path);
                 report(t!("Couldn't open it in {name}", name = name), work, window, cx);
@@ -188,10 +239,8 @@ impl MenuHost {
             }
             Task::TileSize(size) => {
                 if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| {
-                        e.set_tile_size(size, None, cx);
-                        e.set_view(glint_model::store::ViewMode::Grid, None, cx);
-                    });
+                    explorer.update(cx, |e, cx| e.set_tile_size(size, None, cx));
+                    crate::components::shown::choose_view(glint_model::store::ViewMode::Grid, cx);
                 }
             }
             Task::OpenInFileExplorer(folder) => {
@@ -234,12 +283,18 @@ impl MenuHost {
     }
 }
 
-/// "Properties" on an item: Windows' own dialog, which runs beside the window. A failure is shown in `window`.
-pub fn show_properties(path: &Path, window: &mut Window, cx: &mut App) {
+/// "Properties" on `paths`: Windows' own dialog, one for all of them, which runs beside the window. A failure is shown in
+/// `window`.
+pub fn show_properties(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    // Of several, one on the network is what can take long.
+    let slowest = paths.iter().find(|path| is_network_path(&into_text(path.as_path())));
+    let Some(followed) = slowest.or_else(|| paths.first()).cloned() else {
+        return;
+    };
     match main_window(cx) {
         Some(main) => {
-            let shown = core_bridge::call(glint_core::shell::show_properties(main, path.to_path_buf()));
-            follow_properties(path, shown, window, cx);
+            let shown = core_bridge::call(glint_core::shell::show_properties(main, paths));
+            follow_properties(&followed, shown, window, cx);
         }
         None => unanswered(t!("Couldn't show the properties"), window, cx),
     }
@@ -267,8 +322,9 @@ fn follow_properties<E: ToString + 'static>(
         window.spawn(cx, async move |cx| {
             cx.background_executor().timer(SLOW).await;
             let connecting = Notification::info(place).title(t!("Connecting…"));
-            let connecting = connecting.id1::<Connecting>(said).autohide(false);
-            cx.update(|window, cx| window.push_notification(connecting, cx)).ok();
+            let connecting = connecting.id1::<Connecting>(said);
+            cx.update(|window, cx| corner::show_under_way(connecting, window, cx))
+                .ok();
         })
     });
     window

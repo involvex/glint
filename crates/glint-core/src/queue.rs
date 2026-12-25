@@ -16,18 +16,23 @@ mod verify;
 pub use add::queue_add;
 pub(crate) use copy::{look_like, workers};
 pub(crate) use names::{clear_read_only, free_name, key};
+pub(crate) use plan::rename_into;
 
-use crate::host::async_runtime::JoinError;
+use crate::host::async_runtime::{self, JoinError};
 use crate::host::{AppHandle, Event};
 use crate::marks::carry::Uncarried;
 use crate::remote::smb::Refusal;
 use glint_model::english;
 use glint_model::format::now_ms;
+use glint_model::natural::natural_key;
+use glint_model::num::nearest_f64;
+use glint_model::paths::base_name;
+use glint_win::power::Awake;
 use run::run;
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -40,6 +45,9 @@ pub enum Error {
     /// A source is a folder that the destination is in or is.
     #[error("{}", crate::said(english!("“{path}” can't go into itself"), &[("path", .0.as_str())]))]
     IntoItself(String),
+    /// A source is in the destination already, maybe by another path that leads there. Holds its name.
+    #[error("{}", crate::said(english!("“{name}” is there already."), &[("name", .0.as_str())]))]
+    InPlace(String),
     /// Windows' own copy asks for an administrator's rights there; the queue has no way to.
     #[error(
         "{}",
@@ -73,7 +81,7 @@ enum FileError {
     #[error("{}", crate::fsx::file_error(.0))]
     Copy(#[source] io::Error),
     /// The file or its copy couldn't be read for the check.
-    #[error(transparent)]
+    #[error("{}", crate::fsx::words(.0))]
     Check(#[from] io::Error),
     #[error("{}", crate::said(english!("Out of memory"), &[]))]
     OutOfMemory,
@@ -204,7 +212,8 @@ pub struct JobView {
     /// Whether the job copies or moves.
     pub kind: JobKind,
     /// The paths of the items to copy or move, as text for the window: U+FFFD stands for an unpaired surrogate.
-    pub sources: Vec<String>,
+    /// Shared, as each event tells them again.
+    pub sources: Arc<[String]>,
     /// The folder they go into, as text.
     pub dest: String,
     /// Whether the copies are read back and compared with the originals.
@@ -219,10 +228,18 @@ pub struct JobView {
     pub bytes: u64,
     /// The bytes processed so far.
     pub bytes_done: u64,
+    /// Of `files_done`, those that weren't copied because their name was taken.
+    pub skipped: u64,
+    /// Of `files_done`, those that couldn't be copied. `errors` says why.
+    pub failed: u64,
+    /// Of `bytes_done`, the sizes of the files skipped and failed.
+    pub uncopied_bytes: u64,
+    /// While a big file is checked: the bytes read of it and of its copy so far, and how many there are.
+    pub checking: (u64, u64),
     /// Files read back and found the same as their originals.
     pub verified: u64,
-    /// The items a move has renamed into place, within a drive. None of their files was copied, so they are in no
-    /// other count.
+    /// The items a move has renamed into place, within a drive, and the files of those that went into a folder of their
+    /// name. None of these files was copied, so they are in no other count.
     pub renamed: u64,
     /// The file being processed, as a path. None when the job isn't at a file.
     pub current: Option<String>,
@@ -232,15 +249,60 @@ pub struct JobView {
     pub started: Option<i64>,
     /// When it finished, in ms since 1970. None while it runs.
     pub finished: Option<i64>,
-    /// The items that failed, and those that went without their marks.
+    /// Of `sources`, those that didn't go: there is no whole copy of them. Known once the job has ended.
+    pub left_out: usize,
+    /// Of `sources`, those that a move copied, and took nothing of away from where it was. Known once the job has ended.
+    pub stayed: usize,
+    /// The items that failed, and those that went without their marks. Once the job has ended, the ones that failed come
+    /// first, and both stand by name.
     pub errors: Vec<Failure>,
     /// The name that's taken, while it asks what to do.
     pub conflict: Option<String>,
-    /// The items made, for Undo.
+    /// What Undo takes back: the items made. Of a move that took anything away it is only what left where it was.
     pub made: Vec<Made>,
+    /// What a move took away from where it was, with where it is now. A folder that something stayed in isn't among them,
+    /// but the files and folders that left it are. An event has those that the events before it hadn't.
+    pub went: Vec<Made>,
 }
 
 impl JobView {
+    /// How many files it has copied.
+    #[must_use]
+    pub fn copied(&self) -> u64 {
+        self.files_done.saturating_sub(self.skipped + self.failed)
+    }
+
+    /// What the job has done once it has ended, and with how many of its items. A move that took none of its originals
+    /// away has copied them.
+    #[must_use]
+    pub fn outcome(&self) -> (JobKind, usize) {
+        let made = self.sources.len().saturating_sub(self.left_out);
+        if made > 0 && self.stayed == made {
+            (JobKind::Copy, made)
+        } else {
+            (self.kind, made.saturating_sub(self.stayed))
+        }
+    }
+
+    /// Takes note of a file of `size` bytes that isn't copied, with why it failed. Without that, its name was taken and
+    /// it was skipped.
+    fn leave_out(&mut self, size: u64, failure: Option<Failure>) {
+        self.uncopied_bytes += size;
+        if let Some(failure) = failure {
+            self.failed += 1;
+            self.errors.push(failure);
+        } else {
+            self.skipped += 1;
+        }
+    }
+
+    /// The name of the item that `failure` is about. None when it is about the folder that they all go into, which has no
+    /// room for them.
+    #[must_use]
+    pub fn failed_item<'a>(&self, failure: &'a Failure) -> Option<&'a str> {
+        (failure.path != self.dest).then(|| base_name(&failure.path))
+    }
+
     /// How many of its failures are of `kind`.
     #[must_use]
     pub fn failures(&self, kind: FailureKind) -> usize {
@@ -258,7 +320,7 @@ enum Answer {
 
 /// What a running job is told, kept under the lock that `Job::wake` waits with, so that a change can't fall between
 /// a wait's look and the wait.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Control {
     paused: bool,
     cancelled: bool,
@@ -274,6 +336,8 @@ struct Job {
     dest: PathBuf,
     /// Its `made` has been told: the first event that says it finished carries it, and only that one.
     made_told: AtomicBool,
+    /// How many of its `went` have been told.
+    went_told: AtomicUsize,
     control: Mutex<Control>,
     /// Whether `control` says paused or cancelled. Written only under its lock, and read without it, so that a job
     /// that's neither goes on without taking the lock.
@@ -282,6 +346,10 @@ struct Job {
     always: Mutex<Option<Answer>>,
     /// Woken by every change to `control`.
     wake: Condvar,
+    /// Held while it works, so that the PC doesn't go to sleep in the middle of a copy.
+    awake: Mutex<Option<Awake>>,
+    /// Since when, and from how many bytes on, the speed is counted.
+    pace: Mutex<(Instant, u64)>,
 }
 
 impl Job {
@@ -291,10 +359,13 @@ impl Job {
             sources,
             dest,
             made_told: AtomicBool::new(false),
+            went_told: AtomicUsize::new(0),
             control: Mutex::default(),
             interrupted: AtomicBool::new(false),
             always: Mutex::new(None),
             wake: Condvar::new(),
+            awake: Mutex::new(None),
+            pace: Mutex::new((Instant::now(), 0)),
         }
     }
 
@@ -321,31 +392,104 @@ impl Job {
         self.wake.notify_all();
     }
 
-    /// Waits while it's paused (false once it's cancelled).
+    /// Whether it's paused or cancelled by now.
+    fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::SeqCst)
+    }
+
+    /// Waits while it's paused, and says that it is (false once it's cancelled).
     fn hold(&self) -> bool {
         // Neither paused nor cancelled, nearly always: no lock to take. A pause or a cancel that lands after this look
         // is seen at the next one. Only a look under the lock leads to a wait, so no wake-up is missed.
-        if !self.interrupted.load(Ordering::SeqCst) {
+        if !self.is_interrupted() {
             return true;
         }
-        let control = self
-            .wake
-            .wait_while(self.control(), |control| control.paused && !control.cancelled)
-            .unwrap_or_else(PoisonError::into_inner);
-        !control.cancelled
+        let was = {
+            // Under the lock that a resume needs, so that what the resume says of the state comes after this.
+            let control = self.control();
+            (control.paused && !control.cancelled)
+                .then(|| std::mem::replace(&mut self.view().state, JobState::Paused))
+                .filter(|was| *was != JobState::Paused)
+        };
+        if was.is_some() {
+            tell(true);
+        }
+        let goes_on = !self
+            .wait_while(|control| control.paused && !control.cancelled)
+            .cancelled;
+        // A resume says of every job that it copies: this one may have been counting or checking.
+        if let Some(was) = was.filter(|_| goes_on) {
+            self.view().state = was;
+            tell(true);
+        }
+        goes_on
     }
 
     /// Waits for the answer about the name taken that it asks about (None once it's cancelled).
     fn answer(&self) -> Option<Answer> {
-        let control = self
-            .wake
-            .wait_while(self.control(), |control| control.answer.is_none() && !control.cancelled)
-            .unwrap_or_else(PoisonError::into_inner);
+        let control = self.wait_while(|control| control.answer.is_none() && !control.cancelled);
         if control.cancelled { None } else { control.answer }
     }
 
-    fn paused(&self) -> bool {
-        self.interrupted.load(Ordering::SeqCst) && self.control().paused
+    /// Waits for the user while `waits` says so. The PC may go to sleep until then.
+    fn wait_while(&self, mut waits: impl FnMut(&Control) -> bool) -> Control {
+        self.keep_awake(false);
+        let control = *self
+            .wake
+            .wait_while(self.control(), |control| waits(control))
+            .unwrap_or_else(PoisonError::into_inner);
+        self.keep_awake(true);
+        let done = self.view().bytes_done;
+        self.pace_from(done);
+        control
+    }
+
+    fn pace(&self) -> MutexGuard<'_, (Instant, u64)> {
+        self.pace.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts the speed from `bytes` on, and from now: what was skipped, and the time the job waited, are no copying.
+    fn pace_from(&self, bytes: u64) {
+        *self.pace() = (Instant::now(), bytes);
+    }
+
+    /// Takes `time`, in which nothing was copied, out of what the speed is counted over.
+    fn pace_without(&self, time: Duration) {
+        let mut pace = self.pace();
+        pace.0 = (pace.0 + time).min(Instant::now());
+    }
+
+    /// Says how fast it goes, once a second, now that `bytes` are done.
+    fn keep_pace(&self, bytes: u64) {
+        let mut pace = self.pace();
+        let seconds = pace.0.elapsed().as_secs_f64();
+        if seconds < 1.0 {
+            return;
+        }
+        let speed = nearest_f64(bytes.saturating_sub(pace.1)) / seconds;
+        *pace = (Instant::now(), bytes);
+        drop(pace);
+        // The second before counts too, so that the time left doesn't jump about.
+        self.set(|v| {
+            v.speed = if v.speed > 0.0 {
+                f64::midpoint(v.speed, speed)
+            } else {
+                speed
+            }
+        });
+    }
+
+    /// Keeps the PC awake for this job, or lets it sleep again. Where Windows refuses, the copy goes on after the
+    /// sleep.
+    fn keep_awake(&self, on: bool) {
+        let mut awake = self.awake.lock().unwrap_or_else(PoisonError::into_inner);
+        if on != awake.is_some() {
+            *awake = if on {
+                Awake::new("Glint is copying files").ok()
+            } else {
+                None
+            };
+        }
     }
 
     fn stop(&self) -> bool {
@@ -372,11 +516,14 @@ fn queue() -> MutexGuard<'static, Queue> {
     QUEUE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Tells the app how the jobs are (every 150 ms at most while bytes flow; at once when `now`). One report at a
+/// The least time between two reports while bytes flow.
+const REPORT_EVERY: Duration = Duration::from_millis(150);
+
+/// Tells the app how the jobs are ([`REPORT_EVERY`] at most; at once when `now`). One report at a
 /// time, from its snapshot to its emit, so that they are heard in the order they were taken.
 fn tell(now: bool) {
     let mut told_at = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
-    if !now && told_at.is_some_and(|t| t.elapsed() < Duration::from_millis(150)) {
+    if !now && told_at.is_some_and(|t| t.elapsed() < REPORT_EVERY) {
         return;
     }
     *told_at = Some(Instant::now());
@@ -388,6 +535,19 @@ fn tell(now: bool) {
     hold_report();
     if let Some(app) = app {
         app.emit(Event::CopyQueue(views));
+    }
+}
+
+/// Tells the app how the jobs are a moment later, whatever they do until then. Asked for thousands of times by then, it is
+/// one report: each has all that the queue holds.
+fn tell_soon() {
+    static COMING: AtomicBool = AtomicBool::new(false);
+    if !COMING.swap(true, Ordering::SeqCst) {
+        async_runtime::spawn(async {
+            tokio::time::sleep(REPORT_EVERY).await;
+            COMING.store(false, Ordering::SeqCst);
+            tell(true);
+        });
     }
 }
 
@@ -422,17 +582,18 @@ fn hold_report() {
     held.release.recv().expect("the test lets the report go");
 }
 
-/// A job as an event tells it. What it made (an entry for every item copied or moved so far) is what the app
-/// offers Undo for once the job has finished: it goes in the first event that says so and in no other, where it
-/// made every event of a big copy longer than the one before.
+/// A job as an event tells it. What it made (an entry for every item copied or moved so far) is what the app offers Undo
+/// for once the job has finished: it goes in the first event that says so and in no other, where it made every event of
+/// a big copy longer than the one before. What went is told once as well, but at once: whoever has it open follows it.
 fn told(job: &Job) -> JobView {
     let view = job.view();
-    let finished = view.state.finished();
-    let made = if finished && !job.made_told.swap(true, Ordering::SeqCst) {
+    let made = if view.state.finished() && !job.made_told.swap(true, Ordering::SeqCst) {
         view.made.clone()
     } else {
         Vec::new()
     };
+    let told = job.went_told.swap(view.went.len(), Ordering::SeqCst);
+    let went = view.went.get(told..).unwrap_or_default().to_vec();
     JobView {
         id: view.id,
         kind: view.kind,
@@ -444,15 +605,22 @@ fn told(job: &Job) -> JobView {
         files_done: view.files_done,
         bytes: view.bytes,
         bytes_done: view.bytes_done,
+        skipped: view.skipped,
+        failed: view.failed,
+        uncopied_bytes: view.uncopied_bytes,
+        checking: view.checking,
         verified: view.verified,
         renamed: view.renamed,
         current: view.current.clone(),
         speed: view.speed,
         started: view.started,
         finished: view.finished,
+        left_out: view.left_out,
+        stayed: view.stayed,
         errors: view.errors.clone(),
         conflict: view.conflict.clone(),
         made,
+        went,
     }
 }
 
@@ -581,12 +749,14 @@ fn work() {
     }
 }
 
-/// Runs a job. One that panics is finished as failed: the panic must not take the worker down, or `worker` would stay
-/// set and every job after it would wait for good.
+/// Runs a job, with the PC kept awake. One that panics is finished as failed: the panic must not take the worker down,
+/// or `worker` would stay set and every job after it would wait for good.
 fn run_one(job: &Job, run: impl FnOnce(&Job)) {
+    job.keep_awake(true);
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job))).is_err() {
         finish(job, JobState::Failed);
     }
+    job.keep_awake(false);
 }
 
 /// A file to copy: where from, where to, its size, and the item it belongs to (by index).
@@ -603,6 +773,9 @@ fn finish(job: &Job, state: JobState) {
         v.current = None;
         v.conflict = None;
         v.finished = Some(now_ms());
+        // They came as each worker met them.
+        v.errors
+            .sort_by_cached_key(|e| (e.kind != FailureKind::NotDone, natural_key(&e.path.to_lowercase())));
     });
     tell(true);
 }

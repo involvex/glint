@@ -6,15 +6,17 @@
 
 use super::history::Visit;
 use super::nav::match_text;
-use super::rows::{RowFileMarks, RowFileMedia, RowSpec, Rows};
+use super::rows::{RowCells, RowFileMarks, RowFileMedia, RowSpec, Rows};
 use super::types::{FindRun, Listed, LoadState, NoAccess, TabId, ViewMode};
 use super::view_mode::Usual;
 use glint_model::columns::{ColumnId, FolderKind};
-use glint_model::entries::{FileEntry, Sort, SortKey};
+use glint_model::entries::{FileEntry, Sort, SortKey, ready_query, terms};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
-use glint_model::location::Location;
+use glint_model::location::{Crumb, Location};
+use glint_model::since::ChangedSince;
 use glint_model::store::Settings;
+use gpui_kit::Task;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -105,6 +107,12 @@ impl PathSet {
         set
     }
 
+    /// The run `first..=last` of `rows`: [`PathSet::moved`] from this one where that is less work, else made anew.
+    pub(super) fn run_to(&self, rows: &Rows, first: usize, last: usize) -> PathSet {
+        self.moved(rows, first, last)
+            .unwrap_or_else(|| PathSet::of_rows(rows, first, last))
+    }
+
     /// The run `first..=last` of `rows`, made from this run of the same rows by what changed at its ends: a Shift press
     /// held down moves one end by a row or a page, and only those rows are added or taken away. The rest are shared
     /// with this set, not made again. None when this is no run of those rows, or when more changes than stays.
@@ -163,6 +171,21 @@ impl PathSet {
         } else {
             is_path(last).then_some(last)
         }
+    }
+
+    /// Whether two or more of these paths aren't in `now`.
+    pub(super) fn loses_to(&self, now: &PathSet) -> bool {
+        if std::ptr::eq(self, now) {
+            return false;
+        }
+        // Runs of the same rows are told apart by their ends: a held Shift+Down makes another at every press.
+        if let (Some(was), Some(is)) = (self.run, now.run)
+            && was.rows == is.rows
+        {
+            let kept = (was.last.min(is.last) + 1).saturating_sub(was.first.max(is.first));
+            return self.len() >= kept + 2;
+        }
+        self.iter().filter(|path| !now.contains(path)).take(2).count() == 2
     }
 
     /// Removes a path. Returns whether it was there.
@@ -305,6 +328,15 @@ impl Selection {
         }
     }
 
+    /// A selection of just `path`, with the anchor and the focus on it.
+    pub(super) fn only(path: &Path) -> Self {
+        Selection {
+            paths: Arc::new(std::iter::once(path).collect()),
+            anchor: Some(path.to_path_buf()),
+            focus: Some(path.to_path_buf()),
+        }
+    }
+
     /// How many paths are selected.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -352,6 +384,28 @@ impl Selection {
     }
 }
 
+/// The folders from `above` down to `below`, which is the last of them. None when `below` isn't below it.
+pub(super) fn way_between(above: &Location, below: &Location) -> Vec<Crumb> {
+    let mut path = below.crumbs();
+    let here = path.iter().rposition(|crumb| crumb.location.same(above));
+    let first = match here {
+        Some(here) => here + 1,
+        None if above.is_this_pc() => 0,
+        None => path.len(),
+    };
+    path.split_off(first)
+}
+
+/// Whether `below` is in `above`, at any depth.
+pub(super) fn is_above(above: &Location, below: &Location) -> bool {
+    !way_between(above, below).is_empty()
+}
+
+/// What a tab that shows the folder `location` is scrolled by ([`Tab::folder_key`]).
+pub(super) fn folder_key(location: &Location) -> String {
+    format!("dir:{}", location.map_key())
+}
+
 /// Where a tab's list was scrolled, for the folder or search shown then.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ScrollMemo {
@@ -371,13 +425,15 @@ pub(super) enum Rereading {
     Changed(String),
 }
 
-/// A step Back, Forward or Up takes, until the folder it goes to opens. The same key pressed again before then (a
+/// A step Back, Forward, Up or Down takes, until the folder it goes to opens. The same key pressed again before then (a
 /// held Backspace or Ctrl+Backspace) takes the next step from that folder, not from the one still shown.
 pub(super) enum Step {
     /// Back (or Forward, if not `backwards`) to a place in the history, by its visit's number.
     History { backwards: bool, visit: u64 },
     /// Up, out of this folder into the one that holds it.
     Up { from: Location },
+    /// Down again, into this one of [`Tab::way_down`].
+    Down { to: Location },
 }
 
 /// What a tab keeps of its newest navigation.
@@ -390,15 +446,24 @@ pub(super) struct NavState {
     /// The folder was to be read again while a navigation was under way: it is, once that has landed, if
     /// the tab still shows it (see `Explorer::reload`).
     pub reload_waiting: bool,
+    /// Where the newest navigation goes, unless it is a quiet read.
+    pub goes_to: Option<Location>,
     /// The step the newest navigation takes, if it takes one, until it lands or fails.
     pub step: Option<Step>,
+    /// The newest navigation is the quiet read after an operation, which selects what that did, until it lands or
+    /// fails. `loading` isn't set for it, and what it selects is lost if another read takes its place.
+    pub selecting: bool,
+    /// The folder shown was found gone: no way leads back down to it from where the tab lands next.
+    pub gone: bool,
 }
 
 impl NavState {
     /// The tab goes somewhere else: what was still opening is overtaken, and the step it took with it. Returns the
     /// number of the navigation that begins.
     pub(super) fn overtake(&mut self) -> u64 {
+        self.goes_to = None;
         self.step = None;
+        self.selecting = false;
         self.seq += 1;
         self.seq
     }
@@ -424,15 +489,28 @@ pub struct Tab {
     pub back: Vec<Visit>,
     /// The places Back came from, the nearest first.
     pub forward: Vec<Visit>,
+    /// The folder below this one that the tab came out of, while it stays above it ([`Tab::way_down`]).
+    pub(super) below: Option<Location>,
     /// Text in the search box: filters what's shown; Enter searches subfolders by name (`find.rs`).
     pub filter: String,
     /// The name search being shown instead of the folder's listing, or `None` when there is none.
     pub find: Option<FindRun>,
     /// The selected items.
     pub selection: Selection,
+    /// What was selected before two or more items of it were dropped at once, until the tab shows another folder or
+    /// search ([`Explorer::reselect`](super::Explorer::reselect)).
+    pub(super) lost: Option<Selection>,
+    /// What [`Explorer::select_newest`](super::Explorer::select_newest) selected last.
+    pub(super) newest: Option<PathBuf>,
+    /// The files that changed since the folder was last open, as it was opened, until they are pointed at
+    /// ([`Explorer::select_changed`](super::Explorer::select_changed)).
+    pub(super) changed: Option<ChangedSince>,
+    /// When the person last chose what is selected or where the keyboard is, if they have. What an operation made that
+    /// began before that isn't selected instead ([`Tab::went_on`]).
+    pub(super) chosen: Option<Instant>,
     /// The item being renamed (`rename.rs` sets it; navigating to another folder clears it).
     pub renaming: Option<PathBuf>,
-    /// A rename started with Tab is being done (the box stays open until it is known whether it worked).
+    /// A rename started with Enter or Tab is being done (the box stays open until it is known whether it worked).
     pub rename_busy: bool,
     /// How its items are shown now: a list, a grid of thumbnails, or columns of folders.
     pub view: ViewMode,
@@ -458,6 +536,8 @@ pub struct Tab {
     pub(super) marked: Option<RowFileMarks>,
     /// What the entries say of themselves, handed in while the sort reads it.
     pub(super) media: Option<RowFileMedia>,
+    /// What the plugin's column has for the entries that the sort is by, handed in while it is.
+    pub(super) cells: Option<RowCells>,
     pub(super) rows_spec: Option<RowSpec>,
     /// The entries `rows` were built from, or are being built from on a background thread, to tell a new listing from a
     /// new sort.
@@ -469,6 +549,8 @@ pub struct Tab {
     /// Counts the builds of `rows`: the newest wins, and a build on a background thread reads it to stop when it
     /// is no longer the newest.
     pub(super) rows_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// The newest pass over a long list for what an operation took or brought back (`gone.rs`). The next waits for it.
+    pub(super) changing: Option<Task<()>>,
     pub(super) scroll: Option<ScrollMemo>,
     /// Where the newest navigation stands.
     pub(super) nav: NavState,
@@ -477,10 +559,25 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// The files of the folder it shows that changed since that was last open.
+    #[must_use]
+    pub fn changed_since(&self) -> Option<&ChangedSince> {
+        self.changed.as_ref().filter(|_| self.find.is_none())
+    }
+
     /// Whether it shows a real folder: not This PC, the Recycle Bin, Recent, a server's list of shares, or a search's
     /// results.
     pub fn shows_a_folder(&self) -> bool {
         self.find.is_none() && self.location.is_folder_path() && self.server().is_none()
+    }
+
+    /// Whether it shows `folder` with all that is in it, or will once it has read it: not a search's results, nor what the
+    /// words in the search box leave, and it isn't on its way to another folder.
+    pub(super) fn shows_all_of(&self, folder: &Location) -> bool {
+        // One that has shown nothing yet may still be on its way to its first folder.
+        let is_first = !self.ready && self.nav.goes_to.as_ref().is_none_or(|to| to.same(folder));
+        let leaves = self.loading && !is_first;
+        self.location.same(folder) && self.find.is_none() && self.filter.trim().is_empty() && !leaves
     }
 
     /// A tab that opens `location` when it's first shown, as `view` unless the folder has its own, with `select`
@@ -497,6 +594,7 @@ impl Tab {
             shown_in: 0.0,
             back: Vec::new(),
             forward: Vec::new(),
+            below: None,
             filter: String::new(),
             find: None,
             selection: Selection {
@@ -504,6 +602,10 @@ impl Tab {
                 anchor: None,
                 focus: None,
             },
+            lost: None,
+            newest: None,
+            changed: None,
+            chosen: None,
             renaming: None,
             rename_busy: false,
             view,
@@ -520,11 +622,13 @@ impl Tab {
             rows: Rows::empty(),
             marked: None,
             media: None,
+            cells: None,
             rows_spec: None,
             rows_for: None,
             rows_place: String::new(),
             rows_coming: None,
             rows_seq: Arc::default(),
+            changing: None,
             scroll: None,
             nav: NavState::default(),
             rereading: Rereading::Idle,
@@ -570,6 +674,51 @@ impl Tab {
         self.listing.as_ref().map_or(&[], |l| &l.entries[..])
     }
 
+    /// [`Tab::listed`], shared: to be read on another thread.
+    pub(super) fn listed_shared(&self) -> Option<Arc<[FileEntry]>> {
+        let found = self.find.as_ref().map(|find| &find.entries);
+        found
+            .or_else(|| self.listing.as_ref().map(|listing| &listing.entries))
+            .cloned()
+    }
+
+    /// The entries that the rows are chosen from: a search's results, or else the folder's.
+    pub(super) fn listed(&self) -> &[FileEntry] {
+        self.find.as_ref().map_or_else(|| self.entries(), |find| &find.entries)
+    }
+
+    /// Whether the person has turned to an item here since `began`.
+    pub(super) fn went_on(&self, began: Instant) -> bool {
+        let is_on_one = !self.selection.is_empty() || self.selection.focus.is_some();
+        is_on_one && self.chosen.is_some_and(|at| at > began)
+    }
+
+    /// Keeps what is selected for [`Explorer::reselect`](super::Explorer::reselect) if `now`, which takes its place,
+    /// drops two or more items of it.
+    pub(super) fn keep_if_lost(&mut self, now: &Selection) {
+        if self.selection.paths.loses_to(&now.paths) {
+            self.lost = Some(self.selection.clone());
+        }
+    }
+
+    /// Whether the search box holds other words than the search shown was asked with: they narrow its results, and nobody
+    /// has searched for them. A filter whose value isn't typed yet asks for nothing.
+    #[must_use]
+    pub fn narrows_results(&self) -> bool {
+        let words = |text: &str| terms(&ready_query(text));
+        let other = |find: &FindRun| words(&self.filter) != words(&find.query);
+        !self.filter.trim().is_empty() && self.find.as_ref().is_some_and(other)
+    }
+
+    /// How many items [`Explorer::reselect`](super::Explorer::reselect) selects again, when it is worth offering: two or
+    /// more, and not all of them selected now.
+    #[must_use]
+    pub fn can_reselect(&self) -> Option<usize> {
+        let again = self.rows.chosen(self.lost.as_ref()?);
+        let gone = again.iter().any(|entry| !self.selection.contains(&entry.path));
+        (gone && again.len() > 1).then_some(again.len())
+    }
+
     /// The selected rows' paths, in row order: what Copy paths copies, Batch rename renames, Zip packs.
     pub fn selected_paths(&self) -> Vec<PathBuf> {
         self.rows
@@ -593,6 +742,12 @@ impl Tab {
     /// ([`Explorer::set_row_media`](super::Explorer::set_row_media)).
     pub fn row_media(&self) -> Option<&RowFileMedia> {
         self.media.as_ref()
+    }
+
+    /// What a plugin's column has for the entries, handed in for the rows
+    /// ([`Explorer::set_row_cells`](super::Explorer::set_row_cells)).
+    pub fn row_cells(&self) -> Option<&RowCells> {
+        self.cells.as_ref()
     }
 
     /// What `rows` were last built from.
@@ -640,9 +795,61 @@ impl Tab {
         self.location.is_recycle_bin()
     }
 
+    /// Whether the tab lists the Gallery, where an item's date is when it was taken and not when it was modified. A
+    /// search's results have their files' own dates.
+    pub fn is_gallery(&self) -> bool {
+        self.location.is_gallery() && self.find.is_none()
+    }
+
     /// Whether the tab is on This PC.
     pub fn is_this_pc(&self) -> bool {
         self.location.is_this_pc()
+    }
+
+    /// The folder below that the tab came out of by going up, or to any folder above it. None once it has gone anywhere else.
+    #[must_use]
+    pub fn came_from(&self) -> Option<&Location> {
+        self.below.as_ref()
+    }
+
+    /// The folders from the one shown back down to [`Tab::came_from`], the nearest first.
+    #[must_use]
+    pub fn way_down(&self) -> Vec<Crumb> {
+        let below = self.below.as_ref();
+        below
+            .map(|below| way_between(&self.location, below))
+            .unwrap_or_default()
+    }
+
+    /// The folder that Up or Down is opening, or the one shown when neither is.
+    pub(super) fn heading_for(&self) -> Location {
+        match &self.nav.step {
+            Some(Step::Up { from }) => from.parent(),
+            Some(Step::Down { to }) => to.clone(),
+            _ => self.location.clone(),
+        }
+    }
+
+    /// The tab goes to `to`: the deepest folder it was in stays known while `to` is above that one.
+    pub(super) fn keep_way_down(&mut self, to: &Location) {
+        let deepest = self.below.take().unwrap_or_else(|| self.location.clone());
+        self.below = (deepest.is_folder_path() && is_above(to, &deepest)).then_some(deepest);
+    }
+
+    /// Forgets the way down when the folder shown was read and has no such folder in it any more.
+    pub(super) fn end_way_if_gone(&mut self) {
+        let Some(listing) = self.listing.as_ref().filter(|_| self.no_access().is_none()) else {
+            return;
+        };
+        if let Some(next) = self.way_down().first().map(|next| next.location.to_path_buf()) {
+            let entries = &listing.entries;
+            // Nearly always it is there, as it is spelled.
+            let is_there = entries.iter().any(|entry| entry.path == next)
+                || entries.iter().any(|entry| super::nav::same_item(&entry.path, &next));
+            if !is_there {
+                self.below = None;
+            }
+        }
     }
 
     /// Whether the tab shows the This PC page (its folders and drives): on This PC, with no search. A search of
@@ -663,7 +870,7 @@ impl Tab {
     /// [`Tab::view_key`] of the folder, whether a search is shown or not. It holds the location as a map key, which
     /// keeps every unit of its path.
     pub(super) fn folder_key(&self) -> String {
-        format!("dir:{}", self.location.map_key())
+        folder_key(&self.location)
     }
 
     /// The folder on disk to watch for this tab: its own, or the one its archive is in. `None` for a place, and for a
@@ -678,6 +885,15 @@ impl Tab {
             Location::Archive { file, .. } => file.parent(),
             Location::Place(_) => None,
         }
+    }
+
+    /// The folder above, to watch as well while the Columns view shows it.
+    pub(super) fn watched_above(&self) -> Option<&Path> {
+        let above = match &self.location {
+            Location::Disk(path) if self.view == ViewMode::Columns => path.parent(),
+            _ => None,
+        };
+        above.filter(|_| self.watched_folder().is_some())
     }
 
     /// Where the list was scrolled the last time this folder or search was shown here; 0 for any other. `key` is
@@ -715,6 +931,30 @@ mod tests {
             .map(|i| crate::explorer::fake::file("C:\\x", &format!("f{i}"), 0, 0))
             .collect();
         Rows::identity(Arc::from(entries))
+    }
+
+    #[test]
+    fn a_selection_is_lost_when_two_of_its_paths_go() {
+        let rows = numbered(6);
+        let runs: Vec<(usize, usize)> = (0..6)
+            .flat_map(|first| (first..6).map(move |last| (first, last)))
+            .collect();
+        for &(from, to) in &runs {
+            let was = PathSet::of_rows(&rows, from, to);
+            assert!(!was.loses_to(&was));
+            for &(first, last) in &runs {
+                let now = PathSet::of_rows(&rows, first, last);
+                let gone = was.iter().filter(|path| !now.contains(path)).count();
+                assert_eq!(was.loses_to(&now), gone >= 2, "{from}..={to} to {first}..={last}");
+                // The same paths, picked one by one.
+                let picked: PathSet = was.iter().collect();
+                assert_eq!(
+                    picked.loses_to(&now),
+                    gone >= 2,
+                    "{from}..={to} to {first}..={last}, picked"
+                );
+            }
+        }
     }
 
     fn in_order(set: &PathSet) -> Vec<PathBuf> {

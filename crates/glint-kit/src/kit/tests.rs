@@ -18,6 +18,60 @@ fn no_menu_is_as_tall_as_the_window() {
 }
 
 #[test]
+fn a_list_that_goes_on_ends_in_the_middle_of_a_row() {
+    assert_eq!([3, 10].map(|rows| rows_in_sight(rows, 10.5)), [3., 10.]);
+    assert_eq!([11, 40].map(|rows| rows_in_sight(rows, 10.5)), [10.5, 10.5]);
+    // Where there is less room.
+    assert_eq!([6.2, 6.7, 0.3].map(|most| rows_in_sight(40, most)), [5.5, 6.5, 1.]);
+}
+
+/// Arabic letters reached below the low lines under names, and lost their foot there.
+#[test]
+fn text_that_is_cut_short_is_cut_at_its_sides() {
+    let bounds = Bounds::new(gpui_kit::point(px(10.), px(20.)), gpui_kit::size(px(100.), px(16.)));
+    let mask = |mut element: Div| {
+        let mut style = gpui_kit::Style::default();
+        style.refine(element.style());
+        style.overflow_mask(bounds, px(16.)).map(|mask| mask.bounds)
+    };
+    let cut = mask(div().truncate()).expect("it is cut");
+    assert_eq!((cut.left(), cut.right()), (bounds.left(), bounds.right()));
+    assert_eq!((cut.top(), cut.bottom()), (px(16.), px(40.)));
+    assert_eq!(mask(div().overflow_hidden()), Some(bounds));
+    assert_eq!(mask(div()), None);
+}
+
+/// A line of a picture was seen under a dialog it had been scrolled out of.
+#[gpui_kit::test]
+fn nothing_is_drawn_of_what_is_cut_away_whole(cx: &mut gpui_kit::TestAppContext) {
+    /// Two boxes in one that is as high as the first is, and ends between two pixels.
+    struct Cut;
+
+    impl Render for Cut {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let filled = |color| {
+                let fill = div().flex_none().size(px(20.3)).bg(color);
+                div().flex_none().size(px(20.3)).overflow_hidden().child(fill)
+            };
+            div()
+                .flex()
+                .flex_col()
+                .size(px(20.3))
+                .overflow_hidden()
+                .child(filled(gpui_kit::green()))
+                .child(filled(gpui_kit::red()))
+        }
+    }
+
+    let _guard = crate::testing::lock();
+    cx.update(crate::testing::init);
+    let (mut visual, _) = crate::testing::open_window(cx, |_, cx| cx.new(|_| Cut));
+    let quads = visual.update(|window, _| window.painted_quads());
+    let drawn = |color: gpui_kit::Hsla| quads.iter().filter(|quad| quad.background == color.into()).count();
+    assert_eq!((drawn(gpui_kit::green()), drawn(gpui_kit::red())), (1, 0));
+}
+
+#[test]
 fn page_up_and_page_down_turn_pages_only_by_themselves() {
     for (key, page) in [
         ("pageup", Some(Page::Up)),
@@ -68,19 +122,30 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Eraser,
     IconName::Archive,
     IconName::ArchiveRestore,
+    IconName::ArrowDown,
+    IconName::ArrowDownAZ,
+    IconName::ArrowDownLeft,
+    IconName::ArrowDownRight,
+    IconName::ArrowDownUp,
     IconName::ArrowLeft,
     IconName::ArrowLeftRight,
     IconName::ArrowRight,
     IconName::ArrowRightLeft,
     IconName::ArrowUp,
+    IconName::ArrowUpDown,
+    IconName::ArrowUpLeft,
+    IconName::ArrowUpRight,
     IconName::AudioLines,
     IconName::Binary,
     IconName::BookOpen,
     IconName::Bookmark,
     IconName::BookmarkCheck,
+    IconName::Bot,
     IconName::Box,
     IconName::Braces,
+    IconName::BringToFront,
     IconName::BrushCleaning,
+    IconName::Bubbles,
     IconName::CalendarClock,
     IconName::CalendarDays,
     IconName::Captions,
@@ -91,6 +156,7 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::ChevronRight,
     IconName::ChevronUp,
     IconName::ChevronsDownUp,
+    IconName::ChevronsLeftRight,
     IconName::ChevronsUpDown,
     IconName::Circle,
     IconName::CircleCheck,
@@ -98,13 +164,16 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Clapperboard,
     IconName::ClipboardCopy,
     IconName::ClipboardPaste,
+    IconName::ClipboardType,
     IconName::Clock,
     IconName::ClockArrowLeft,
     IconName::Cloud,
     IconName::CloudDownload,
     IconName::CloudOff,
+    IconName::CloudRain,
     IconName::CloudUpload,
     IconName::Code,
+    IconName::CodeXml,
     IconName::Cog,
     IconName::Columns2,
     IconName::Columns3,
@@ -115,6 +184,7 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Cpu,
     IconName::Database,
     IconName::DatabaseBackup,
+    IconName::Dices,
     IconName::Disc,
     IconName::Disc3,
     IconName::Download,
@@ -137,6 +207,7 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::FileImage,
     IconName::FileLock,
     IconName::FilePen,
+    IconName::FilePenLine,
     IconName::FilePlay,
     IconName::FilePlus,
     IconName::FileSearch,
@@ -150,6 +221,9 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Film,
     IconName::FingerprintPattern,
     IconName::Flame,
+    IconName::FlameKindling,
+    IconName::FlipHorizontal2,
+    IconName::Flower2,
     IconName::Folder,
     IconName::FolderCog,
     IconName::FolderInput,
@@ -158,10 +232,13 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::FolderOutput,
     IconName::FolderPlus,
     IconName::FolderSearch,
+    IconName::FolderUp,
     IconName::FolderX,
     IconName::Funnel,
+    IconName::GitBranch,
     IconName::GitCompareArrows,
     IconName::Globe,
+    IconName::GripVertical,
     IconName::HardDrive,
     IconName::Hash,
     IconName::Heart,
@@ -179,6 +256,7 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Layers,
     IconName::LayoutDashboard,
     IconName::LayoutGrid,
+    IconName::Leaf,
     IconName::Lightbulb,
     IconName::Link,
     IconName::Link2,
@@ -198,17 +276,25 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Minus,
     IconName::Monitor,
     IconName::Moon,
+    IconName::MountainSnow,
+    IconName::MousePointerClick,
+    IconName::Move,
     IconName::MoveHorizontal,
     IconName::Music,
     IconName::Network,
     IconName::OctagonAlert,
     IconName::OctagonX,
     IconName::Package,
+    IconName::Paintbrush,
+    IconName::Palette,
     IconName::PanelLeft,
     IconName::PanelRight,
+    IconName::PanelTop,
+    IconName::PanelsTopLeft,
     IconName::Paperclip,
     IconName::Pause,
     IconName::PenLine,
+    IconName::Pencil,
     IconName::PencilOff,
     IconName::Pin,
     IconName::PinOff,
@@ -216,8 +302,12 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Play,
     IconName::PlugZap,
     IconName::Plus,
+    IconName::Power,
     IconName::Presentation,
+    IconName::Puzzle,
     IconName::Radar,
+    IconName::Rainbow,
+    IconName::Redo2,
     IconName::RefreshCw,
     IconName::Regex,
     IconName::Replace,
@@ -237,23 +327,33 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Send,
     IconName::Server,
     IconName::Settings,
+    IconName::Settings2,
+    IconName::Shapes,
     IconName::Share2,
+    IconName::Sheet,
     IconName::Shield,
     IconName::ShieldAlert,
     IconName::ShieldCheck,
     IconName::ShieldQuestionMark,
     IconName::ShieldX,
+    IconName::Shirt,
     IconName::Sigma,
     IconName::SlidersHorizontal,
     IconName::Smartphone,
+    IconName::Snowflake,
     IconName::Sparkles,
     IconName::Square,
     IconName::SquarePlus,
     IconName::SquareTerminal,
     IconName::Stamp,
+    IconName::Star,
+    IconName::Sticker,
     IconName::Sun,
+    IconName::SwatchBook,
     IconName::Table2,
     IconName::Tag,
+    IconName::Terminal,
+    IconName::TextAlignStart,
     IconName::TextSearch,
     IconName::TextWrap,
     IconName::Thermometer,
@@ -265,6 +365,7 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Undo2,
     IconName::UnfoldVertical,
     IconName::Unplug,
+    IconName::Upload,
     IconName::Usb,
     IconName::User,
     IconName::Video,
@@ -275,6 +376,10 @@ const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::WandSparkles,
     IconName::WholeWord,
     IconName::Wifi,
+    IconName::Wind,
+    IconName::WindowClose,
+    IconName::WindowMaximize,
+    IconName::WindowMinimize,
     IconName::Wrench,
     IconName::X,
     IconName::Zap,
@@ -334,6 +439,15 @@ fn rtl_line_sets_a_line_of_counts_from_the_right_when_its_words_are_arabic() {
 }
 
 #[test]
+fn code_is_drawn_from_the_left_with_blanks_for_its_tabs() {
+    assert_eq!(as_code("\tlet a;"), "    let a;");
+    assert_eq!(as_code("// שלום"), "\u{202A}// שלום\u{202C}");
+    // Each line has a direction of its own.
+    assert_eq!(as_code("a\n# مرحبا"), "\u{202A}a\u{202C}\n\u{202A}# مرحبا\u{202C}");
+    assert_eq!(spoken(as_code("// שלום")), "// שלום");
+}
+
+#[test]
 fn spoken_text_has_no_direction_controls() {
     // What isolate, rtl_line and ltr_unit add comes out; the words stay in their logical order.
     assert_eq!(spoken("\u{2067}تقرير.pdf\u{2069}"), "تقرير.pdf");
@@ -341,6 +455,7 @@ fn spoken_text_has_no_direction_controls() {
         spoken("\u{202B}10 ملفات · \u{202A}8.7 MB\u{202C}\u{202C}"),
         "10 ملفات · 8.7 MB"
     );
+    assert_eq!(spoken("\u{200F}Glint متاح"), "Glint متاح");
     // Text without them is the same text, and other invisible characters are not direction controls.
     assert_eq!(spoken("6 folders · 13 MB"), "6 folders · 13 MB");
     assert_eq!(spoken("a\u{200D}b"), "a\u{200D}b");
@@ -562,9 +677,10 @@ mod wheel {
 
 mod scrollbars {
     use crate::kit::prelude::*;
+    use crate::kit::{Textarea, TextareaState};
     use crate::testing;
-    use gpui_kit::base::ScrollbarMode;
-    use gpui_kit::component::Theme;
+    use gpui_kit::base::{ScrollbarAxis, ScrollbarMode};
+    use gpui_kit::component::{Size, Theme};
     use gpui_kit::test::{TestEventExt as _, TestWindowExt};
     use gpui_kit::{MouseButton, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
@@ -572,8 +688,11 @@ mod scrollbars {
 
     /// A page far taller than its window with its scrollbar, as the lists have theirs, and maybe an element over a
     /// part of it (as a menu or a dialog would be).
+    #[derive(Default)]
     struct Long {
         scroll: ScrollHandle,
+        /// It is far wider than its window too, and has a bar for that.
+        is_wide: bool,
         cover: Option<Bounds<Pixels>>,
         /// The presses that reached the page.
         heard: Rc<RefCell<Vec<MouseButton>>>,
@@ -599,14 +718,21 @@ mod scrollbars {
                         .id("long-page")
                         .size_full()
                         .overflow_y_scroll()
+                        .when(self.is_wide, StatefulInteractiveElement::overflow_x_scroll)
                         .track_scroll(&self.scroll)
                         .on_any_mouse_down({
                             let heard = self.heard.clone();
                             move |event, _, _| heard.borrow_mut().push(event.button)
                         })
-                        .child(div().h(px(5000.))),
+                        .child(div().h(px(5000.)).when(self.is_wide, |page| page.w(px(5000.)))),
                 )
-                .vertical_scrollbar(&self.scroll)
+                .map(|long| {
+                    if self.is_wide {
+                        long.scrollbar(&self.scroll, ScrollbarAxis::Both)
+                    } else {
+                        long.vertical_scrollbar(&self.scroll)
+                    }
+                })
                 .children(cover)
                 .test_support()
         }
@@ -619,14 +745,16 @@ mod scrollbars {
     }
 
     fn open(cx: &mut TestAppContext, mode: ScrollbarMode, cover: Option<Bounds<Pixels>>) -> Page {
-        cx.update(testing::init);
-        let scroll = ScrollHandle::new();
-        let heard = Rc::new(RefCell::new(Vec::new()));
         let long = Long {
-            scroll: scroll.clone(),
             cover,
-            heard: heard.clone(),
+            ..Long::default()
         };
+        open_long(cx, mode, long)
+    }
+
+    fn open_long(cx: &mut TestAppContext, mode: ScrollbarMode, long: Long) -> Page {
+        cx.update(testing::init);
+        let (scroll, heard) = (long.scroll.clone(), long.heard.clone());
         let (mut visual, _) = testing::open_window(cx, move |_, cx| cx.new(|_| long));
         visual.update(|_, cx| Theme::set_scrollbar_mode(mode, cx));
         let mut page = Page { visual, scroll, heard };
@@ -640,6 +768,12 @@ mod scrollbars {
             self.visual.update(TestWindowExt::render_frame);
         }
 
+        /// Has it read from right to left, as in Arabic.
+        fn mirror(&mut self) {
+            testing::mirror(&mut self.visual, true);
+            self.frame();
+        }
+
         fn area(&mut self) -> Bounds<Pixels> {
             self.visual.update(|window, _| window.find("long").bounds())
         }
@@ -647,7 +781,7 @@ mod scrollbars {
         /// A point on the bar's track, far below the thumb of a page at its top.
         fn track(&mut self) -> Point<Pixels> {
             let area = self.area();
-            point(area.right() - px(5.), area.bottom() - px(30.))
+            testing::on_scrollbar(area, area.size.height - px(30.))
         }
 
         fn move_to(&mut self, at: Point<Pixels>) {
@@ -737,13 +871,207 @@ mod scrollbars {
         page.press(track);
         assert!(page.top() > px(1000.), "{:?}", page.top());
     }
+
+    #[gpui_kit::test]
+    fn in_arabic_a_scrollbar_is_at_the_left_edge_of_its_area(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut page = open(cx, ScrollbarMode::Always, None);
+        let where_it_was = page.track();
+        page.mirror();
+        page.press(where_it_was);
+        assert_eq!((page.top(), page.heard()), (px(0.), vec![MouseButton::Left]));
+        let track = page.track();
+        page.press(track);
+        assert!(page.top() > px(1000.), "{:?}", page.top());
+        assert_eq!(page.heard(), vec![]);
+        testing::set_rtl(false);
+    }
+
+    #[gpui_kit::test]
+    fn a_scrollbar_that_hides_shows_at_the_left_in_arabic(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut page = open(cx, ScrollbarMode::Scrolling, None);
+        page.mirror();
+        let (track, middle) = (page.track(), page.area().center());
+        page.press(track);
+        assert_eq!(page.top(), px(0.));
+        page.move_to(middle);
+        page.press(track);
+        assert!(page.top() > px(1000.), "{:?}", page.top());
+        testing::set_rtl(false);
+    }
+
+    #[gpui_kit::test]
+    fn the_thumb_is_dragged_at_the_side_where_the_bar_is(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut page = open(cx, ScrollbarMode::Always, None);
+        for is_rtl in [false, true] {
+            if is_rtl {
+                page.mirror();
+            }
+            let (area, across) = (page.area(), page.track().x);
+            let thumb = point(across, area.top() + px(20.));
+            // Half of the way that the thumb has, which is as long as what is in sight is of the page.
+            let way = area.size.height - area.size.height * (area.size.height / px(5000.));
+            let middle = thumb + point(area.size.width / 2. - across, way / 2.);
+            page.visual.update(|window, cx| window.drag(thumb, middle, cx));
+            page.frame();
+            let half = page.scroll.max_offset().y / 2.;
+            assert!(
+                (page.top() - half).abs() < px(1.),
+                "{is_rtl}: {:?} {half:?}",
+                page.top()
+            );
+            // And back.
+            page.visual
+                .update(|window, cx| window.drag(point(across, middle.y), thumb, cx));
+            page.frame();
+            assert_eq!(page.top(), px(0.), "{is_rtl}");
+            assert_eq!(page.heard(), vec![], "{is_rtl}");
+        }
+        testing::set_rtl(false);
+    }
+
+    /// Bug: the thumb is a little in from the edge, and what was beside it there was the track's: a press at the edge of
+    /// a maximized window, where the pointer can go no further, dragged nothing.
+    #[gpui_kit::test]
+    fn the_thumb_is_dragged_from_the_very_edge_too(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let long = Long {
+            is_wide: true,
+            ..Long::default()
+        };
+        let mut page = open_long(cx, ScrollbarMode::Always, long);
+        for is_rtl in [false, true] {
+            if is_rtl {
+                page.mirror();
+            }
+            let area = page.area();
+            let edge = if is_rtl { area.left() } else { area.right() - px(1.) };
+            let beside = point(edge, area.top() + px(20.));
+            let below = point(area.left() + px(40.), area.bottom() - px(1.));
+            for (from, way) in [(beside, point(px(0.), px(100.))), (below, point(px(100.), px(0.)))] {
+                page.visual.update(|window, cx| window.drag(from, from + way, cx));
+                page.frame();
+            }
+            let at = page.scroll.offset();
+            assert!(at.x < px(-100.) && at.y < px(-100.), "{is_rtl}: {at:?}");
+            assert_eq!(page.heard(), vec![], "{is_rtl}");
+            page.scroll.set_offset(Point::default());
+            page.frame();
+        }
+        testing::set_rtl(false);
+    }
+
+    /// The corner under both bars is the vertical one's, and the other ends or begins before it.
+    #[gpui_kit::test]
+    fn the_bar_below_leaves_the_corner_to_the_one_beside(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let long = Long {
+            is_wide: true,
+            ..Long::default()
+        };
+        let mut page = open_long(cx, ScrollbarMode::Always, long);
+        for is_rtl in [false, true] {
+            if is_rtl {
+                page.mirror();
+            }
+            let (area, across) = (page.area(), page.track().x);
+            let below = area.bottom() - px(5.);
+            let (most, corner) = (page.scroll.max_offset(), point(across, below));
+            page.press(corner);
+            assert_eq!(page.scroll.offset(), point(px(0.), -most.y), "{is_rtl}");
+            // Its thumb begins at the left edge in English, and beside the corner in Arabic. A press there is on it, and
+            // scrolls nothing.
+            let corner = px(16.);
+            let begins = area.left() + if is_rtl { corner } else { px(0.) };
+            page.press(point(begins + px(6.), below));
+            assert_eq!(page.scroll.offset(), point(px(0.), -most.y), "{is_rtl}");
+            // The end of its track, and the start.
+            let ends = area.right() - if is_rtl { px(0.) } else { corner };
+            page.press(point(ends - px(2.), below));
+            assert_eq!(page.scroll.offset(), point(-most.x, -most.y), "{is_rtl}");
+            page.press(point(begins + px(2.), below));
+            assert_eq!(page.scroll.offset(), point(px(0.), -most.y), "{is_rtl}");
+            assert_eq!(page.heard(), vec![], "{is_rtl}");
+            page.scroll.set_offset(Point::default());
+            page.frame();
+        }
+        testing::set_rtl(false);
+    }
+
+    /// A box for a text of several lines, of a size.
+    struct TextBox(Entity<TextareaState>, Size);
+
+    impl Render for TextBox {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(Textarea::new(&self.0).with_size(self.1))
+        }
+    }
+
+    /// Where its lines are, and how far they are scrolled.
+    fn lines_of(text: &Entity<TextBox>, visual: &mut VisualTestContext) -> (Bounds<Pixels>, Pixels) {
+        testing::frames(visual);
+        text.read_with(visual, |text, cx| {
+            let text = text.0.read(cx);
+            (text.input_bounds(), text.scroll_offset().y)
+        })
+    }
+
+    /// The lines begin at the left in every language, so in Arabic they begin beside the scrollbar.
+    #[gpui_kit::test]
+    fn a_text_box_has_its_lines_beside_a_scrollbar_at_the_left(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, text) = testing::open_window(cx, |window, cx| {
+            let lines = "a line\n".repeat(100);
+            let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).default_value(lines));
+            cx.new(|_| TextBox(state, Size::Medium))
+        });
+        visual.update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+        let (in_english, _) = lines_of(&text, &mut visual);
+        testing::mirror(&mut visual, true);
+        let (lines, top) = lines_of(&text, &mut visual);
+        assert_eq!((lines.left(), top), (in_english.left() + px(6.), px(0.)));
+        assert_eq!(lines.right(), in_english.right());
+        let area = Bounds::from_corners(point(px(1.), lines.top()), lines.bottom_right());
+        testing::press_at(&mut visual, testing::on_scrollbar(area, area.size.height - px(5.)), 1);
+        let (_, down) = lines_of(&text, &mut visual);
+        assert!(down < px(-1000.), "{down:?}");
+        testing::set_rtl(false);
+    }
+
+    /// Bug: with that room, an ordinary name was too long for one line of the box on its tile.
+    #[gpui_kit::test]
+    fn the_box_on_a_tile_has_room_for_a_scrollbar_only_once_it_scrolls(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, text) = testing::open_window(cx, |window, cx| {
+            let state = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 2)
+                    .default_value("two\nlines")
+            });
+            cx.new(|_| TextBox(state, Size::XSmall))
+        });
+        let (in_english, _) = lines_of(&text, &mut visual);
+        testing::mirror(&mut visual, true);
+        assert_eq!(lines_of(&text, &mut visual).0, in_english);
+        visual.update(|window, cx| {
+            let state = text.read(cx).0.clone();
+            state.update(cx, |state, cx| state.set_value("one\nmore\nline", window, cx));
+        });
+        assert_eq!(lines_of(&text, &mut visual).0.left(), in_english.left() + px(12.));
+        testing::set_rtl(false);
+    }
 }
 
 /// A line of text is whole, or has a tooltip with all of it.
 mod lines {
     use crate::kit::prelude::*;
-    use crate::kit::{first_lines_with, one_line_with};
+    use crate::kit::{breaks_at_folders, first_lines_with, one_line_with};
     use crate::testing;
+    use glint_model::cut::Cut as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::cell::RefCell;
@@ -789,6 +1117,43 @@ mod lines {
                 .child(line("wide", "Some words in a line", &self.wide))
                 .child(line("broken", "Some words\r\nin two lines", &self.broken))
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_path_goes_on_in_the_next_row_with_a_folder(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let visual = cx.add_empty_window();
+        let mut rows = |text: SharedString| {
+            visual.update(|window, _| {
+                let run = window.text_style().to_run(text.len());
+                let lines = window
+                    .text_system()
+                    .shape_text(text.clone(), px(10.), &[run], Some(px(120.)), None)
+                    .expect("the text can be laid out");
+                let line = lines.first().expect("one line");
+                let ends = line.wrap_boundaries().iter().map(|end| {
+                    let glyphs = &line.runs()[end.run_ix].glyphs;
+                    glyphs[end.glyph_ix].index
+                });
+                let mut from = 0;
+                let rows = ends.chain([text.len()]).map(|end| {
+                    let row = text.cut(from..end).to_owned();
+                    from = end;
+                    row
+                });
+                rows.collect::<Vec<_>>()
+            })
+        };
+        let path = r"C:\Users\Someone\Documents\Letters\Old";
+        let broken = rows(breaks_at_folders(path.into()));
+        assert!(broken.len() > 2, "{broken:?}");
+        let (_, ended) = broken.split_last().expect("the last row");
+        for row in ended {
+            assert!(row.ends_with("\\\u{200B}"), "{broken:?}");
+        }
+        assert_eq!(broken.concat().replace('\u{200B}', ""), path);
+        assert_eq!(breaks_at_folders("Copied 2 items".into()), "Copied 2 items");
     }
 
     #[gpui_kit::test]
@@ -925,6 +1290,7 @@ mod names_have_no_direction_controls {
             div()
                 .child(div().id("size").aria_label(drawn).test_support())
                 .child(Button::new("button").label("x").accessibility_label(drawn))
+                .child(div().id("line").aria_label("\u{200F}Glint متاح").test_support())
         }
     }
 
@@ -936,6 +1302,310 @@ mod names_have_no_direction_controls {
         visual.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find_all_by_label("3 ملفات · 1.5 KB").len(), 2);
+            assert_eq!(window.find_all_by_label("Glint متاح").len(), 1);
         });
+    }
+}
+
+/// Tab led to what was far under the edge, and nobody saw where the keyboard was.
+#[gpui_kit::test]
+fn a_list_goes_along_with_the_keyboard(cx: &mut gpui_kit::TestAppContext) {
+    /// Twenty rows of 40 pixels in a list of 200, under a button of its own.
+    struct Rows {
+        scroll: ScrollHandle,
+        over: FocusHandle,
+        each: Vec<FocusHandle>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let row = |(nth, handle): (usize, &FocusHandle)| {
+                div()
+                    .id(("row", nth))
+                    .track_focus(handle)
+                    .flex_none()
+                    .h(px(40.))
+                    .w_full()
+            };
+            let rows = self.each.iter().enumerate().map(row);
+            let list = col()
+                .id("rows")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .children(rows);
+            col()
+                .w(px(300.))
+                .h(px(240.))
+                .child(div().id("over").track_focus(&self.over).flex_none().h(px(40.)).w_full())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(follows_keyboard(&self.scroll, cx.entity_id(), list)),
+                )
+        }
+    }
+
+    let _guard = crate::testing::lock();
+    cx.update(crate::testing::init);
+    let (mut visual, view) = crate::testing::open_window(cx, |_, cx| {
+        let stop = |cx: &mut Context<Rows>| cx.focus_handle().tab_stop(true);
+        cx.new(|cx| Rows {
+            scroll: ScrollHandle::new(),
+            over: stop(cx),
+            each: (0..20).map(|_| stop(cx)).collect(),
+        })
+    });
+    let frames = |visual: &mut gpui_kit::VisualTestContext| crate::testing::frames(visual);
+    let at = |visual: &mut gpui_kit::VisualTestContext| view.read_with(visual, |view, _| -view.scroll.offset().y);
+    let gives = |visual: &mut gpui_kit::VisualTestContext, nth: Option<usize>| {
+        visual.update(|window, cx| {
+            let handle = view.read_with(cx, |view, _| nth.map_or(&view.over, |nth| &view.each[nth]).clone());
+            handle.focus(window, cx);
+        });
+        crate::testing::frames(visual);
+    };
+    // A press leaves what is pressed where it is.
+    crate::testing::press_at(&mut visual, gpui_kit::point(px(20.), px(20.)), 1);
+    gives(&mut visual, Some(4));
+    assert_eq!(at(&mut visual), px(0.));
+    // The keyboard: all of the row shows, and a little round it.
+    crate::testing::press(&mut visual, "tab");
+    frames(&mut visual);
+    let focused = |visual: &mut gpui_kit::VisualTestContext| {
+        visual.update(|window, cx| view.read(cx).each.iter().position(|row| row.is_focused(window)))
+    };
+    assert_eq!(focused(&mut visual), Some(5));
+    assert_eq!(at(&mut visual), px(48.));
+    gives(&mut visual, Some(19));
+    assert_eq!(at(&mut visual), px(600.), "there is no more under it");
+    gives(&mut visual, Some(3));
+    assert_eq!(at(&mut visual), px(112.));
+    // Whoever scrolls on is let go, and what is beside the list is no reason to scroll it.
+    view.read_with(&visual, |view, _| {
+        view.scroll.set_offset(gpui_kit::point(px(0.), px(-400.)));
+    });
+    visual.update(|window, _| window.refresh());
+    frames(&mut visual);
+    assert_eq!(at(&mut visual), px(400.));
+    gives(&mut visual, None);
+    assert_eq!(at(&mut visual), px(400.));
+}
+
+/// Text in several rows, as the vendored GPUI draws it.
+mod rows_of_text {
+    use crate::kit::prelude::*;
+    use crate::testing;
+    use glint_model::num::nearest_f32;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{HighlightStyle, StrikethroughStyle, TestAppContext, TextAlign, TextLayout, UnderlineStyle};
+    use std::time::Duration;
+
+    const WORDS: &str = "one two three four five six seven eight nine ten";
+
+    /// The words in a box that is too narrow for them, all in one style.
+    struct Words {
+        align: TextAlign,
+        style: HighlightStyle,
+        drawn: TextLayout,
+    }
+
+    impl Render for Words {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = StyledText::new(WORDS).with_highlights([(0..WORDS.len(), self.style)]);
+            self.drawn = text.layout().clone();
+            let words = div().w(px(100.)).text_size(px(10.)).child(text);
+            match self.align {
+                TextAlign::Left => words.text_left(),
+                TextAlign::Center => words.text_center(),
+                TextAlign::Right => words.text_right(),
+            }
+        }
+    }
+
+    /// The space at which a row was broken took room at its end, so rows at the right had a ragged edge. What was drawn
+    /// under them, through them or behind them went on in the next row from the box's left edge.
+    #[gpui_kit::test]
+    fn each_row_and_what_is_drawn_with_it_stands_where_its_words_do(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, view) = testing::open_window(cx, |_, cx| {
+            cx.new(|_| Words {
+                align: TextAlign::Left,
+                style: HighlightStyle::default(),
+                drawn: TextLayout::default(),
+            })
+        });
+        let under = HighlightStyle {
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let through = HighlightStyle {
+            strikethrough: Some(StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            }),
+            ..Default::default()
+        };
+        let behind = HighlightStyle {
+            background_color: Some(red()),
+            ..Default::default()
+        };
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+            for style in [under, through, behind] {
+                view.update(&mut visual, |view, cx| {
+                    (view.align, view.style) = (align, style);
+                    cx.notify();
+                });
+                testing::frames(&mut visual);
+                let drawn = view.read_with(&visual, |view, _| view.drawn.clone());
+                let wrapped = drawn.wrapped_text();
+                let rows = Vec::from_iter(wrapped.lines().map(str::trim_end));
+                assert_eq!(rows, ["one two three", "four five six", "seven eight", "nine ten"]);
+                let left = drawn.bounds().left();
+                let spans = visual.update(|window, _| {
+                    let scale = window.scale_factor();
+                    let lines = window.painted_underlines().into_iter().map(|line| line.bounds);
+                    let quads = window.painted_quads().into_iter();
+                    let filled = quads.filter(|quad| quad.background == red().into());
+                    let all = lines.chain(filled.map(|quad| quad.bounds));
+                    let spans = all.map(|bounds| {
+                        let side = |x: ScaledPixels| px(x.0 / scale) - left;
+                        (side(bounds.left()), side(bounds.right()))
+                    });
+                    Vec::from_iter(spans)
+                });
+                let expected = rows.iter().map(|row| {
+                    let width = px(nearest_f32(row.len()) * 6.);
+                    let free = px(100.) - width;
+                    let begin = match align {
+                        TextAlign::Left => px(0.),
+                        TextAlign::Center => free / 2.,
+                        TextAlign::Right => free,
+                    };
+                    (begin, begin + width)
+                });
+                assert_eq!(spans, Vec::from_iter(expected), "{align:?} {style:?}");
+            }
+        }
+    }
+
+    /// Something with a long tooltip.
+    struct Hinted;
+
+    impl Render for Hinted {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hint = SharedString::from(WORDS.repeat(5));
+            div()
+                .id("hinted")
+                .size(px(40.))
+                .tooltip(move |window, cx| tooltip(hint.clone(), window, cx))
+                .test_support()
+        }
+    }
+
+    /// It was one line, which ended beyond the window's edge.
+    #[gpui_kit::test]
+    fn a_long_tooltip_has_several_rows_and_fits_into_the_window(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, _) = testing::open_window(cx, |_, cx| cx.new(|_| Hinted));
+        for (window_width, widest) in [(px(1200.), px(500.)), (px(300.), px(280.))] {
+            visual.simulate_resize(size(window_width, px(600.)));
+            visual.simulate_mouse_move(point(px(200.), px(300.)), None, Modifiers::default());
+            testing::frames(&mut visual);
+            let quads = visual.update(|window, _| window.painted_quads().len());
+            visual.update(|window, cx| window.hover("hinted", cx));
+            visual.executor().advance_clock(Duration::from_secs(1));
+            testing::frames(&mut visual);
+            let hint = visual.update(|window, _| {
+                let scale = window.scale_factor();
+                let hint = window.painted_quads().into_iter().skip(quads).map(|quad| quad.bounds);
+                hint.reduce(|all, one| all.union(&one))
+                    .map(|bounds| bounds.map(|value| px(value.0 / scale)))
+            });
+            let hint = hint.expect("the tooltip is there");
+            assert!((widest / 2.0..=widest).contains(&hint.size.width), "{hint:?}");
+            assert!(hint.right() <= window_width, "{hint:?} in {window_width:?}");
+            assert!(hint.size.height > px(60.), "several rows: {hint:?}");
+        }
+    }
+}
+
+/// Hover styles that come and go, as those of options of which the chosen one has none.
+mod hover_styles {
+    use crate::kit::prelude::*;
+    use crate::testing;
+    use gpui_kit::TestAppContext;
+
+    /// Two options side by side. The one that isn't chosen is red under the pointer, and so is the line under its word.
+    struct Options {
+        chosen: usize,
+    }
+
+    impl Render for Options {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let option = |place: usize| {
+                let option = div().id(place).size(px(40.)).underline().child("one").test_support();
+                if place == self.chosen {
+                    option
+                } else {
+                    option.hover(|style| style.text_color(red()))
+                }
+            };
+            div().flex().child(option(0)).child(option(1))
+        }
+    }
+
+    /// The option chosen under the pointer has no hover style any more, and noted nothing when the pointer went on to
+    /// another. Once that one was chosen, it was drawn as hovered until the pointer moved again.
+    #[gpui_kit::test]
+    fn an_option_that_the_pointer_has_left_is_not_drawn_as_hovered(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, view) = testing::open_window(cx, |_, cx| cx.new(|_| Options { chosen: 1 }));
+        let mut hovered = Vec::new();
+        for (over, chosen) in [(0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] {
+            let at = testing::by_id(&mut visual, over).bounds().center();
+            visual.simulate_mouse_move(at, None, Modifiers::default());
+            testing::frames(&mut visual);
+            view.update(&mut visual, |view, cx| {
+                view.chosen = chosen;
+                cx.notify();
+            });
+            testing::frames(&mut visual);
+            let lines = visual.update(|window, _| window.painted_underlines());
+            hovered.push(lines.iter().filter(|line| line.color == red()).count());
+        }
+        assert_eq!(hovered, [1, 0, 1, 0, 1]);
+    }
+}
+
+/// The kit's own button, whose icon came after the label in Arabic.
+#[gpui_kit::test]
+fn a_button_is_read_from_the_side_that_its_text_is_read_from(cx: &mut gpui_kit::TestAppContext) {
+    struct Reads {
+        is_from_right: bool,
+    }
+    impl Render for Reads {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = Button::new("both")
+                .child(div().id("first").size(px(10.)).test_support())
+                .child(div().id("second").size(px(10.)).test_support());
+            let row = div().size_full().child(button);
+            if self.is_from_right { row.text_right() } else { row }
+        }
+    }
+
+    let _guard = crate::testing::lock();
+    cx.update(crate::testing::init);
+    for is_from_right in [false, true] {
+        let (_, visual) = cx.add_window_view(|_, _| Reads { is_from_right });
+        let mut left = |id| crate::testing::bounds_of(visual, id).left();
+        assert_eq!(left("second") < left("first"), is_from_right);
     }
 }

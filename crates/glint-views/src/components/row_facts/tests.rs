@@ -1,5 +1,5 @@
 use super::*;
-use crate::explorer::fake::{file, folder};
+use crate::explorer::fake::{FakeDisk, file, folder};
 use glint_core::media::MediaDetails;
 use glint_model::entries::attr;
 
@@ -184,6 +184,7 @@ fn tags_are(facts: &Entity<RowFacts>, cx: &mut TestAppContext, path: &str, wante
 
 #[gpui_kit::test]
 fn what_a_frame_asks_for_goes_out_together_and_is_asked_only_once(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[("C:\\x\\f0001.jpg", &["Red", "Work"])]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -214,6 +215,7 @@ fn what_a_frame_asks_for_goes_out_together_and_is_asked_only_once(cx: &mut TestA
 
 #[gpui_kit::test]
 fn a_long_ask_is_read_in_batches(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -227,6 +229,7 @@ fn a_long_ask_is_read_in_batches(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn tags_changed_are_read_again_and_the_old_dots_stay_until_then(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[("C:\\x\\f0000.jpg", &["Red"])]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -251,6 +254,7 @@ fn tags_changed_are_read_again_and_the_old_dots_stay_until_then(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn a_folder_listed_again_reads_its_tags_again(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -269,6 +273,7 @@ fn a_folder_listed_again_reads_its_tags_again(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_failed_read_says_nothing_and_is_asked_again_a_few_times(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[]);
     if let Ok(mut fails) = tags.fails.lock() {
         *fails = true;
@@ -307,6 +312,7 @@ fn a_failed_read_says_nothing_and_is_asked_again_a_few_times(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn a_short_marks_answer_leaves_the_paths_it_lacks_unread(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[("C:\\x\\f0000.jpg", &["Red"])]);
     if let Ok(mut short) = tags.short.lock() {
         *short = true;
@@ -324,6 +330,7 @@ fn a_short_marks_answer_leaves_the_paths_it_lacks_unread(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn a_failed_media_read_is_not_kept_as_saying_nothing_and_is_asked_again(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let said = facts(10, 20, 0.);
     let media = fake::Media::with(vec![("C:\\x\\f0000.jpg", said.clone())]);
     if let Ok(mut fails) = media.fails.lock() {
@@ -356,6 +363,7 @@ fn a_failed_media_read_is_not_kept_as_saying_nothing_and_is_asked_again(cx: &mut
 
 #[gpui_kit::test]
 fn a_file_that_changed_has_its_details_read_again(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let said = MediaFacts {
         width: Some(10),
         height: Some(20),
@@ -381,6 +389,7 @@ fn a_file_that_changed_has_its_details_read_again(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn only_the_latest_folders_are_kept(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -403,6 +412,7 @@ fn only_the_latest_folders_are_kept(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn items_in_archives_and_the_recycle_bin_are_never_asked_about(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -416,6 +426,7 @@ fn items_in_archives_and_the_recycle_bin_are_never_asked_about(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn the_menus_read_the_tags_the_rows_read(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let tags = fake::Tags::with(&[("C:\\x\\f0000.jpg", &["Red"]), ("C:\\x\\f0001.jpg", &["Red", "Blue"])]);
     let media = fake::Media::with(vec![]);
     let facts = app(cx, &tags, &media);
@@ -674,6 +685,136 @@ fn marks_among_gives_the_marks_read_by_path_in_lower_case_and_leaves_out_the_unr
     assert_eq!(got.get("c:\\x\\f0001.jpg"), Some(&red));
 }
 
+/// Whether the marks read for `path` in any folder are `wanted`.
+fn marks_anywhere_are(facts: &Entity<RowFacts>, cx: &mut TestAppContext, path: &str, wanted: &Marks) -> bool {
+    facts.read_with(cx, |f, _| f.marks_anywhere(path) == Some(wanted))
+}
+
+#[gpui_kit::test]
+fn of_what_several_folders_have_of_an_item_what_was_read_since_it_changed_counts(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (red, blue) = (marked(Some("Red"), &[], None), marked(Some("Blue"), &[], None));
+    let trip = "C:\\x\\trip";
+    let backend = fake::MarksBackend::with(&[(trip, red.clone())]);
+    let facts = marks_app(cx, &backend);
+    // Six searches found it.
+    let searches: Vec<String> = (0..6).map(|i| format!("find:{i}")).collect();
+    for search in &searches {
+        facts.update(cx, |f, cx| f.ask_tags_of(search, [trip], cx));
+    }
+    fake::settle(cx, |cx| {
+        facts.read_with(cx, |f, _| {
+            searches.iter().all(|search| f.marks_of(search, trip) == Some(&red))
+        })
+    });
+    backend.put(trip, blue.clone());
+    changed(cx, &["c:\\X\\Trip"]);
+    assert!(marks_anywhere_are(&facts, cx, trip, &red), "no blink");
+    // One of them is on screen, and then another that has no row of it there.
+    facts.update(cx, |f, cx| f.ask_tags_of("find:2", [trip], cx));
+    fake::settle(cx, |cx| marks_anywhere_are(&facts, cx, trip, &blue));
+    facts.update(cx, |f, cx| f.ask_tags_of("find:4", ["C:\\x\\notes"], cx));
+    fake::settle(cx, |cx| !facts.read_with(cx, |f, _| f.reading()));
+    assert!(marks_anywhere_are(&facts, cx, trip, &blue));
+}
+
+#[gpui_kit::test]
+fn a_folder_drawn_by_itself_has_the_marks_of_its_row_until_its_own_are_read(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (red, blue) = (marked(Some("Red"), &[], None), marked(Some("Blue"), &[], None));
+    let trip = "C:\\x\\trip";
+    let backend = fake::MarksBackend::with(&[(trip, red.clone())]);
+    let facts = marks_app(cx, &backend);
+    facts.update(cx, |f, cx| f.ask_tags_of(DIR, [trip], cx));
+    fake::settle(cx, |cx| marks_anywhere_are(&facts, cx, trip, &red));
+    // Another program changed them, and the folder it is in wasn't listed again.
+    backend.put(trip, blue.clone());
+    facts.update(cx, |f, cx| f.ask_by_itself(trip, cx));
+    assert!(marks_anywhere_are(&facts, cx, trip, &red));
+    fake::settle(cx, |cx| marks_anywhere_are(&facts, cx, trip, &blue));
+    let asked = backend.paths_read();
+    facts.update(cx, |f, cx| {
+        f.ask_by_itself(trip, cx);
+        f.ask_by_itself("\\\\nas\\media", cx);
+        assert!(!f.reading(), "read once, and never over the network");
+    });
+    assert_eq!(backend.paths_read(), asked);
+}
+
+#[gpui_kit::test]
+fn a_folder_shown_as_a_small_icon_is_read_once_and_wakes_no_disk(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (red, blue) = (marked(Some("Red"), &[], None), marked(Some("Blue"), &[], None));
+    let (trip, old) = ("C:\\x\\trip", "E:\\old");
+    let backend = fake::MarksBackend::with(&[(trip, red.clone()), (old, blue.clone())]);
+    let facts = marks_app(cx, &backend);
+    *backend.asleep.lock().unwrap() = Some('E');
+    let ask = |cx: &mut TestAppContext| {
+        facts.update(cx, |f, cx| {
+            for folder in [trip, old, "\\\\nas\\media"] {
+                f.ask_in_passing(folder, cx);
+            }
+        });
+        fake::settle(cx, |cx| !facts.read_with(cx, |f, _| f.reading()));
+    };
+    let is = |cx: &mut TestAppContext, path: &str, wanted: Option<&Marks>| {
+        facts.read_with(cx, |f, _| f.marks_in_passing(path) == wanted)
+    };
+    for _ in 0..5 {
+        ask(cx);
+        facts.update(cx, |f, cx| f.listed_again(BY_THEMSELVES, cx));
+    }
+    assert_eq!(backend.calls(), [[trip]]);
+    assert!(is(cx, trip, Some(&red)) && is(cx, old, None));
+    // What a list has read of the others counts.
+    facts.update(cx, |f, cx| f.ask_tags_of(DIR, [old, "\\\\nas\\media"], cx));
+    fake::settle(cx, |cx| is(cx, old, Some(&blue)));
+    // A label that changes is read again.
+    let calls = backend.calls().len();
+    backend.put(trip, blue.clone());
+    changed(cx, &[trip]);
+    ask(cx);
+    assert!(is(cx, trip, Some(&blue)));
+    assert_eq!(backend.calls()[calls..], [[trip]]);
+}
+
+#[gpui_kit::test]
+fn a_small_icon_follows_what_a_list_reads_and_the_drives(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (red, blue) = (marked(Some("Red"), &[], None), marked(Some("Blue"), &[], None));
+    let trip = "E:\\trip";
+    let backend = fake::MarksBackend::with(&[]);
+    cx.update(|cx| explorer::init_with(cx, FakeDisk::new().source()));
+    let facts = marks_app(cx, &backend);
+    let ask = |cx: &mut TestAppContext| {
+        facts.update(cx, |f, cx| f.ask_in_passing(trip, cx));
+        fake::settle(cx, |cx| !facts.read_with(cx, |f, _| f.reading()));
+    };
+    let is = |cx: &mut TestAppContext, wanted: &Marks| {
+        facts.read_with(cx, |f, _| {
+            f.marks_in_passing(trip) == Some(wanted) && f.marks_anywhere(trip) == Some(wanted)
+        })
+    };
+    // The stick isn't in yet.
+    ask(cx);
+    assert!(is(cx, &Marks::default()));
+    // It is now, and a list shows what is on it.
+    backend.put(trip, red.clone());
+    facts.update(cx, |f, cx| f.ask_tags_of(DIR, ["e:\\Trip", trip], cx));
+    fake::settle(cx, |cx| is(cx, &red));
+    ask(cx);
+    assert!(is(cx, &red));
+    // With no list there the drives say so.
+    backend.put(trip, blue.clone());
+    ask(cx);
+    assert!(is(cx, &red), "it isn't read each time");
+    cx.update(|cx| {
+        explorer::explorer(cx).update(cx, |_, cx| cx.emit(ExplorerEvent::DrivesChanged));
+    });
+    ask(cx);
+    assert!(is(cx, &blue));
+}
+
 /// `count` photos of a folder, and what has no details or is not read where it is listed: a text file, a folder named
 /// like a photo, a photo inside an archive and one in the Recycle Bin.
 fn photos_and_others(count: usize) -> Vec<FileEntry> {
@@ -699,6 +840,7 @@ fn has_all_media(facts: &Entity<RowFacts>, cx: &mut TestAppContext) -> bool {
 fn ask_all_media_reads_every_photo_once_says_when_all_landed_and_reads_a_file_again_only_when_it_changed(
     cx: &mut TestAppContext,
 ) {
+    let _guard = testing::lock();
     let wide = facts(4000, 3000, 0.);
     let media = fake::Media::with(vec![("C:\\x\\f0699.jpg", wide.clone())]);
     let facts = app(cx, &fake::Tags::with(&[]), &media);
@@ -751,6 +893,7 @@ fn ask_all_media_reads_every_photo_once_says_when_all_landed_and_reads_a_file_ag
 
 #[gpui_kit::test]
 fn a_folder_read_whole_for_its_media_keeps_more_than_most_per_folder_reads(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
     let (first, last) = ("C:\\x\\f0000.jpg", format!("C:\\x\\f{:04}.jpg", MOST_PER_FOLDER + 99));
     let media = fake::Media::with(vec![(first, facts(1, 1, 0.)), (&last, facts(2, 2, 0.))]);
     let facts = app(cx, &fake::Tags::with(&[]), &media);

@@ -1,10 +1,11 @@
 //! The body of the grid: the tiles in their rows, the pointer listeners over them and the marquee.
 
 use super::{
-    Context, DispatchPhase, FileGrid, FileGridEvent, HitboxBehavior, InteractiveElement, IntoElement, Measured,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuf, PinchEvent, Pixels, Point, Rc, Role,
-    ScrollEvent, ScrollableElement, SortScope, StatefulInteractiveElement, Styled, TestSupportExt, Window, autoscroll,
-    canvas, div, empty, px, settle, t, theme, tile, uniform_list,
+    Context, DispatchPhase, FileGrid, FileGridEvent, FluentBuilder as _, HitboxBehavior, InteractiveElement,
+    IntoElement, Measured, MouseButton, MouseMoveEvent, MouseUpEvent, NameClick, ParentElement, PathBuf, PinchEvent,
+    Pixels, Point, Rc, Role, ScrollEvent, ScrollableElement, SortKey, StatefulInteractiveElement, Styled,
+    TestSupportExt, Thumb, Window, autoscroll, canvas, div, empty, px, saturating_usize, settle, theme, tile,
+    uniform_list,
 };
 use crate::components::file_list::gone;
 use crate::i18n;
@@ -14,31 +15,35 @@ impl FileGrid {
     pub(super) fn body(
         &self,
         frame: &Rc<tile::Frame>,
-        scope: SortScope,
         empty: Option<empty::Empty>,
         m: &Measured,
-        tokens: &theme::Tokens,
+        by: SortKey,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let thumb = Thumb::of(&self.scroll, window, cx);
+        let lines = |pixels: f32| saturating_usize(pixels / m.layout.row_height).saturating_mul(m.cols);
+        let (first, page) = (lines(self.scroll_top()), lines(m.body_height).max(m.cols));
+        let whereabouts = thumb.label(&frame.rows, first, page, by, cx);
+        let scope = frame.place;
         let list = uniform_list("file-grid-rows", m.line_count, {
             let frame = frame.clone();
             move |range, window, cx| tile::rows_in(&frame, range, window, cx)
         })
         .track_scroll(&self.scroll)
         .size_full()
-        .pr(px(m.gutter));
+        .map(|list| {
+            if i18n::is_rtl() {
+                list.pl(px(m.gutter))
+            } else {
+                list.pr(px(m.gutter))
+            }
+        });
         // How a folder's tiles arrive is the pane's stage's to say (`crate::stage`): into a folder, out of one. A
         // change of their size is the grid's own: only the tiles zoom, under a header that stays.
         let list = div().size_full().relative().child(self.gone(frame)).child(list);
         let list = crate::stage::stage(&self.zooming, self.zoom_cue.clone(), list);
 
-        let name = if scope.in_search {
-            t!("Search results")
-        } else if scope.recycled() {
-            t!("Recycle Bin")
-        } else {
-            t!("Files")
-        };
         div()
             .id("file-grid-body")
             .test_support()
@@ -49,7 +54,8 @@ impl FileGrid {
                 div()
                     .id("file-grid")
                     .role(Role::ListBox)
-                    .aria_label(name)
+                    .aria_label(scope.name())
+                    .aria_size_of_set(frame.rows.len())
                     .test_support()
                     .size_full()
                     .on_mouse_down(MouseButton::Left, cx.listener(FileGrid::background_down))
@@ -65,12 +71,14 @@ impl FileGrid {
                     )
                     .child(list),
             )
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(&thumb)
+            .children(whereabouts)
+            .child(self.type_ahead.clone())
             .children(empty.map(|empty| {
                 let tab = self.explorer.read(cx).pane_tab_id(self.pane);
                 div().absolute().inset_0().child(empty::view(&empty, tab, cx))
             }))
-            .children(self.marquee_rect(tokens))
+            .children(self.marquee_rect(theme::tokens(cx)))
             .child(self.taps(m.width, m.body_height, cx))
             // The middle button's scrolling: its mark, and the window's pointer while it lasts.
             .children(
@@ -140,6 +148,7 @@ impl FileGrid {
         let view = cx.entity().downgrade();
         let body = self.body.clone();
         let busy = self.busy.clone();
+        let name_click = self.name_click.clone();
         canvas(
             // Where the zoom is the grid's: not under what is drawn in front of it (Quick Look, a menu).
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -154,6 +163,7 @@ impl FileGrid {
                         view.update(cx, |_, cx| cx.notify()).ok();
                     });
                 }
+                NameClick::hear_presses(&name_click, window);
                 let moved = view.clone();
                 let moving = busy.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -163,9 +173,11 @@ impl FileGrid {
                 });
                 let released = view.clone();
                 let pressing = busy.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && pressing.get() {
-                        released.update(cx, |this, cx| this.pointer_released(event, cx)).ok();
+                        released
+                            .update(cx, |this, cx| this.pointer_released(event, window, cx))
+                            .ok();
                     }
                 });
                 let (wheeled, grid) = (view.clone(), hitbox.id);

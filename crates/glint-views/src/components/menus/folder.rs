@@ -11,16 +11,18 @@ use super::event::MenuEvent;
 use super::item::{closed_note, open_in_menu, read_only_note, shared_note};
 use super::kinds::on_a_drive;
 use super::spec::{Command, Entry, Node, Task, separator, visible_items, when};
-use super::{NoCleanup, custom, quick, why_not_clean_up};
-use crate::explorer::{NoAccess, TabId};
+use super::{NoCleanup, custom, plugins, quick, why_not_clean_up};
+use crate::components::disk_usage;
+use crate::components::sidebar::pins::moves_to;
+use crate::explorer::{NoAccess, Tab, TabId};
 use crate::kit::prelude::*;
 use crate::{i18n, notices, t};
 use glint_model::custom::Menu;
 use glint_model::entries::{InArchive, Sort, SortKey};
+use glint_model::format::plural_sentence;
 use glint_model::grid::{TILE_SIZES, TileSize};
 use glint_model::groups::{GROUP_BYS, GroupBy};
 use glint_model::location::Location;
-use glint_model::paths::is_folder_path;
 use glint_model::sidebar::{SidebarPart, SidebarSection};
 use glint_model::store::ViewMode;
 use std::path::{Path, PathBuf};
@@ -40,6 +42,8 @@ pub struct FolderView {
     pub tab: Option<TabId>,
     /// In the Recycle Bin: "Restore all items" or "Restore the N items shown", and the paths it restores.
     pub restore_shown: Option<(SharedString, Vec<PathBuf>)>,
+    /// How many items that were selected before can be again.
+    pub can_reselect: Option<usize>,
     /// How the folder is shown now: what View, Sort by and Group by tick.
     pub look: Look,
 }
@@ -83,7 +87,7 @@ pub struct Connection {
 /// What the folder menu reads besides the folder.
 #[derive(Clone, Debug, Default)]
 pub struct FolderCtx {
-    /// The pinned folders.
+    /// What is pinned to the sidebar, folders and files.
     pub pinned: Vec<Location>,
     /// The folder is open in a pane (`current`), with what is known of it.
     pub view: Option<FolderView>,
@@ -97,6 +101,8 @@ pub struct FolderCtx {
     pub seat: SidebarSeat,
     /// The pane that the folder can be opened beside, in the same tab: the active one.
     pub beside: Option<usize>,
+    /// The drive's name, when the folder is the top of one that can be ejected.
+    pub eject: Option<SharedString>,
 }
 
 /// Where in the sidebar a place is, for what its menu can do with it there.
@@ -192,9 +198,18 @@ impl<'a> Facts<'a> {
         self.shut.is_some_and(|shut| shut.can_get)
     }
 
-    /// The folder can be read as one on a disk: it isn't in an archive or a server's list of shares, and Windows lets
-    /// the account in.
+    /// The folder can be read as one on a disk: it isn't a place such as Recent and the Gallery, in an archive or a
+    /// server's list of shares, and Windows lets the account in.
     fn reads(&self) -> bool {
+        self.is_folder() && self.can_search()
+    }
+
+    /// Whether there is a folder that something can be put in, and that has a path.
+    fn is_folder(&self) -> bool {
+        self.place.is_folder_path()
+    }
+
+    fn can_search(&self) -> bool {
         !self.in_archive && !self.is_shut() && self.server.is_none()
     }
 
@@ -221,7 +236,7 @@ fn why_shut() -> SharedString {
 }
 
 /// Why what is about the folder waits while a search's results are shown in its place.
-fn why_find() -> SharedString {
+pub(super) fn why_find() -> SharedString {
     t!("Not while a search's results are shown")
 }
 
@@ -242,6 +257,10 @@ pub fn folder_menu(place: &Location, current: bool, c: &FolderCtx) -> Vec<Node> 
     let folder = place.text();
     if place.is_recycle_bin() {
         return recycle_bin_menu(place, current, c, view);
+    }
+
+    if place.plugin_place().is_some() {
+        return page_menu(place, current, c);
     }
 
     let f = Facts::new(place, &folder, current, c, view);
@@ -298,14 +317,8 @@ fn move_pin_rows(place: &Location, seat: &SidebarSeat) -> [Option<Node>; 3] {
         Some(Entry::task(label, icon, Task::MovePin { place, target }).node())
     };
     let elsewhere = seat.elsewhere.and_then(|section| {
-        let label = match section {
-            SidebarSection::QuickAccess => t!("Move to Quick access"),
-            SidebarSection::Pinned => t!("Move to Pinned"),
-            SidebarSection::Network => t!("Move to Network"),
-            _ => return None,
-        };
         let place = place.clone();
-        Some(Entry::task(label, IconName::PanelLeft, Task::PutPin { place, section }).node())
+        Some(Entry::task(moves_to(section)?, IconName::PanelLeft, Task::PutPin { place, section }).node())
     });
     [
         row(t!("Move up in sidebar"), IconName::ArrowUp, &seat.above),
@@ -340,9 +353,32 @@ fn select_all_entry(disabled: bool) -> Entry {
         .disabled_because(disabled, Some(&why_shut()))
 }
 
+/// How many items can be selected again in `tab`, for this menu and the palette. Over the disk usage map none can.
+pub(crate) fn can_reselect(tab: &Tab, cx: &App) -> Option<usize> {
+    tab.can_reselect().filter(|_| !disk_usage::visible(cx, tab.id))
+}
+
+/// The row that selects again what a click or a key dropped, while there is something to select again.
+fn reselect_row(view: Option<&FolderView>) -> Option<Node> {
+    let label = reselect_label(view?.can_reselect?);
+    Some(Entry::command(label, IconName::ListChecks, Command::Reselect).node())
+}
+
+/// The name of the command that selects `count` items again, here and in the palette.
+pub(crate) fn reselect_label(count: usize) -> SharedString {
+    plural_sentence(count, "Select {n} item again", "Select {n} items again", &[]).into()
+}
+
 fn undo_entry(c: &FolderCtx) -> Entry {
     Entry::command(undo_label(&c.data), IconName::Undo2, Command::Undo)
         .disabled_because(c.data.undo.is_none(), Some(&t!("Nothing to undo")))
+}
+
+/// "Redo · Moved 3 items", while there is something that Undo took back.
+fn redo_entry(c: &FolderCtx) -> Option<Entry> {
+    let done = notices::undo::done(c.data.redo.as_ref()?);
+    let label = i18n::join(&[t!("Redo"), done], i18n::Separator::Dot);
+    Some(Entry::command(label.into(), IconName::Redo2, Command::Redo))
 }
 
 /// A Windows share's connection (at its own path, read and write): edited and removed from its top's menu.
@@ -367,7 +403,9 @@ fn recycle_bin_menu(place: &Location, current: bool, c: &FolderCtx, view: Option
             .node()
         }),
         when(current && view.is_some(), || Node::Item(select_all_entry(false))),
+        reselect_row(view),
         when(current, || Node::Item(undo_entry(c))),
+        redo_entry(c).filter(|_| current).map(Entry::node),
         when(current, || Node::Item(refresh_entry())),
         Some(separator()),
         Some(
@@ -379,18 +417,40 @@ fn recycle_bin_menu(place: &Location, current: bool, c: &FolderCtx, view: Option
     visible_items(m.into_iter().flatten().collect())
 }
 
+/// The menu of a plugin's page: of the one that a tab shows, or of its place in the sidebar.
+fn page_menu(place: &Location, current: bool, c: &FolderCtx) -> Vec<Node> {
+    if current {
+        return vec![refresh_entry().node()];
+    }
+    let rows = [
+        Some(open_entry(place).node()),
+        Some(open_in_new_tab_entry(place).node()),
+        beside_row(place, c),
+        hide_row(c.seat.part.as_ref()),
+    ];
+    rows.into_iter().flatten().collect()
+}
+
+/// Opens the place in the same tab, beside the pane that has the keyboard.
+fn beside_row(place: &Location, c: &FolderCtx) -> Option<Node> {
+    let from = c.beside?;
+    let paths = vec![place.clone()];
+    let task = Task::OpenSideBySide { paths, from };
+    Some(Entry::task(t!("Open side by side"), IconName::Columns2, task).node())
+}
+
 impl Facts<'_> {
     /// The folder's path, every unit of it, for what acts on the folder itself.
     fn folder_path(&self) -> PathBuf {
         self.place.to_path_buf()
     }
 
-    /// The strip: Paste, Undo, Copy path, Pin and Refresh.
+    /// The strip: Paste, Undo, Redo, Copy path, Pin and Refresh.
     fn strip_entries(&self) -> Vec<Entry> {
         let Facts { folder, current, c, .. } = *self;
         let (pinned, why_not) = (self.pinned(), self.why_not());
         let mut strip: Vec<Entry> = Vec::new();
-        strip.push(
+        let paste = || {
             if current {
                 Entry::command(t!("Paste"), IconName::ClipboardPaste, Command::Paste)
             } else {
@@ -402,12 +462,17 @@ impl Facts<'_> {
                     },
                 )
             }
-            .disabled_because(why_not.is_some(), why_not.as_ref()),
-        );
+        };
+        if self.is_folder() {
+            strip.push(paste().disabled_because(why_not.is_some(), why_not.as_ref()));
+        }
         if current {
             strip.push(undo_entry(c));
+            strip.extend(redo_entry(c));
         }
-        strip.push(copy_path_entry(folder));
+        if self.is_folder() {
+            strip.push(copy_path_entry(folder));
+        }
         // A Windows share's connection is in the sidebar already: its top has no pin.
         if c.remote.is_none() {
             strip.push(pin_entry(pinned, self.place));
@@ -429,10 +494,10 @@ impl Facts<'_> {
             ..
         } = *self;
         let (pinned, unlisted, can_get) = (self.pinned(), self.unlisted(), self.can_get());
-        let why_not = self.why_not();
-        let new_menu = when(current, || Node::Menu {
+        let (takes, why_not) = (current && self.is_folder(), self.why_not());
+        let new_menu = when(takes, || Node::Menu {
             label: t!("New"),
-            icon: Some(IconName::FilePlus),
+            icon: Some(IconName::FilePlus.into()),
             disabled: why_not.is_some(),
             items: new_items(folder, &c.data),
         });
@@ -448,16 +513,11 @@ impl Facts<'_> {
             when(can_get, || Node::Separator),
             when(!current, || Node::Item(open_entry(place))),
             when(!current, || Node::Item(open_in_new_tab_entry(place))),
-            c.beside.filter(|_| !current).map(|from| {
-                Entry::task(
-                    t!("Open side by side"),
-                    IconName::Columns2,
-                    Task::OpenSideBySide {
-                        paths: vec![place.clone()],
-                        from,
-                    },
-                )
-                .node()
+            (!current).then(|| beside_row(place, c)).flatten(),
+            c.eject.clone().filter(|_| !current).map(|name| {
+                let label = t!("Safely eject {name}", name = name.clone());
+                let drive = place.clone();
+                Entry::task(label, IconName::Unplug, Task::Eject { drive, name }).node()
             }),
             name_pin_row(pinned, current, place),
             hide_row(c.seat.part.as_ref()),
@@ -467,25 +527,27 @@ impl Facts<'_> {
             connection_row(c, t!("Remove the connection…"), IconName::Trash, |id| {
                 MenuEvent::RemoveConnection { id }
             }),
-            when(current, || {
+            when(takes, || {
                 Node::Item(
                     Entry::command(t!("New folder"), IconName::FolderPlus, Command::NewFolder)
                         .disabled_because(why_not.is_some(), why_not.as_ref()),
                 )
             }),
             new_menu,
-            when(current && c.files_on_clipboard, || {
+            when(takes && c.files_on_clipboard, || {
                 Node::Item(
                     Entry::command(t!("Paste"), IconName::ClipboardPaste, Command::Paste)
                         .disabled_because(why_not.is_some(), why_not.as_ref()),
                 )
             }),
             when(current && view.is_some(), || Node::Item(select_all_entry(unlisted))),
+            reselect_row(view),
             Some(separator()),
         ]
     }
 
-    /// The rows after the view menus: Terminal and the commands the person added, then Search here and Folder sizes.
+    /// The rows after the view menus: Terminal, the commands the person added and those of plugins, then Search here and
+    /// Folder sizes.
     fn place_rows(&self, m: &mut Vec<Option<Node>>) {
         let Facts {
             place,
@@ -504,15 +566,20 @@ impl Facts<'_> {
                 Task::OpenTerminal(place.clone()),
             ))
         }));
-        // Recent and the Gallery are places with no folder for a program to start in.
-        if reads && place.is_folder_path() {
-            let rows = custom::rows(&c.data.custom, Menu::Folder, || custom::folder(self.folder_path()));
+        if reads {
+            let targets = || custom::folder(self.folder_path());
+            let mut rows = custom::rows(&c.data.custom, Menu::Folder, targets);
+            rows.extend(plugins::rows(
+                &c.data.plugins,
+                plugins::in_folder_menu(&c.data.around),
+                targets,
+            ));
             if !rows.is_empty() {
                 m.extend(rows);
                 m.push(Some(separator()));
             }
         }
-        m.push(when(reads, || {
+        m.push(when(self.can_search(), || {
             Node::Item(Entry::ask(
                 t!("Search here"),
                 IconName::Search,
@@ -521,7 +588,7 @@ impl Facts<'_> {
                 },
             ))
         }));
-        m.push(when(current && server.is_none(), || {
+        m.push(when(current && self.is_folder() && server.is_none(), || {
             let why = if unlisted { why_shut() } else { why_find() };
             Node::Item(
                 Entry::ask(t!("Folder sizes"), IconName::HardDrive, MenuEvent::FolderSizes)
@@ -588,7 +655,7 @@ impl Facts<'_> {
             open_in_menu(Path::new(&*place.os_text()), &c.data)
         }));
         more.push(Some(separator()));
-        more.push(when(current, || {
+        more.push(when(current && self.is_folder(), || {
             Node::Item(
                 Entry::ask(
                     t!("Paste with the copy queue"),
@@ -600,7 +667,7 @@ impl Facts<'_> {
                 .disabled_because(why_not.is_some(), why_not.as_ref()),
             )
         }));
-        more.push(when(c.files_on_clipboard, || {
+        more.push(when(self.is_folder() && c.files_on_clipboard, || {
             Node::Item(
                 Entry::ask(
                     t!("Paste as link"),
@@ -622,8 +689,7 @@ impl Facts<'_> {
     fn history_rows(&self, more: &mut Vec<Option<Node>>) {
         let folder = self.folder;
         let reads = self.reads();
-        let folder_path = is_folder_path(folder);
-        more.push(when(reads && folder_path, || {
+        more.push(when(reads, || {
             Node::Item(Entry::ask(
                 t!("Time Machine scrubber"),
                 IconName::RotateCcwClock,
@@ -676,7 +742,7 @@ impl Facts<'_> {
             server,
             ..
         } = *self;
-        m.push(when(server.is_none(), || {
+        m.push(when(self.is_folder() && server.is_none(), || {
             if let Some(archive) = archive {
                 Entry::task(
                     t!("Archive properties"),
@@ -752,7 +818,7 @@ fn view_menu(look: &Look) -> Node {
         }
     }
     items.push(Some(separator()));
-    items.push(choice(t!("Show hidden files"), Command::ToggleHidden, look.hidden));
+    items.push(choice(t!("Show hidden items"), Command::ToggleHidden, look.hidden));
     items.push(choice(t!("Preview pane"), Command::TogglePreview, look.preview));
     Node::menu(t!("View"), IconName::LayoutGrid, items)
 }

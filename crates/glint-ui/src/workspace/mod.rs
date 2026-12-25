@@ -13,10 +13,17 @@ mod chrome;
 mod commands;
 mod dialog;
 #[cfg(test)]
+mod gallery_tests;
+#[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod pane_tests;
+#[cfg(test)]
+mod plugin_tests;
 #[cfg(test)]
 mod tests;
 
+use crate::art::FilesAt;
 use crate::components::address_bar::AddressBar;
 use crate::components::answer_bar;
 use crate::components::columns_view::ColumnsView;
@@ -28,31 +35,35 @@ use crate::components::file_grid::FileGrid;
 use crate::components::file_list::DragFromArchive;
 use crate::components::file_list::FileList;
 use crate::components::frequent_folders::{FrequentFolders, FrequentFoldersEvent};
-use crate::components::gallery_months::GalleryMonths;
+use crate::components::gallery_months::{GalleryMonths, GalleryMonthsEvent};
 use crate::components::hop::HopOverlay;
 use crate::components::menus::MenuHost;
 use crate::components::mosaic::MosaicHand;
 use crate::components::pane_bars::PaneBars;
 use crate::components::pane_head::PaneHead;
 use crate::components::pane_path::PanePath;
+use crate::components::places::KnownPlace;
+use crate::components::plugin_pages::PluginPages;
 use crate::components::preview::{self, PreviewPane};
 use crate::components::readme::{self, ReadmeCard};
 use crate::components::shown::{Shown, shown_in};
 use crate::components::sidebar::Sidebar;
 use crate::components::status_bar::StatusBar;
 use crate::components::tab_strip::{TabStrip, menu as tab_menu};
+use crate::components::theme_gallery::Presses;
 use crate::components::this_pc::ThisPc;
 use crate::components::time_machine::{self, TimeMachineView};
-use crate::explorer::{self, ExplorerEvent};
+use crate::explorer::{self, ArchiveNotice, BusyEvent, ExplorerEvent, OpNotice};
+use crate::frame::Frame;
 use crate::kit::prelude::*;
-use crate::platform::dragdrop;
+use crate::platform::{dragdrop, drive_events};
 use crate::{core_bridge, dialogs, interface_size, notices, stage, state, theme};
 use glint_model::entries::FileEntry;
 use glint_model::mosaic::Mosaic;
+use glint_model::num::nearest_f32;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
 
 pub(crate) use crate::core_bridge::MAIN;
 
@@ -89,18 +100,6 @@ const SIDEBAR_GRIP: Pixels = px(8.);
 const SIDEBAR_GRIP_PILL: Size<Pixels> = size(px(2.), px(40.));
 /// How long the window's light takes to turn to another place's color.
 const LIGHT_TURNS_IN: std::time::Duration = std::time::Duration::from_millis(700);
-
-/// The light behind the window (see [`crate::art::aurora`]): the hue of the place shown, and while it turns, the
-/// hue it is leaving.
-#[derive(Clone, Copy, Debug, Default)]
-struct Light {
-    /// None until the first frame.
-    hue: Option<f32>,
-    from: Option<f32>,
-    /// Counts the turns, so each one's fade is its own animation.
-    turn: usize,
-    turned_at: Option<Instant>,
-}
 
 /// What a pane showed at the last frame: when it changes, the pane's stage flies from the one to the other.
 #[derive(Clone, Debug, PartialEq)]
@@ -237,22 +236,35 @@ pub(crate) struct Workspace {
     panes: Vec<PaneSlot>,
     /// What they were at the last frame.
     tiled: Tiled,
+    /// The pages of plugins that tabs are at, whichever pane those are in.
+    plugin_pages: Entity<PluginPages>,
     /// The commands' island over the middle of the dock.
     command_bar: Entity<CommandBar>,
     /// The sidebar's width, as dragged (within [`SIDEBAR`]); it starts at [`SIDEBAR_START`].
     sidebar_width: Pixels,
     /// While the sidebar's edge is held: where the pointer was pressed and the width then.
     sidebar_drag: Option<(Pixels, Pixels)>,
-    /// The light behind the window: the hue it has, and the one it is leaving.
-    light: Light,
+    /// The sidebar while it opens on hover.
+    slim: chrome::SlimRail,
+    /// The light behind the window: the one it has, and the one it is leaving.
+    light: chrome::Light,
     /// The known folder the active pane's folder is in, which colors the light.
-    known_place: chrome::KnownPlace,
+    known_place: KnownPlace,
     /// Whether the bar was last told folder sizes are being measured.
     sizing: bool,
+    /// The Theme Studio at the window's end, while it is open.
+    docked: Option<chrome::Docked>,
+    /// Such pages that were closed while an agent was at work for them, and go on out of sight.
+    aside: Vec<chrome::Docked>,
+    /// How wide that is.
+    docked_wide: chrome::Wide,
+    /// The gallery of themes over all of the window, while it is open.
+    gallery: Option<chrome::Gallery>,
+    /// What is pressed since the window has the place of the gallery again: the files aren't what the second press of a
+    /// double click on something in that was meant for.
+    presses: Option<Presses>,
     /// The app's own menu opened from Glint's logo mark.
     mark_menu: Option<tab_menu::Popup>,
-    /// When the mark menu last dismissed, so clicking its trigger closes it cleanly instead of reopening.
-    mark_dismissed: Option<Instant>,
     /// Where the mark sits, for anchoring its menu under it.
     mark_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// How two panes share their room as Settings last had it, to tell when something else changes it there: a
@@ -262,7 +274,11 @@ pub(crate) struct Workspace {
     mosaic: MosaicHand,
     /// Which of the panes beside the files arrive.
     beside: Beside,
+    /// Where the files are on their sheet, as what is stuck on that under them goes by it.
+    files_at: FilesAt,
     active_line: ActiveLine,
+    /// The frame Windows draws round the window.
+    frame: Option<Frame>,
     /// The strip and the rest of what the window has of its own while it answers another program's file dialog.
     dialog: Option<dialog::ForDialog>,
     /// Files dragged over the window from File Explorer and other apps arrive here, as long as it lives
@@ -282,17 +298,26 @@ impl Workspace {
     /// Builds the window's views, their wiring, and the window's place in core's window list.
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
-        // Windows switched between light and dark: the "System" theme follows it.
-        subscriptions.push(window.observe_window_appearance(|_, cx| theme::on_appearance_changed(cx)));
-        // The theme changed (the setting, Windows' accent, Mica): the window's material follows, and it redraws.
-        subscriptions.push(cx.observe_global_in::<theme::GlintTheme>(window, |_, window, cx| {
+        // Windows switched between light and dark: the "System" theme follows it, and so would the material behind the window,
+        // whatever the theme is.
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            theme::on_appearance_changed(cx);
+            this.frame = None;
+            this.follow_frame(window, cx);
+        }));
+        // The theme changed (the setting, Windows' accent, Mica): the window's material and frame follow, and it redraws.
+        subscriptions.push(cx.observe_global_in::<theme::GlintTheme>(window, |this, window, cx| {
             window.set_background_appearance(theme::window_background(cx));
+            this.follow_frame(window, cx);
             cx.notify();
         }));
 
         core_bridge::register_window(cx, MAIN, window);
         // Leaving core's window list when this view goes away with its window.
         subscriptions.push(cx.on_release(|_, cx| core_bridge::unregister_window(cx, MAIN)));
+        if let Some(hwnd) = core_bridge::hwnd_of(window) {
+            drive_events::follow(hwnd, &explorer::explorer(cx), cx);
+        }
 
         let tabs = cx.new(|cx| TabStrip::new(window, cx));
         let address = cx.new(|cx| AddressBar::new(window, cx));
@@ -302,6 +327,8 @@ impl Workspace {
         let menus = cx.new(MenuHost::new);
         let hop = cx.new(|cx| HopOverlay::new(window, cx));
         let first = Self::build_pane(0, window, cx);
+        // Before the window follows the explorer itself, so that a tab that comes to a page has it by then.
+        let plugin_pages = cx.new(|cx| PluginPages::new(window, cx));
         let command_bar = cx.new(|cx| CommandBar::new(window, cx));
         // In the dock the status bar's words are at the island's two sides: it leaves them room.
         command_bar.update(cx, |bar, cx| bar.set_side_room(DOCK_SIDE_ROOM, cx));
@@ -338,18 +365,28 @@ impl Workspace {
                 ..PaneSlot::default()
             }],
             tiled: Tiled::default(),
+            plugin_pages,
             command_bar,
-            sidebar_width: SIDEBAR_START,
+            sidebar_width: state::settings(cx).sidebar_width.map_or(SIDEBAR_START, |width| {
+                px(nearest_f32(width)).clamp(SIDEBAR.start, SIDEBAR.end)
+            }),
             sidebar_drag: None,
-            light: Light::default(),
-            known_place: chrome::KnownPlace::default(),
+            slim: chrome::SlimRail::default(),
+            light: chrome::Light::default(),
+            frame: None,
+            known_place: KnownPlace::default(),
             sizing: false,
+            docked: None,
+            aside: Vec::new(),
+            docked_wide: chrome::Wide::default(),
+            gallery: None,
+            presses: None,
             mark_menu: None,
-            mark_dismissed: None,
             mark_bounds: Rc::default(),
             dual_split_seen: state::settings(cx).dual_split,
             mosaic: MosaicHand::default(),
             active_line: ActiveLine::default(),
+            files_at: FilesAt::default(),
             beside: Beside {
                 preview_wanted: state::settings(cx).preview.show_preview_pane,
                 preview_in_sidebar: preview::is_in_sidebar(cx),
@@ -364,7 +401,20 @@ impl Workspace {
         explorer::explorer(cx).update(cx, |explorer, cx| explorer.set_first_share(split, cx));
         // A session restored with several panes shows them from the first frame.
         this.keep_panes(window, cx);
+        this.follow_frame(window, cx);
+        this.keep_notices_clear(cx);
         this
+    }
+
+    /// Gives the window the frame that goes with the theme, when it has another.
+    fn follow_frame(&mut self, window: &Window, cx: &App) {
+        let frame = Frame::of(cx);
+        if self.frame != Some(frame) {
+            self.frame = Some(frame);
+            if let Some(hwnd) = core_bridge::hwnd_of(window) {
+                frame.give(hwnd);
+            }
+        }
     }
 
     /// Redraws or re-lays out the window when state that other parts of the app own changes: the updater, the
@@ -380,25 +430,42 @@ impl Workspace {
         subscriptions.push(cx.observe_in(&usage, window, |this, _, window, cx| this.follow_panes(window, cx)));
         let tm = time_machine::shared(cx);
         subscriptions.push(cx.observe_in(&tm, window, |this, _, window, cx| this.follow_panes(window, cx)));
-        // Back in front: Windows' "Animation effects" and "Always show scrollbars" switches are read again (someone
-        // who turns animations off in Settings comes back to a Glint that has stopped moving).
+        // Back in front: the folders on screen are looked at again, and Windows' "Animation effects", "Transparency effects"
+        // and "Always show scrollbars" switches are read again (someone who turns animations off in Settings comes back to a
+        // Glint that has stopped moving).
         subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 theme::motion::sync_with_windows(cx);
+                theme::glass::sync_with_windows(cx);
                 theme::sync_scrollbars_with_windows(cx);
+                glint_views::plugins::come_back(cx);
+                Self::explorer(cx, explorer::Explorer::look_again);
             }
             // Someone is looking: the updater hears it, and notices that waited while the window was hidden show.
             crate::updater::window_active(window, cx);
             // The light behind the window dims while another window is in front.
             cx.notify();
         }));
-        // What had the keyboard is gone (the preview was hidden, or shows another view of the file): the files have it,
-        // or no key would do anything. A dialog's own is the dialog's to give back.
+        // Minimized or in the tray, where it starts too, no folder that changes is read until the window shows.
+        let seen = window.visibility().is_visible();
+        Self::explorer(cx, |explorer, cx| explorer.set_seen(seen, cx));
+        subscriptions.push(cx.observe_window_visibility(window, |_, visibility, _, cx| {
+            Self::explorer(cx, |explorer, cx| explorer.set_seen(visibility.is_visible(), cx));
+        }));
+        // What had the keyboard is gone (the preview was hidden, or shows another view of the file): the files have it, or
+        // the bar of a theme that is tried on, or no key would do anything. In a dialog, a button that went with its press
+        // leaves it to what is around it, at the least the dialog, or Escape wouldn't reach it.
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
             if !window.has_active_dialog(cx) {
-                this.focus_files(window, cx);
+                this.take_keyboard(window, cx);
+            } else if let Some(around) = window.focus_lost_restore_target(cx) {
+                window.focus(&around, cx);
             }
         }));
+        let workspace = cx.weak_entity();
+        dialogs::gives_back(window, cx, move |window, cx| {
+            workspace.update(cx, |this, cx| this.take_keyboard(window, cx)).ok();
+        });
         // The explorer decides what each pane shows; the keyboard follows the active pane when it moves.
         let explorer = explorer::explorer(cx);
         subscriptions.push(cx.observe_in(&explorer, window, |this, _, window, cx| this.follow_panes(window, cx)));
@@ -406,6 +473,7 @@ impl Workspace {
         subscriptions.push(cx.observe_global_in::<state::UiState>(window, |this, window, cx| {
             this.sync_preview(window, cx);
             this.sync_dual_split(cx);
+            this.keep_notices_clear(cx);
         }));
         subscriptions.push(cx.subscribe_in(&explorer, window, Self::on_explorer_event));
         subscriptions
@@ -424,9 +492,16 @@ impl Workspace {
             // A folder read ahead: the window draws again (its row, its tile, a tab's or a crumb's card), and
             // nothing else is worked out again.
             ExplorerEvent::PrefetchReady => cx.notify(),
+            // The open copy queue lists what didn't go.
+            ExplorerEvent::Operation(OpNotice::QueueErrors { .. }) if self.shows_queue(cx) => {}
             // What the file operations tell the person, and ask first.
             ExplorerEvent::Operation(notice) => notices::show(notice, window, cx),
-            ExplorerEvent::Busy(busy) => notices::busy(busy, window, cx),
+            ExplorerEvent::Busy(busy) => {
+                notices::busy(busy, window, cx);
+                if matches!(busy, BusyEvent::Ended { was_shown: true, .. }) {
+                    self.queue.update(cx, CopyQueue::show_on_taskbar_again);
+                }
+            }
             ExplorerEvent::Ask(question) => notices::ask(question, window, cx),
             ExplorerEvent::QueueOpened => self.queue.update(cx, CopyQueue::show),
             ExplorerEvent::BatchRename(paths) => dialogs::batch_rename::open(window, cx, paths),
@@ -436,10 +511,15 @@ impl Workspace {
                 let job = job.clone();
                 Self::explorer(cx, |_, cx| explorer::Explorer::run_archive_job(job, cx).detach());
             }
-            ExplorerEvent::Archive(notice) => notices::archive(notice, window, cx),
+            ExplorerEvent::Archive(notice) => {
+                notices::archive(notice, window, cx);
+                if matches!(notice, ArchiveNotice::Ended { .. }) {
+                    self.queue.update(cx, CopyQueue::show_on_taskbar_again);
+                }
+            }
             // The menus' other actions say how they went; a few ask the window for something.
             ExplorerEvent::Action(notice) => notices::action(notice, window, cx),
-            ExplorerEvent::Request(request) => Self::on_request(request.clone(), window, cx),
+            ExplorerEvent::Request(request) => self.on_request(request.clone(), window, cx),
             // Opening an item in the Recycle Bin asks for Quick Look, and another tab coming forward closes it.
             ExplorerEvent::QuickLookChanged => preview::quick_look::sync(window, cx),
             _ => {}
@@ -522,6 +602,19 @@ impl Workspace {
                 }
             },
         ));
+        // A month chosen beside the Gallery starts at the top of the files.
+        let (list, grid) = (views.list.clone(), views.grid.clone());
+        views.subscriptions.push(cx.subscribe(
+            &views.months,
+            move |_, _, GalleryMonthsEvent::Go(first): &GalleryMonthsEvent, cx| {
+                let first = first.clone();
+                if shown_in(pane, cx) == Some(Shown::Grid) {
+                    grid.update(cx, |grid, cx| grid.bring_to_top(first, cx));
+                } else {
+                    list.update(cx, |list, cx| list.bring_to_top(first, cx));
+                }
+            },
+        ));
         views
     }
 
@@ -574,6 +667,18 @@ impl Workspace {
     /// Whether the copy queue still has a copy or move going (quitting asks first).
     pub(crate) fn copy_queue_running(&self, cx: &App) -> bool {
         self.queue.read(cx).running()
+    }
+
+    /// The window is put away: what plays in the preview pane and in Quick Look pauses, and what is being measured
+    /// stops (folder sizes, disk-usage maps and Clean up's look).
+    pub(crate) fn put_away(&self, cx: &mut App) {
+        if let Some(preview) = &self.preview {
+            preview.update(cx, |preview, cx| preview.pause(cx));
+        }
+        preview::look::pause(cx);
+        explorer::explorer(cx).read(cx).stop_all_sizes();
+        disk_usage::shared(cx).update(cx, disk_usage::model::Usage::stop_all);
+        glint_core::cleanup::cancel_cleanup(dialogs::cleanup::LANE);
     }
 
     /// The copy queue, which tells of each job as it changes.
@@ -673,8 +778,8 @@ impl Workspace {
         }
     }
 
-    /// Whether pane `pane`'s view `shown` has the keyboard. The window keeps it for This PC, and for a pane that has
-    /// shown nothing yet (see `focus_files`).
+    /// Whether pane `pane`'s view `shown` has the keyboard. The window keeps it for a pane that has shown nothing yet
+    /// (see `focus_files`).
     fn view_focused(&self, pane: usize, shown: Option<Shown>, window: &Window, cx: &App) -> bool {
         let Some(views) = self.views(pane) else {
             return false;
@@ -684,17 +789,20 @@ impl Workspace {
             Some(Shown::Grid) => views.grid.read(cx).focus_handle().contains_focused(window, cx),
             Some(Shown::DiskUsage) => views.usage.read(cx).focus_handle().contains_focused(window, cx),
             Some(Shown::TimeMachine) => views.time_machine.read(cx).focus_handle().contains_focused(window, cx),
+            Some(Shown::Plugin) => self.plugin_pages.read(cx).has_focus(window, cx),
             Some(Shown::ThisPc) | None => self.focus.is_focused(window) || views.this_pc.read(cx).has_focus(window),
         }
     }
 
-    /// Makes or drops the preview pane as its setting and the folder shown say (`preview::should_show`).
+    /// Makes or drops the preview pane as its setting and the folder shown say (`preview::should_show`), and as there is
+    /// room for it.
     fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = state::settings(cx).preview.show_preview_pane;
         let asked = !std::mem::replace(&mut self.beside.preview_wanted, wanted) && wanted;
         let in_sidebar = preview::is_in_sidebar(cx);
         let moved = std::mem::replace(&mut self.beside.preview_in_sidebar, in_sidebar) != in_sidebar;
-        match (preview::should_show(cx), self.preview.is_some()) {
+        let shows = preview::should_show(cx) && self.has_room_for_preview(window, cx);
+        match (shows, self.preview.is_some()) {
             (true, false) => {
                 self.preview = Some(cx.new(|cx| PreviewPane::new(window, cx)));
                 self.beside.preview_came = asked && self.has_shown();
@@ -738,8 +846,19 @@ impl Workspace {
         }
     }
 
-    /// Gives the keyboard to the active pane's file view (the list, the grid, the map, or This PC's first tile).
+    /// Gives the keyboard to what has it while nothing else asks for it: the bar of a theme that is tried on, or the files.
+    pub(super) fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_trial(window, cx) {
+            self.focus_files(window, cx);
+        }
+    }
+
+    /// Gives the keyboard to the active pane's file view (the list, the grid, the map, or This PC), or to the plugin's
+    /// page there. The gallery of themes has it instead while it has all of the window.
     pub(crate) fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_gallery(window, cx) {
+            return;
+        }
         let pane = explorer::explorer(cx).read(cx).active_pane();
         let Some(views) = self.views(pane) else {
             window.focus(&self.focus, cx);
@@ -756,8 +875,15 @@ impl Workspace {
             }
             Some(Shown::Grid) => views.grid.update(cx, |grid, cx| grid.focus(window, cx)),
             Some(Shown::List | Shown::Columns) => views.list.update(cx, |list, cx| list.focus(window, cx)),
-            // This PC's tiles take the keyboard when clicked or tabbed to; the window keeps it meanwhile.
-            Some(Shown::ThisPc) | None => window.focus(&self.focus, cx),
+            Some(Shown::Plugin) => {
+                if let Some(plugin_tab) = self.plugin_pages.read(cx).in_pane(pane, cx).cloned() {
+                    plugin_tab.update(cx, |plugin_tab, cx| plugin_tab.focus(window, cx));
+                } else {
+                    window.focus(&self.focus, cx);
+                }
+            }
+            Some(Shown::ThisPc) => views.this_pc.update(cx, |page, cx| page.focus(window, cx)),
+            None => window.focus(&self.focus, cx),
         }
     }
 
@@ -847,10 +973,12 @@ pub(crate) fn open_main_window(cx: &mut App) -> Result<(AnyWindowHandle, Entity<
     } else {
         options
     };
-    open_window(options, cx, |window, cx| {
+    let (window, workspace) = open_window(options, cx, |window, cx| {
         interface_size::apply(window, cx);
         cx.new(|cx| Workspace::new(window, cx))
-    })
+    })?;
+    window.update(cx, |_, window, cx| theme::uncover(window, cx))?;
+    Ok((window, workspace))
 }
 
 /// Whether two splits of the panes, as Settings keep them, are the same one.

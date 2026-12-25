@@ -1,9 +1,9 @@
-//! This PC: the known folders, then every drive with its space and quick actions.
+//! This PC: the known folders, unless the settings leave them out, then every drive with its space and quick actions.
 //!
 //! [`ThisPc`] is shown while the pane's tab is This PC. The drives and known folders are the explorer model's; tiles
-//! are `KnownTile` and `DriveTile` (titles in [`drive_title`]). Every tile is a tab stop; the arrows move by tile
+//! are `KnownTile` and `DriveTile`. Every tile is a tab stop; the arrows move by tile
 //! and row (reversed in Arabic) and Enter opens one. A click opens it in this pane, a middle click in a new tab, a
-//! right click emits [`ThisPcEvent::ContextMenu`]. Files dragged over a tile light it and a drop copies, moves
+//! right click or the menu key emits [`ThisPcEvent::ContextMenu`]. Files dragged over a tile light it and a drop copies, moves
 //! or links them in. The instant search card reads the service's state from `IndexModel`. The disk-usage map, recent
 //! changes and duplicates are the window's; this view only says which drive was asked for.
 
@@ -13,22 +13,27 @@ mod tiles;
 #[cfg(test)]
 mod tests;
 
+use crate::components::cursor::{asks_for_menu, menu_under};
 use crate::components::status_bar::index::{self, IndexModel, shared_model};
-use crate::explorer::{Drive, DriveKind, Explorer, ExplorerEvent, KnownId, NavOptions, Tab, TabId};
+use crate::explorer::{Drive, DriveKind, Explorer, ExplorerEvent, KnownId, NavOptions, Tab, TabId, drive_name};
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::Answer;
-use crate::{drops, i18n, t, theme};
+use crate::state::UiState;
+use crate::{actions, drops, i18n, state, t, theme};
 use glint_model::format::format_size;
 use glint_model::location::Location;
-use model::Step;
+pub(crate) use model::is_ejectable;
+use model::{FolderCards, Step, card_width};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What This PC asks the window to do: the menus and windows that belong to other parts of the app.
 #[derive(Clone, Debug)]
 pub enum ThisPcEvent {
-    /// A right click on a folder or drive tile: the window's menu for `path`, at `position` in the window.
+    /// A right click or the menu key on a folder or drive tile: the window's menu for `path`, at `position` in the
+    /// window.
     ContextMenu { path: Location, position: Point<Pixels> },
     /// "Recent changes" on a drive: its timeline.
     RecentChanges { path: String },
@@ -80,7 +85,7 @@ impl DriveTile {
             // glint-core names a drive by its text.
             path: Location::parse(&drive.path),
             kind: drive.kind,
-            title: drive_title(drive).into(),
+            title: drive_name(drive).into(),
             subtitle,
             fs: drive.fs.clone(),
             total: drive.total,
@@ -95,6 +100,11 @@ impl DriveTile {
 pub struct ThisPc {
     /// The pane (0 or 1) this view is in: its tab is where clicks navigate.
     pane: usize,
+    /// Has the keyboard while no tile does.
+    focus: FocusHandle,
+    /// Whether the known folders are shown (the settings).
+    shows_folders: bool,
+    /// Their tiles, none where they aren't shown.
     known: Vec<KnownTile>,
     drives: Vec<DriveTile>,
     totals: Option<model::Totals>,
@@ -111,8 +121,14 @@ pub struct ThisPc {
     drop_over: drops::Lit,
     /// Instant search's state, for the card.
     index: Entity<IndexModel>,
+    /// The offer of instant search was closed here. The saved state remembers that ([`OFFER_CLOSED`]), except in a
+    /// secondary window, which changes nothing there.
+    offer_closed: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+/// The notice that remembers, in the saved state, that the offer of instant search was closed (issue #94).
+const OFFER_CLOSED: &str = "this-pc-offer-closed";
 
 /// The hover group of a folder tile: its picture lifts while the pointer is on the tile.
 const FOLDER_GROUP: &str = "this-pc-folder";
@@ -125,6 +141,11 @@ impl ThisPc {
         let subscriptions = vec![
             cx.observe(&index, |_, _, cx| cx.notify()),
             cx.observe(&explorer, |_, _, cx| cx.notify()),
+            cx.observe_global::<UiState>(|this, cx| {
+                if this.shows_folders != state::settings(cx).this_pc.folders {
+                    this.rebuild(cx);
+                }
+            }),
             cx.subscribe(&explorer, |this, _, event: &ExplorerEvent, cx| {
                 if matches!(event, ExplorerEvent::DrivesChanged | ExplorerEvent::KnownFoldersChanged) {
                     this.rebuild(cx);
@@ -133,6 +154,8 @@ impl ThisPc {
         ];
         let mut this = ThisPc {
             pane,
+            focus: cx.focus_handle(),
+            shows_folders: true,
             known: Vec::new(),
             drives: Vec::new(),
             totals: None,
@@ -142,6 +165,7 @@ impl ThisPc {
             drive_bounds: Rc::new(RefCell::new(Vec::new())),
             drop_over: drops::Lit::default(),
             index,
+            offer_closed: false,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
@@ -151,10 +175,16 @@ impl ThisPc {
     /// Makes the tiles from the explorer's folders and drives. Tiles keep their focus handles across a rebuild, so
     /// the keyboard stays where it was.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.shows_folders = state::settings(cx).this_pc.folders;
         let (known, drives) = {
             let explorer = crate::explorer::explorer(cx);
             let explorer = explorer.read(cx);
-            (explorer.known_folders().clone(), explorer.drives().clone())
+            let known = if self.shows_folders {
+                explorer.known_folders().clone()
+            } else {
+                Arc::default()
+            };
+            (known, explorer.drives().clone())
         };
         let old_known: Vec<FocusHandle> = self.known.iter().map(|k| k.focus.clone()).collect();
         let known_tiles: Vec<KnownTile> = known
@@ -189,10 +219,16 @@ impl ThisPc {
         cx.notify();
     }
 
-    /// Whether one of the tiles has the keyboard (the workspace moves it on when This PC gives way to a folder).
+    /// Gives the page the keyboard, on no tile yet: an arrow goes to the first.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// Whether the page or one of its tiles has the keyboard (the workspace moves it on when This PC gives way to a
+    /// folder).
     #[must_use]
     pub fn has_focus(&self, window: &Window) -> bool {
-        self.focus_handles().any(|focus| focus.is_focused(window))
+        self.focus.is_focused(window) || self.focused_tile(window).is_some()
     }
 
     /// Every tile's focus handle, folders first.
@@ -245,7 +281,7 @@ impl ThisPc {
         let rem = f32::from(window.rem_size());
         let width = f32::from(self.width.get());
         (
-            model::grid_columns(width, model::FOLDER_TILE_REM * rem, model::FOLDER_GAP_REM * rem),
+            FolderCards::of(self.known.len(), width, rem).columns(width, rem),
             model::grid_columns(width, model::DRIVE_TILE_REM * rem, model::DRIVE_GAP_REM * rem),
         )
     }
@@ -285,37 +321,26 @@ impl ThisPc {
         cx.emit(ThisPcEvent::DiskUsage { tab });
     }
 
-    /// "Safely eject": Windows ejects the drive through the explorer (`Explorer::eject`). On success the drives are
-    /// read again and a notice says so; on failure the notice says why.
-    fn eject(path: &Location, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        let explorer = crate::explorer::explorer(cx);
-        // A drive is ejected by its text.
-        let ejecting = explorer.update(cx, |explorer, cx| explorer.eject(&path.text(), cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = ejecting.await;
-            let ejected = result.is_ok();
-            this.update_in(cx, |_, window, cx| match result {
-                Ok(()) => window.push_notification(
-                    Notification::success(t!("Safely ejected {name}", name = name.clone())),
-                    cx,
-                ),
-                Err(error) => window.push_notification(
-                    Notification::error(error.to_string()).title(t!("Couldn't eject {name}", name = name.clone())),
-                    cx,
-                ),
-            })
-            .ok();
-            if ejected {
-                // The drives are read again, so the ejected one leaves the list.
-                explorer.update(cx, |explorer, cx| explorer.refresh_drives(cx).detach());
-            }
-        })
-        .detach();
+    /// Whether the offer of instant search was closed, in this run or an earlier one.
+    fn is_offer_closed(&self, cx: &App) -> bool {
+        self.offer_closed || crate::persistence::app(cx).is_some_and(|app| app.notices.contains_key(OFFER_CLOSED))
+    }
+
+    /// Takes the offer of instant search away for good. The status bar and Settings still turn it on.
+    fn close_offer(&mut self, cx: &mut Context<Self>) {
+        self.offer_closed = true;
+        crate::persistence::first_notice(cx, OFFER_CLOSED, "1");
+        // This PC in another pane has the offer too, and is drawn again with the index.
+        self.index.update(cx, |_, cx| cx.notify());
     }
 
     /// The instant search card, or nothing when there is nothing to offer or say.
     fn render_index_card(&self, t: &theme::Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = model::card(self.index.read(cx).info())?;
+        let offer = card.words == model::Words::Offer;
+        if offer && self.is_offer_closed(cx) {
+            return None;
+        }
         let text: SharedString = match &card.words {
             model::Words::Offer => {
                 t!(
@@ -361,13 +386,21 @@ impl ThisPc {
                 // "Turn on instant search" and "Retry" both turn it on, or start it again.
                 .on_click(|_: &ClickEvent, window, cx| index::turn_on(window, cx).detach())
         });
+        let close = offer.then(|| {
+            Button::new("this-pc-instant-search-close")
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .accessibility_label(t!("Don't offer this again"))
+                .tooltip(t!("Don't offer this again (Settings → Instant search)"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_offer(cx)))
+        });
         Some(
             row_start()
                 .id("this-pc-instant-search")
                 .role(Role::Status)
                 .aria_label(text.clone())
                 .test_support()
-                .mt(space(8.))
                 .items_center()
                 .gap(space(3.))
                 .rounded(theme::size::RADIUS_LG)
@@ -379,6 +412,7 @@ impl ThisPc {
                 .child(div().flex_none().child(lead))
                 .child(div().min_w_0().flex_1().text_size(theme::size::SM).child(text))
                 .children(button)
+                .children(close)
                 .into_any_element(),
         )
     }
@@ -445,15 +479,51 @@ impl ThisPc {
         explorer.update(cx, |_, cx| Explorer::drop_files(paths, &dest, action, cx).detach());
     }
 
-    /// Keys on the tiles: the arrows move, Home and End jump, Enter and Space open the tile under the focus.
-    /// Keys with a modifier are the shortcuts' (Ctrl+T and the like), so they pass by.
+    /// Puts the keyboard on the tile at `index` (folders first), and the tile in view.
+    fn go_to_tile(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.focus_at(index) {
+            focus.focus(window, cx);
+        }
+        self.reveal(index);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// Keys on the tiles: the arrows move, Home and End jump, Enter and Space open the tile under the focus, and the menu
+    /// key its menu. While no tile has the focus, an arrow goes to the first. Backspace goes back. Other keys with a
+    /// modifier are the shortcuts' (Ctrl+T and the like), so they pass by.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        if !self.has_focus(window) {
+            return;
+        }
+        if event.keystroke.key == "backspace" && !event.keystroke.modifiers.modified() {
+            window.dispatch_action(Box::new(actions::BackOrUp), cx);
+            cx.stop_propagation();
             return;
         }
         let Some(current) = self.focused_tile(window) else {
+            let last = (self.known.len() + self.drives.len()).saturating_sub(1);
+            match event.keystroke.key.as_str() {
+                _ if event.keystroke.modifiers.modified() => {}
+                "up" | "down" | "left" | "right" | "home" => self.go_to_tile(0, window, cx),
+                "end" => self.go_to_tile(last, window, cx),
+                _ => {}
+            }
             return;
         };
+        if asks_for_menu(&event.keystroke) {
+            if let Some(path) = self.path_at(current)
+                && let Some(place) = self.spot_of(&path.to_path_buf())
+            {
+                let position = menu_under(place);
+                cx.emit(ThisPcEvent::ContextMenu { path, position });
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
         let rtl = i18n::is_rtl();
         let step = match event.keystroke.key.as_str() {
             // "Next" is the arrow that points along the reading direction, so it swaps in Arabic.
@@ -484,12 +554,7 @@ impl ThisPc {
             columns_drives,
         );
         if let Some(target) = target {
-            if let Some(focus) = self.focus_at(target) {
-                focus.focus(window, cx);
-            }
-            self.reveal(target);
-            cx.notify();
-            cx.stop_propagation();
+            self.go_to_tile(target, window, cx);
         }
     }
 }
@@ -507,19 +572,30 @@ impl Render for ThisPc {
             return div().size_full().into_any_element();
         }
 
-        // Measured at paint, so the arrow keys know how many tiles a row holds.
-        let width = self.width.clone();
-        let measure = canvas(move |bounds, _, _| width.set(bounds.size.width), |_, (), _, _| {})
-            .w_full()
-            .h(space(0.));
+        // Measured at paint: how many cards a row holds goes by it, and how the folders' stand. A row that turns out
+        // another width than these were drawn for is drawn once more.
+        let (width, view) = (self.width.clone(), cx.entity_id());
+        let measure = canvas(
+            move |bounds, window, _| {
+                if (width.replace(bounds.size.width) - bounds.size.width).abs() > px(0.5) {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .w_full()
+        .h(space(0.));
 
         // Every card of a section is as wide as the row allows: as many columns as fit the minimum width, the row
-        // shared out between them, the last row's cards the same width (left-aligned).
+        // shared out between them, the last row's cards as wide as those above them (left-aligned).
         let rem = f32::from(window.rem_size());
         let row = f32::from(self.width.get());
-        let card_of = |min: f32, gap: f32| px(model::card_width(row, min * rem, gap * rem).unwrap_or(min * rem));
-        let folder_card = card_of(model::FOLDER_TILE_REM, model::FOLDER_GAP_REM);
-        let drive_card = card_of(model::DRIVE_TILE_REM, model::DRIVE_GAP_REM);
+        let scale = window.scale_factor();
+        let card_of =
+            |i: usize, min: f32, gap: f32| px(card_width(i, row, min * rem, gap * rem, scale).unwrap_or(min * rem));
+        let cards = FolderCards::of(self.known.len(), row, rem);
+        let folder_card = |i| card_of(i, cards.least_rem(), model::FOLDER_GAP_REM);
+        let drive_card = |i| card_of(i, model::DRIVE_TILE_REM, model::DRIVE_GAP_REM);
 
         // Each grid records where its tiles were painted, for the arrow keys' scroll and the drops.
         let folder_places = Rc::clone(&self.folder_bounds);
@@ -527,7 +603,7 @@ impl Render for ThisPc {
             .known
             .iter()
             .enumerate()
-            .map(|(i, tile)| self.render_folder(i, tile, folder_card, &t, cx));
+            .map(|(i, tile)| self.render_folder(i, tile, (cards, folder_card(i)), &t, cx));
         let folder_grid = row_start()
             .on_children_prepainted(move |places, _, _| *folder_places.borrow_mut() = places)
             .id("this-pc-folders")
@@ -537,8 +613,14 @@ impl Render for ThisPc {
             .flex_wrap()
             .gap(space(model::FOLDER_GAP_REM / 0.25))
             .children(folders);
-
-        let devices_header = devices_header(self.totals, &t);
+        let folders_header = div()
+            .mb(space(2.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(theme::size::SM)
+            .child(t!("Folders"));
+        let folders = self
+            .shows_folders
+            .then(|| div().child(folders_header).child(folder_grid));
 
         let drive_places = Rc::clone(&self.drive_bounds);
         let known = self.known.len();
@@ -546,7 +628,7 @@ impl Render for ThisPc {
             .drives
             .iter()
             .enumerate()
-            .map(|(i, tile)| self.render_drive(known + i, tile, drive_card, &t, &*window, cx));
+            .map(|(i, tile)| self.render_drive(known + i, tile, drive_card(i), &t, &*window, cx));
         let drive_grid = row_start()
             .on_children_prepainted(move |places, _, _| *drive_places.borrow_mut() = places)
             .id("this-pc-drives")
@@ -559,29 +641,23 @@ impl Render for ThisPc {
             .gap(space(3.))
             .children(drives);
 
-        let index_card = self.render_index_card(&t, cx);
-        let body = col()
-            .w_full()
-            .px(space(6.))
-            .py(space(5.))
-            .child(measure)
-            .child(
-                div()
-                    .mb(space(2.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(theme::size::SM)
-                    .child(t!("Folders")),
-            )
-            .child(folder_grid)
-            .children(index_card)
-            .child(devices_header)
-            .child(drive_grid);
+        let drives = div().child(devices_header(self.totals, &t)).child(drive_grid);
+
+        let body = col().w_full().px(space(6.)).py(space(5.)).child(measure).child(
+            col()
+                .w_full()
+                .gap(space(8.))
+                .children(folders)
+                .children(self.render_index_card(&t, cx))
+                .child(drives),
+        );
 
         div()
             .id("this-pc")
             .role(Role::Group)
             .aria_label(t!("This PC"))
             .test_support()
+            .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -646,7 +722,6 @@ fn devices_header(totals: Option<model::Totals>, t: &theme::Tokens) -> Div {
         .justify_between()
         .items_center()
         .gap(space(2.))
-        .mt(space(8.))
         .mb(space(3.))
         .child(
             div()
@@ -670,31 +745,27 @@ fn known_name(id: KnownId) -> SharedString {
     }
 }
 
-/// What a drive without a label is called, translated.
-fn default_label(kind: DriveKind) -> SharedString {
-    match kind {
-        DriveKind::Fixed => t!("Local Disk"),
-        DriveKind::Removable => t!("USB Drive"),
-        DriveKind::Network => t!("Network Drive"),
-        DriveKind::Cdrom => t!("DVD Drive"),
-        DriveKind::Ram => t!("RAM Disk"),
-        DriveKind::Wsl => t!("Linux"),
-        DriveKind::Unknown => t!("Drive"),
-    }
-}
-
-/// A drive's name as This PC shows it: "Local Disk (C:)", "Ubuntu (WSL)", with the default label translated. The
-/// explorer's own `drive_name` is English; this is the same shape in the user's language.
-#[must_use]
-pub fn drive_title(drive: &Drive) -> String {
-    let label = if drive.label.is_empty() {
-        default_label(drive.kind).to_string()
-    } else {
-        drive.label.clone()
-    };
-    if drive.kind == DriveKind::Wsl {
-        format!("{label} (WSL)")
-    } else {
-        format!("{label} ({})", model::letters(&drive.path))
-    }
+/// Makes a USB drive or a disc safe to take out, through the explorer, and says how it went. Then the drives are read
+/// again, so an ejected one leaves the lists.
+pub(crate) fn eject(drive: &Location, name: SharedString, window: &mut Window, cx: &mut App) {
+    let explorer = crate::explorer::explorer(cx);
+    // A drive is ejected by its text.
+    let ejecting = explorer.update(cx, |explorer, cx| explorer.eject(&drive.text(), cx));
+    window
+        .spawn(cx, async move |cx| {
+            let result = ejecting.await;
+            let ejected = result.is_ok();
+            cx.update(|window, cx| match result {
+                Ok(()) => window.push_notification(Notification::success(t!("Safely ejected {name}", name = name)), cx),
+                Err(error) => window.push_notification(
+                    Notification::error(error.to_string()).title(t!("Couldn't eject {name}", name = name)),
+                    cx,
+                ),
+            })
+            .ok();
+            if ejected {
+                explorer.update(cx, |explorer, cx| explorer.refresh_drives(cx).detach());
+            }
+        })
+        .detach();
 }

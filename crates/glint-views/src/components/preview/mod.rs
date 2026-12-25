@@ -16,14 +16,17 @@ pub mod find;
 mod foot;
 pub mod frame;
 mod handover;
+mod inside;
 pub mod look;
 pub mod marks;
 pub mod more;
 pub mod on_core;
+mod on_page;
 pub mod pane;
 pub mod pdf;
 pub mod picture;
 pub mod player;
+pub mod plugin;
 pub mod previewer;
 pub mod probe;
 pub mod quick_look;
@@ -38,48 +41,156 @@ mod tests;
 mod toolbar;
 pub mod trouble;
 
+use crate::explorer::{self, ExplorerEvent};
+use glint_model::paths::same_path;
+use std::ops::Range;
+use std::path::Path;
+
 pub use cover::Cover;
 #[cfg(test)]
 pub(crate) use cover::is_covered;
 pub use frame::{EntryEvent, EntryView, Place};
-pub use pane::{PreviewPane, is_in_sidebar, move_pane, should_show, toggle as toggle_pane};
+pub use pane::{PreviewPane, can_move, is_in_sidebar, move_pane, should_show, toggle as toggle_pane};
 pub use shell::unblocked;
+pub(crate) use toolbar::ZoomCommand;
 
-/// A line of a file to show in its preview: a search's matching line that was pressed in the list. The text
-/// previewer showing that file scrolls to the line and selects it, once.
-pub struct Spot {
+/// What a search found in a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
     pub path: String,
-    /// The line, from 1.
+    pub at: FoundAt,
+}
+
+/// Where in a file something was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FoundAt {
+    /// In a line of its text, from 1, and what was found first in it, in bytes.
+    Line { line: u64, first: Option<Range<usize>> },
+    /// On a page of a PDF.
+    Page(Passage),
+    /// In a sheet of a workbook.
+    Row(SheetRow),
+}
+
+/// What was found on a page of a PDF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passage {
+    /// The page, from 1.
+    pub page: usize,
+    /// The line of its text, from 1.
     pub line: u64,
-    /// A previewer has shown it.
-    pub shown: bool,
+    /// What was found first in the line, in bytes, and as it was written.
+    pub first: Range<usize>,
+    pub words: String,
+}
+
+/// What was found in a row of a workbook.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetRow {
+    /// The name of the row's sheet.
+    pub sheet: String,
+    /// Its number there, from 1.
+    pub row: u32,
+    /// What was found first in the row's line ([`glint_core::doctext::cell_in`]), in bytes, where that is known, and as
+    /// it was written.
+    pub first: Option<Range<usize>>,
+    pub words: String,
+}
+
+#[cfg(test)]
+impl Found {
+    /// All of line `line` of the file at `path`.
+    pub(crate) fn line(path: &str, line: u64) -> Self {
+        Self {
+            path: path.to_owned(),
+            at: FoundAt::Line { line, first: None },
+        }
+    }
+}
+
+/// What to show of a file in its preview: a search's matching line that was pressed in the list. The preview of that file
+/// turns to its text, a PDF's pages or a workbook's sheets ([`frame`]), and the previewer scrolls to what was found and
+/// selects it, once.
+pub struct Spot {
+    pub found: Found,
+    /// Where a previewer has shown it: the pane and Quick Look each do so once.
+    shown: Vec<Place>,
+    /// Drops it once its file isn't selected any more: a preview of that much later is the usual one.
+    _left: Option<gpui_kit::Subscription>,
 }
 
 impl gpui_kit::Global for Spot {}
 
-/// Asks the preview of `path` to show its line `line` (from 1): the pane's, if it is open now or when it opens
-/// on that file.
-pub fn spot(cx: &mut gpui_kit::App, path: &str, line: u64) {
+impl Spot {
+    /// What is to be shown in `place` of the file at `path`, and what no previewer has shown there yet.
+    fn waiting<'a>(path: &str, place: Place, cx: &'a gpui_kit::App) -> Option<&'a FoundAt> {
+        let spot = cx.try_global::<Spot>()?;
+        (!spot.shown.contains(&place) && same_path(&spot.found.path, path)).then_some(&spot.found.at)
+    }
+
+    /// Takes what is to be shown in `place` of the file at `path`, when it is something that `of` gives: no previewer has
+    /// to show it there any more.
+    fn take<T>(path: &str, place: Place, cx: &mut gpui_kit::App, of: impl FnOnce(&FoundAt) -> Option<T>) -> Option<T> {
+        let found = Self::waiting(path, place, cx).and_then(of)?;
+        // This tells every previewer again, also the one that has just asked.
+        cx.global_mut::<Self>().shown.push(place);
+        Some(found)
+    }
+}
+
+/// Asks the preview of the file to show what was found in it: the pane's, if it is open now or when it opens on that file
+/// while it is still selected.
+pub fn spot(cx: &mut gpui_kit::App, found: Found) {
+    let left = explorer::try_explorer(cx).map(|explorer| {
+        cx.subscribe(&explorer, |explorer, event, cx| {
+            let ExplorerEvent::SelectionChanged(changed) = event else {
+                return;
+            };
+            let (Some(spot), Some(tab)) = (cx.try_global::<Spot>(), explorer.read(cx).active_tab()) else {
+                return;
+            };
+            if tab.id == *changed && !tab.selection.contains(Path::new(&spot.found.path)) {
+                cx.remove_global::<Spot>();
+            }
+        })
+    });
     cx.set_global(Spot {
-        path: path.to_string(),
-        line,
-        shown: false,
+        found,
+        shown: Vec::new(),
+        _left: left,
     });
 }
 
 /// The narrowest the resize handle drags the pane, in pixels.
 pub const MIN_WIDTH: f32 = 256.;
 
-/// The pane's width in pixels: the saved width, else 28% of `container` up to 28 rem, kept between
-/// `min(16rem, container - the list's share)` and `min(60%, container - the list's share)`. The list's share is 14 rem,
-/// room for names alone, as a pane that is narrower than its own text is of no use; 30 rem when `medium`. Where the two
-/// limits cross, the lower one wins.
+/// The list's share of the room it has with the pane, in rems: room for names alone.
+const LIST: f32 = 14.;
+
+/// The least room, in rems, in which the pane shows anything of use.
+const LEAST: f32 = 10.;
+
+/// Whether there is room for the pane beside the list in `container`, which is in pixels.
+#[must_use]
+pub fn has_room(container: f32, rem: f32) -> bool {
+    container >= (LIST + LEAST) * rem
+}
+
+/// The least and the most of `container` that the pane may have, in pixels: `min(16rem, container - the list's share)` and
+/// `min(60%, container - the list's share)`. The list's share is 14 rem, as a pane that is narrower than its own text is
+/// of no use; 30 rem when `medium`. Where the two limits cross, the lower one wins.
+#[must_use]
+pub fn pane_limits(container: f32, rem: f32, medium: bool) -> (f32, f32) {
+    let list = if medium { 30. } else { LIST } * rem;
+    let least = (16. * rem).min(container - list).max(0.);
+    (least, (0.6 * container).min(container - list).max(least))
+}
+
+/// The pane's width in pixels: the saved width, else 28% of `container` up to 28 rem, kept inside its [`pane_limits`].
 pub fn pane_width(saved: Option<f64>, container: f32, rem: f32, medium: bool) -> f32 {
-    let list = if medium { 30. } else { 14. } * rem;
-    let min = (16. * rem).min(container - list).max(0.);
-    let max = (0.6 * container).min(container - list);
+    let (least, most) = pane_limits(container, rem, medium);
     let wanted = saved.map_or_else(|| (0.28 * container).min(28. * rem), glint_model::num::nearest_f32);
-    wanted.min(max).max(min)
+    wanted.min(most).max(least)
 }
 
 /// The least height of the pane at the foot of the sidebar, in pixels: its name, a picture and the strip.

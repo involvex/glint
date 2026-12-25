@@ -13,8 +13,8 @@
 pub(crate) static SEARCH_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod cache;
-mod formats;
-mod pdf;
+pub(crate) mod formats;
+pub(crate) mod pdf;
 mod reading;
 mod search;
 mod walk;
@@ -23,8 +23,10 @@ mod worker;
 use crate::host::async_runtime::JoinError;
 use crate::said;
 use crate::sheet::extension;
+pub use formats::{Place, cell_in};
 use formats::{epub, numbered, odf_slides, paragraphs, part, pdf, sheets, slides};
 use glint_model::english;
+use glint_model::file_types::NOTES;
 pub use reading::{INSIDE, READABLE, Reading, picture};
 pub use search::{DocSearch, begin, cancel, pattern, search};
 use std::io::{self, Read};
@@ -37,8 +39,6 @@ pub const DOCUMENTS: &[&str] = &[
     "pdf", "docx", "docm", "dotx", "dotm", "pptx", "pptm", "ppsx", "potx", "xlsx", "xlsm", "xlsb", "xls", "ods", "odt",
     "ott", "odp", "epub",
 ];
-/// Notes, read as text when a worker is handed one (ripgrep searches their words).
-const NOTES: &[&str] = &["txt", "md", "markdown", "rst", "org", "adoc"];
 /// A document bigger than this isn't read.
 const MAX_FILE: u64 = 256 << 20;
 /// A document's text past this is left out.
@@ -124,9 +124,10 @@ pub fn read(path: &Path) -> Result<Lines, Error> {
         ext if crate::ocr::PICTURES.contains(&ext) => crate::ocr::lines(path)?
             .into_iter()
             .enumerate()
-            .map(|(i, line)| (format!("line {}", i + 1), line))
+            .map(|(i, line)| (Place::Line(i + 1).to_string(), line))
             .collect(),
-        // Notes: their lines as they are (each with its number in the file).
+        // Notes, when a worker is handed one (ripgrep searches their words): their lines as they are, each with its
+        // number in the file.
         ext if NOTES.contains(&ext) => {
             let mut file = std::fs::File::open(path)?;
             let mut bytes = Vec::new();
@@ -136,7 +137,7 @@ pub fn read(path: &Path) -> Result<Lines, Error> {
                 .lines()
                 .enumerate()
                 .filter(|(_, l)| !l.trim().is_empty())
-                .map(|(i, l)| (format!("line {}", i + 1), l.trim().to_string()))
+                .map(|(i, l)| (Place::Line(i + 1).to_string(), l.trim().to_string()))
                 .collect()
         }
         other => return Err(Error::NotADocument(other.to_string())),
@@ -175,4 +176,4 @@ fn cut(label: String, text: String) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

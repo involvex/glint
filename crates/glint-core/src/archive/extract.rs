@@ -2,14 +2,15 @@
 //! `%TEMP%\Glint\archives` (a portable copy's is in its own, which goes as it quits: `clear`):
 //!
 //! - `s<pid>-<n>`: this run's copies, for previews, thumbnails, opening a file, archives inside archives, and copies to
-//!   the other pane on their way through Windows' file engine. A lock file in it, held open while the app runs, keeps
-//!   another running Glint from deleting it. It goes when the app closes; whatever was still open elsewhere then goes
-//!   the next time it starts.
+//!   the other pane on their way through Windows' file engine, and what plugins need for a while. A lock file in it, held
+//!   open while the app runs, keeps another running Glint from deleting it. It goes when the app closes; whatever was
+//!   still open elsewhere then goes the next time it starts.
 //! - `out\<time>-<n>`: copies put on the clipboard or dragged out, which another app reads after Glint has handed them
 //!   over. They go once they're no longer on the clipboard: the next time Glint starts, or an hour after they were
 //!   made, when the next one is. If the clipboard can't be read then, they stay until the next time.
 
 use super::{Bomb, Damage, Failure};
+use crate::xray::DownloadMark;
 use glint_model::format::now_ms;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -18,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
-/// Disk space left free on the drive an extraction writes to.
+/// Disk space left free on the drive of Glint's own folders by what is extracted there.
 pub(crate) const SPACE_MARGIN: u64 = 1 << 30;
 
 #[cfg(not(test))]
@@ -106,6 +107,8 @@ pub(crate) enum Extraction {
     Open,
     /// An archive inside an archive.
     Nested,
+    /// Whatever a plugin needs a folder for while it does something: this is no extraction at all.
+    Plugin,
 }
 
 impl Extraction {
@@ -115,6 +118,7 @@ impl Extraction {
             Self::Copy => "copy",
             Self::Open => "open",
             Self::Nested => "nested",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -287,34 +291,47 @@ pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     glint_win::volumes::space(dir).ok().map(|space| space.available)
 }
 
-/// Fails unless `bytes` fit on the drive `dir` is on, with room to spare.
+/// Fails unless `bytes` fit on the drive `dir` is on, with `margin` to spare: [`SPACE_MARGIN`] in a folder of Glint's own,
+/// nothing in one that the person chose.
 ///
 /// # Errors
 ///
-/// `Failure::NoSpace` when `bytes` and a margin don't fit in the free space of the drive.
-pub(crate) fn check_space(dir: &Path, bytes: u64) -> Result<(), Failure> {
+/// `Failure::NoSpace` when `bytes` and `margin` don't fit in the free space of the drive.
+pub(crate) fn check_space(dir: &Path, bytes: u64, margin: u64) -> Result<(), Failure> {
+    let need = bytes.saturating_add(margin);
     match free_space(dir) {
-        Some(free) if bytes.saturating_add(SPACE_MARGIN) > free => Err(Failure::NoSpace { need: bytes, free }),
+        Some(free) if need > free => Err(Failure::NoSpace { need, free }),
         _ => Ok(()),
     }
 }
 
-/// Writes one entry's bytes from `reader` to a new file at `dest`, never more than the `declared`
-/// size the archive gave (a bomb could claim one size and unpack to far more) and failing if it
-/// gives fewer. `progress` gets the bytes as they're written and stops the copy by returning false.
-/// The file gets the entry's date, and is made read-only when it's a copy for opening. On any
-/// failure, the partial file is deleted.
+/// What [`write_entry`] makes of an entry's bytes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Entry<'a> {
+    /// The size the archive gives it. What is in no archive has none.
+    pub(crate) size: Option<u64>,
+    /// Its date, in milliseconds since 1970, or 0 when it has none.
+    pub(crate) modified: i64,
+    /// The mark on the archive, which each file out of it gets too.
+    pub(crate) mark: Option<&'a DownloadMark>,
+    /// Whether it is a copy for opening, which is read-only.
+    pub(crate) read_only: bool,
+}
+
+/// Writes one entry's bytes from `reader` to a new file at `dest`, never more than the size
+/// the archive gave (a bomb could claim one size and unpack to far more) and failing if it
+/// gives fewer. `progress` gets the bytes as they're written and stops the copy by
+/// returning false.
+/// The file gets what `entry` says. On any failure, the partial file is deleted.
 ///
 /// # Errors
 ///
-/// When `dest` can't be made or written, `reader` fails or gives more or fewer bytes than `declared`, or `progress`
-/// returns false (`Failure::Cancelled`).
+/// When `dest` can't be made, marked or written, `reader` fails or gives more or fewer bytes than the archive said, or
+/// `progress` returns false (`Failure::Cancelled`).
 pub(crate) fn write_entry(
     reader: &mut dyn Read,
     dest: &Path,
-    declared: u64,
-    modified: i64,
-    read_only: bool,
+    entry: Entry<'_>,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<(), Failure> {
     let result = (|| {
@@ -322,6 +339,10 @@ pub(crate) fn write_entry(
             fs::create_dir_all(parent)?;
         }
         let mut file = File::create(dest)?;
+        // Before the bytes, so that they are never there without it, and before the date, which it changes.
+        if let Some(mark) = entry.mark {
+            mark.put_on(dest)?;
+        }
         let mut buf = vec![0u8; 256 << 10];
         let mut written = 0u64;
         loop {
@@ -332,7 +353,7 @@ pub(crate) fn write_entry(
                 Err(e) => return Err(read_failure(e)),
             };
             written += n as u64;
-            if written > declared {
+            if entry.size.is_some_and(|size| written > size) {
                 return Err(Failure::Bomb(Bomb::MoreThanSaid));
             }
             #[expect(clippy::indexing_slicing, reason = "a read gives at most `buf.len()` bytes")]
@@ -341,17 +362,17 @@ pub(crate) fn write_entry(
                 return Err(Failure::Cancelled);
             }
         }
-        if written != declared {
+        if let Some(declared) = entry.size.filter(|&size| written != size) {
             return Err(Failure::Damaged(Damage::EndsAfter { written, declared }));
         }
-        if modified > 0
+        if entry.modified > 0
             && let Err(error) =
-                file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(modified.cast_unsigned()))
+                file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(entry.modified.cast_unsigned()))
         {
             crate::crash::note(format_args!("couldn't set the date of {}: {error}", dest.display()));
         }
         drop(file);
-        if read_only {
+        if entry.read_only {
             make_read_only(dest)?;
         }
         Ok(())
@@ -512,7 +533,13 @@ mod tests {
         let dir = Scratch::new("write");
         let dest = dir.join("sub").join("a.txt");
         let mut seen = 0;
-        write_entry(&mut &b"hello"[..], &dest, 5, 1_700_000_000_000, true, &mut |n| {
+        let entry = Entry {
+            size: Some(5),
+            modified: 1_700_000_000_000,
+            read_only: true,
+            ..Entry::default()
+        };
+        write_entry(&mut &b"hello"[..], &dest, entry, &mut |n| {
             seen += n;
             true
         })
@@ -529,17 +556,21 @@ mod tests {
         assert_eq!(modified, 1_700_000_000_000);
         // More than declared: a bomb's trick. Fewer: damaged. Either way nothing's left behind.
         let more = dir.join("more.bin");
+        let of_four = Entry {
+            size: Some(4),
+            ..Entry::default()
+        };
         assert!(matches!(
-            write_entry(&mut &[0u8; 10][..], &more, 4, 0, false, &mut |_| true),
+            write_entry(&mut &[0u8; 10][..], &more, of_four, &mut |_| true),
             Err(Failure::Bomb(_))
         ));
         assert!(!more.exists());
         assert!(matches!(
-            write_entry(&mut &[0u8; 3][..], &more, 4, 0, false, &mut |_| true),
+            write_entry(&mut &[0u8; 3][..], &more, of_four, &mut |_| true),
             Err(Failure::Damaged(_))
         ));
         assert!(matches!(
-            write_entry(&mut &[0u8; 4][..], &more, 4, 0, false, &mut |_| false),
+            write_entry(&mut &[0u8; 4][..], &more, of_four, &mut |_| false),
             Err(Failure::Cancelled)
         ));
         assert!(!more.exists());

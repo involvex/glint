@@ -22,6 +22,7 @@
 //! Results brought back that are gone from the disk meanwhile are taken out (a look in the background once they
 //! show). A folder that is gone is skipped: Back says so and goes on to the place before it.
 
+use super::find_types::Wider;
 use super::model::Explorer;
 use super::nav::{Landed, failure_notice, same_item};
 use super::tab::{PathSet, ScrollMemo, Selection, Step, Tab};
@@ -29,9 +30,7 @@ use super::types::{ExplorerEvent, FindRun, NavOptions, Notice, TabId, ViewMode};
 use glint_model::entries::FileEntry;
 use glint_model::groups::GroupBy;
 use glint_model::location::Location;
-use gpui_kit::{Context, Task};
-use std::collections::HashSet;
-use std::ffi::OsStr;
+use gpui_kit::{AppContext as _, Context, Task};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,6 +81,8 @@ pub struct SearchVisit {
     pub query: String,
     /// The folder searched, with its subfolders (This PC searches every drive).
     pub scope: Location,
+    /// How much more widely than Settings say it was asked to search.
+    pub(super) wider: Wider,
     /// The grouping chosen for the results, if one was ([`Tab::results_group`]).
     pub(super) group: Option<GroupBy>,
     /// The results as they were left, brought back at once; `None` once the search is too far back to keep them
@@ -155,7 +156,7 @@ pub(super) fn restored_selection(was: &Selection, entries: &[FileEntry]) -> Sele
 
 /// The path to ask about on disk when a place fails to open: a folder of a drive or a share, not one in an archive or
 /// on a remote connection, nor a place of Glint's own.
-fn checkable(location: &Location) -> Option<&Path> {
+pub(super) fn checkable(location: &Location) -> Option<&Path> {
     match location {
         Location::Disk(path) => Some(path),
         Location::Archive { .. } | Location::Place(_) => None,
@@ -170,6 +171,7 @@ impl Tab {
             search: self.find.as_ref().map(|find| SearchVisit {
                 query: find.query.clone(),
                 scope: find.scope.clone(),
+                wider: find.wider.clone(),
                 group: self.results_group,
                 run: Some(find.clone()),
             }),
@@ -334,7 +336,18 @@ impl Explorer {
     /// `false` when there is no such place, it couldn't be opened, or a newer navigation took over.
     #[must_use = "dropping the task cancels the navigation; `.detach()` it to let it run"]
     pub fn go_through_history(&mut self, backwards: bool, steps: usize, cx: &mut Context<Self>) -> Task<bool> {
-        let id = self.active_tab_id();
+        self.go_through_history_of(self.active_tab_id(), backwards, steps, cx)
+    }
+
+    /// [`Explorer::go_through_history`] in tab `id`.
+    #[must_use = "dropping the task cancels the navigation; `.detach()` it to let it run"]
+    pub(super) fn go_through_history_of(
+        &mut self,
+        id: TabId,
+        backwards: bool,
+        steps: usize,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         let Some((visit, location, landing)) = self.step_through_history(id, backwards, Aim::Steps(steps.max(1)), cx)
         else {
             return Task::ready(false);
@@ -377,6 +390,7 @@ impl Explorer {
                             // The notice names the folder as text.
                             path: location.text().into_owned(),
                         }));
+                        this.say_where_it_went(id, &location, cx);
                         skipped += 1;
                         if skipped >= SKIPPED_MOST {
                             return None;
@@ -518,13 +532,17 @@ impl Explorer {
     }
 
     /// The results a visit brings back (settled: nothing streams them now), and the search to run again instead
-    /// (its words and the folder searched) when they weren't kept or were still coming in when it was left.
-    pub(super) fn restored_run(visit: &Visit) -> (Option<FindRun>, Option<(String, Location)>) {
+    /// (its words, and what it was asked with) when they weren't kept or were still coming in when it was left.
+    pub(super) fn restored_run(visit: &Visit) -> (Option<FindRun>, Option<(String, Wider)>) {
         let Some(search) = &visit.search else {
             return (None, None);
         };
         let incomplete = search.run.as_ref().is_none_or(|run| run.running || run.inside.running);
-        let rerun = incomplete.then(|| (search.query.clone(), search.scope.clone()));
+        let asked = || Wider {
+            scope: Some(search.scope.clone()),
+            ..search.wider.clone()
+        };
+        let rerun = incomplete.then(|| (search.query.clone(), asked()));
         (search.run.clone().map(settled), rerun)
     }
 
@@ -533,12 +551,12 @@ impl Explorer {
     pub(super) fn after_restore(
         &mut self,
         id: TabId,
-        rerun: Option<(String, Location)>,
+        rerun: Option<(String, Wider)>,
         check: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some((query, scope)) = rerun {
-            self.run_find_again(id, &query, scope, cx).detach();
+        if let Some((query, wider)) = rerun {
+            self.run_find_again(id, &query, &wider, cx).detach();
         } else if check {
             self.drop_vanished_results(id, cx);
         }
@@ -550,62 +568,16 @@ impl Explorer {
         let Some(find) = self.tabs.get(&id).and_then(|t| t.find.as_ref()) else {
             return;
         };
-        let run = find.id;
-        let paths: Vec<PathBuf> = find
-            .entries
-            .iter()
-            .filter(|entry| checkable(&Location::from_path(entry.path.as_path())).is_some())
-            .map(|entry| entry.path.clone())
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        let asking = self.source.missing(paths);
+        let (entries, source) = (find.entries.clone(), self.source.clone());
+        // There can be hundreds of thousands, so they are gone through in the background too.
+        let looked_for = cx.background_spawn(async move {
+            let on_disk = |entry: &&FileEntry| checkable(&Location::from_path(entry.path.as_path())).is_some();
+            let paths = entries.iter().filter(on_disk).map(|entry| entry.path.clone());
+            paths.collect::<Vec<PathBuf>>()
+        });
         cx.spawn(async move |this, cx| {
-            let gone = asking.await;
-            if gone.is_empty() {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                let gone: HashSet<&OsStr> = gone.iter().map(|path| path.as_os_str()).collect();
-                let still = this
-                    .tabs
-                    .get(&id)
-                    .and_then(|t| t.find.as_ref())
-                    .is_some_and(|find| find.id == run);
-                if !still {
-                    return;
-                }
-                this.update_tab(id, |t| {
-                    if let Some(find) = &mut t.find {
-                        let kept: Vec<FileEntry> = find
-                            .entries
-                            .iter()
-                            .filter(|entry| !gone.contains(entry.path.as_os_str()))
-                            .cloned()
-                            .collect();
-                        find.entries = kept.into();
-                    }
-                    if t.selection.iter().any(|path| gone.contains(path.as_os_str())) {
-                        let was = &t.selection;
-                        let left: Vec<&Path> = was.iter().filter(|p| !gone.contains(p.as_os_str())).collect();
-                        let keep =
-                            |path: Option<&Path>| path.filter(|p| !gone.contains(p.as_os_str())).map(Path::to_path_buf);
-                        let focus = keep(was.focus()).or_else(|| left.last().map(|p| p.to_path_buf()));
-                        let anchor = keep(was.anchor()).or_else(|| focus.clone());
-                        let now = Selection {
-                            paths: Arc::new(left.into_iter().collect()),
-                            anchor,
-                            focus,
-                        };
-                        t.selection = now;
-                    }
-                });
-                this.rebuild_rows(id, cx);
-                cx.emit(ExplorerEvent::SelectionChanged(id));
-                this.tab_changed(id, cx);
-            })
-            .ok();
+            let gone = source.missing(looked_for.await).await;
+            this.update(cx, |this, cx| this.drop_gone(&gone, cx)).ok();
         })
         .detach();
     }
@@ -642,6 +614,7 @@ mod tests {
             search: Some(SearchVisit {
                 query: query.to_string(),
                 scope: Location::parse(path),
+                wider: Wider::default().without_limit(),
                 group: None,
                 run: Some(FindRun {
                     query: query.to_string(),
@@ -797,13 +770,11 @@ mod tests {
         }
         let (run, rerun) = Explorer::restored_run(&visit);
         assert!(run.is_some_and(|run| !run.running), "shown meanwhile, not running");
-        assert_eq!(rerun, Some(("x".to_string(), Location::parse("C:\\a"))));
+        let asked = Wider::in_scope(Location::parse("C:\\a")).without_limit();
+        assert_eq!(rerun.as_ref(), Some(&("x".to_string(), asked)));
         if let Some(search) = visit.search.as_mut() {
             search.run = None;
         }
-        assert_eq!(
-            Explorer::restored_run(&visit).1,
-            Some(("x".to_string(), Location::parse("C:\\a")))
-        );
+        assert_eq!(Explorer::restored_run(&visit).1, rerun);
     }
 }

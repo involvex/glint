@@ -328,6 +328,9 @@ pub(crate) struct Loaded {
     pub header: bool,
 }
 
+/// The text that is kept of the cells of a sheet, in bytes. The long ones past it are cut.
+const MOST_TEXT: usize = 8 << 20;
+
 /// Cells gathered into rows (relative to the sheet's used range), at most `limit` rows (and a header)
 /// and the first 200 columns.
 struct Grid {
@@ -338,6 +341,8 @@ struct Grid {
     columns: usize,
     /// A row came after those.
     goes_on: bool,
+    /// How much more text there is room for.
+    room: usize,
 }
 
 impl Grid {
@@ -348,6 +353,7 @@ impl Grid {
             rows: Vec::new(),
             columns: 0,
             goes_on: false,
+            room: MOST_TEXT,
         }
     }
 
@@ -373,7 +379,13 @@ impl Grid {
         if line.len() <= c {
             line.resize(c + 1, Cell::Empty);
         }
-        line[c] = Cell::of(value);
+        line[c] = match value {
+            Value::Text(text) if text.len() <= self.room => {
+                self.room -= text.len();
+                Cell::whole(value)
+            }
+            value => Cell::of(value),
+        };
         true
     }
 
@@ -392,7 +404,7 @@ impl Grid {
                 .map(|(c, column)| {
                     first
                         .get(c)
-                        .map(Cell::display)
+                        .map(|name| cut(&name.display()))
                         .filter(|t| !t.is_empty())
                         .unwrap_or_else(|| letters(column))
                 })
@@ -413,6 +425,7 @@ impl Grid {
     /// what was read counts.
     fn table(self, format: &'static str, (said_rows, said_columns): (u64, u64)) -> TablePreview {
         let (read_rows, read_columns, goes_on) = (self.rows.len() as u64, self.columns as u64, self.goes_on);
+        let start = self.start.0;
         let (names, rows, header) = self.split();
         let columns = names
             .into_iter()
@@ -428,6 +441,7 @@ impl Grid {
             columns,
             named: header,
             rows: rows.iter().map(|r| r.iter().map(Cell::display).collect()).collect(),
+            first: first_row(start, header),
             total_rows: said_rows.max(read_rows),
             total_columns: said_columns.max(read_columns),
             goes_on: goes_on && said_rows <= read_rows,
@@ -1035,6 +1049,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A cell is whole, to be copied. A sheet of nothing but long ones doesn't fill the memory for it.
+    #[test]
+    fn long_cells_are_whole_while_there_is_room_for_them() {
+        let mut grid = Grid::new((0, 0), MAX_ROWS);
+        let long = "x".repeat(3000);
+        grid.room = long.len();
+        for row in 0..2 {
+            assert!(grid.put((row, 0), Value::Text(&long)));
+        }
+        let kept = |row: usize| &grid.rows[row][0];
+        assert_eq!(kept(0), &Cell::Text(long.clone()));
+        assert_eq!(kept(1), &Cell::Text(cut(&long)));
+    }
+
     #[test]
     fn makes_a_header_of_a_first_row_of_text() {
         let mut grid = Grid::new((0, 0), MAX_ROWS);
@@ -1050,6 +1078,7 @@ mod tests {
         }
         let table = grid.table("Excel", (3, 2));
         assert_eq!(table.total_rows, 2, "the rows of data, without the header");
+        assert_eq!(table.first, 2, "the header is the sheet's first row");
         assert_eq!(
             table
                 .columns
@@ -1065,6 +1094,7 @@ mod tests {
         grid.put((5, 3), Value::Bool(true));
         let table = grid.table("Excel", (900, 2));
         assert_eq!((table.total_rows, table.goes_on), (900, false));
+        assert_eq!(table.first, 5);
         assert_eq!(
             table.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["C", "D"],

@@ -6,7 +6,7 @@ use crate::dialogs::compare_files::LINE;
 use crate::dialogs::compare_files::analysis::{Item, Mark, Shaped, marks};
 use crate::kit::label_and_value;
 use crate::kit::prelude::*;
-use crate::{t, theme};
+use crate::{i18n, t, theme};
 use gpui_kit::{HighlightStyle, StyledText};
 use std::ops::Range;
 
@@ -18,11 +18,16 @@ impl TextPane {
             None => div().into_any_element(),
             Some(Item::Fold { start, count, .. }) => {
                 let label = super::fold_label(count);
+                let ring = t.ring;
                 row()
                     .id(("compare-fold", vix))
                     .role(Role::Button)
                     .aria_label(label.clone())
                     .test_support()
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(move |style| style.border_color(ring))
                     .h(LINE)
                     .w_full()
                     .gap(space(1.5))
@@ -35,7 +40,7 @@ impl TextPane {
                         let (bg, ink) = (t.muted.opacity(0.8), t.foreground);
                         move |style| style.bg(bg).text_color(ink)
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.unfold(start, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.unfold(start, window, cx)))
                     .child(icon(IconName::UnfoldVertical).size_3())
                     .child(label)
                     .into_any_element()
@@ -155,6 +160,8 @@ impl TextPane {
             .whitespace_nowrap()
             .pr(space(2.))
             .child(StyledText::new(shown).with_highlights(highlights));
+        // The scroll bar is at the left in Arabic, before the first file's line numbers.
+        let before = if side == 0 && i18n::is_rtl() { 3. } else { 0. };
         row()
             .id(("compare-half", vix * 2 + side))
             .test_support()
@@ -165,6 +172,7 @@ impl TextPane {
             .when(changes.is_some(), |this| this.bg(tone.opacity(0.10)))
             .child(
                 div()
+                    .ml(space(before))
                     .w(space(12.))
                     .flex_none()
                     .pr(space(2.))

@@ -5,14 +5,16 @@ use crate::components::preview::handover::HOLD;
 use crate::components::preview::picture::PictureView;
 use crate::components::preview::quick_look;
 use crate::components::preview::tests::{Env as PaneEnv, setup as pane_setup};
+use crate::explorer::FakeUndoRunner;
 use crate::explorer::tags::{Backend, Fut};
 use crate::t;
 use crate::testing::{self, marks as marked};
 use glint_model::i18n::{Language, speaking};
-use glint_model::marks::{COMMENT_CAP, NotMarked, Outcome};
+use glint_model::marks::{COMMENT_CAP, NotMarked, Outcome, default_labels};
 use gpui_kit::accesskit::Live;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, VisualTestContext};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +24,7 @@ struct Recorder {
     marks: Mutex<HashMap<String, Marks>>,
     reads: Mutex<Vec<Vec<String>>>,
     sets: Mutex<Vec<(Vec<String>, Change)>>,
-    /// Reads wait until the other end of it is let go of.
+    /// Answers wait until the other end of it is let go of.
     gate: Mutex<Option<async_channel::Receiver<()>>>,
     /// Reads fail, until a test says otherwise.
     unreadable: AtomicBool,
@@ -46,8 +48,8 @@ impl Recorder {
         }
     }
 
-    /// No read is answered before what this gives is dropped.
-    fn hold_reads(&self) -> async_channel::Sender<()> {
+    /// Nothing is answered before what this gives is dropped.
+    fn hold(&self) -> async_channel::Sender<()> {
         let (held, gate) = async_channel::bounded(1);
         if let Ok(mut slot) = self.gate.lock() {
             *slot = Some(gate);
@@ -126,7 +128,13 @@ impl Backend for Recorder {
                 });
             }
         }
-        Box::pin(async move { Ok(out) })
+        let gate = self.gate.lock().map(|gate| gate.clone()).unwrap_or_default();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.recv().await.ok();
+            }
+            Ok(out)
+        })
     }
 
     fn tags_in_use(&self) -> Fut<Vec<(String, u64)>> {
@@ -345,7 +353,7 @@ fn block(cx: &mut TestAppContext, paths: &[&str], items: &[(&str, Marks)]) -> En
 /// [`block`], whose marks are read once what comes with it is dropped.
 fn waiting_block(cx: &mut TestAppContext, paths: &[&str], items: &[(&str, Marks)]) -> (Env, async_channel::Sender<()>) {
     let rec = Recorder::with(items);
-    let held = rec.hold_reads();
+    let held = rec.hold();
     (opened(cx, paths, &rec, None), held)
 }
 
@@ -610,7 +618,7 @@ fn a_picked_suggestion_stays_picked_when_more_come_in(cx: &mut TestAppContext) {
         let lately = ["bond", "turbo"].map(String::from);
         tags::hub(cx).update(cx, |tags, _| tags.remember(&lately));
     });
-    let held = env.rec.hold_reads();
+    let held = env.rec.hold();
     env.type_tag("bo");
     assert_eq!(
         env.suggested(),
@@ -1592,7 +1600,7 @@ fn the_pane_waits_a_moment_for_the_marks_of_the_next_file_and_no_longer(cx: &mut
     let backend: Arc<dyn Backend> = rec.clone();
     env.visual.update(|_, cx| tags::init_with(cx, backend));
     select(&mut env, "notes.txt");
-    let held = rec.hold_reads();
+    let held = rec.hold();
     env.select_without_settling("readme.md");
     assert_eq!(
         env.shown_name().as_deref(),
@@ -1608,7 +1616,7 @@ fn the_pane_waits_a_moment_for_the_marks_of_the_next_file_and_no_longer(cx: &mut
     );
     assert!(env.has("Tag: bond"), "its tag is there from the start");
     // Never known: after the hold the file is shown without.
-    let _held = rec.hold_reads();
+    let _held = rec.hold();
     env.select_without_settling("photo.bmp");
     assert_eq!(env.shown_name().as_deref(), Some("readme.md"));
     env.executor.advance_clock(HOLD);
@@ -1645,4 +1653,57 @@ fn the_pane_shows_the_block_for_a_file_and_not_for_an_item_in_an_archive(cx: &mu
         view.read_with(&env.visual, |v, _| v.marks().is_some()),
         "a folder has one"
     );
+}
+
+/// The keys that label the selection in the list label the item in Quick Look, whatever else is selected, and Ctrl+Z takes
+/// that back.
+#[gpui_kit::test]
+fn alt_and_a_digit_label_the_item_in_quick_look_alone(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = pane_setup(cx);
+    let rec = Recorder::with(&[]);
+    let backend: Arc<dyn Backend> = rec.clone();
+    let undone = env.visual.update(|_, cx| {
+        state::update(cx, |settings| settings.labels = default_labels());
+        tags::init_with(cx, backend);
+        FakeUndoRunner::install(cx)
+    });
+    let (notes, readme) = (env.path("notes.txt"), env.path("readme.md"));
+    env.explorer.update(&mut env.visual, |e, cx| {
+        e.set_selection([&notes, &readme], None, Some(Path::new(&notes)), cx);
+    });
+    env.look();
+    let label = |name: Option<&str>| (vec![notes.clone()], Change::Label(name.map(str::to_owned)));
+    env.press("alt-2");
+    env.until("the label in the strip", |env| env.has("Label: Orange"));
+    // The same key takes it off, and there is no eighth label.
+    env.press("alt-2");
+    env.until("no label in the strip", |env| !env.has("Label: Orange"));
+    // On a button of the header the key isn't the box's, which has the keyboard again after Escape.
+    for key in ["alt-8", "tab", "alt-2", "escape", "alt-3"] {
+        env.press(key);
+    }
+    env.until("another label in the strip", |env| env.has("Label: Yellow"));
+    env.press("alt-0");
+    env.until("no label in the strip", |env| !env.has("Label: Yellow"));
+    assert_eq!(
+        rec.sets(),
+        [label(Some("Orange")), label(None), label(Some("Yellow")), label(None)]
+    );
+    // From another item it goes back to this one, whose label was the last thing changed.
+    env.press("down");
+    env.settle();
+    assert_ne!(env.looked_at().as_deref(), Some("notes.txt"));
+    env.press("ctrl-z");
+    env.settle();
+    assert_eq!(env.looked_at().as_deref(), Some("notes.txt"));
+    let once = [[(notes.clone(), marked(Some("Yellow"), &[], None))]];
+    assert_eq!(undone.marks_put(), once);
+    // A label can take a while to be written. Until then there is nothing to take back but what was done before it.
+    let writing = rec.hold();
+    env.press("alt-2");
+    env.press("ctrl-z");
+    drop(writing);
+    env.until("a label in the strip once more", |env| env.has("Label: Orange"));
+    assert_eq!(undone.marks_put(), once);
 }

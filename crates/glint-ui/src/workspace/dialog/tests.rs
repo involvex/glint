@@ -104,18 +104,29 @@ impl Rig {
 }
 
 #[gpui_kit::test]
-fn the_window_has_the_strip_in_place_of_the_tabs_the_dock_and_the_mark(cx: &mut TestAppContext) {
+fn the_window_has_the_strip_in_place_of_the_tabs_the_dock_the_mark_and_settings(cx: &mut TestAppContext) {
     let mut rig = rig(cx, Wants::Save);
     assert!(testing::has_id(&mut rig.visual, "answer-bar"));
     assert!(
         testing::has_id(&mut rig.visual, "asking"),
         "the program that asks, where the mark is"
     );
-    for gone in ["dock", "glint-mark"] {
+    for gone in ["dock", "glint-mark", "sidebar-settings"] {
         assert!(!testing::has_id(&mut rig.visual, gone), "{gone} is left out");
     }
     // The program's title for its dialog.
     assert!(testing::has(&mut rig.visual, "Save"));
+}
+
+/// What it offers beside the dialog are words, and the window is gone before anyone learned which icon is which.
+#[gpui_kit::test]
+fn the_window_keeps_its_whole_sidebar_where_others_open_it_on_hover(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, Wants::Save);
+    let before = testing::bounds_of(&mut rig.visual, "content");
+    rig.visual
+        .update(|_, cx| crate::state::update(cx, |s| s.rail.opens_on_hover = true));
+    rig.visual.run_until_parked();
+    assert_eq!(testing::bounds_of(&mut rig.visual, "content"), before);
 }
 
 #[gpui_kit::test]

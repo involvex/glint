@@ -3,13 +3,12 @@
 use super::pointer::layout_rows;
 use super::{FileList, FileListEvent, ROW_HEIGHT};
 use crate::components::cursor::cursor_move;
+use crate::components::type_ahead;
 use crate::explorer::{NavOptions, Rows, ViewMode};
 use crate::kit::prelude::*;
-use glint_model::entries::{is_archive_file, is_recycled};
 use glint_model::grid::grid_move;
 use glint_model::location::Location;
 use glint_model::num::{nearest_f32, saturating_usize};
-use std::time::Instant;
 
 impl FileList {
     /// The pane's rows and where the keyboard is in them.
@@ -125,22 +124,26 @@ impl FileList {
             self.on_escape(cx);
             return;
         }
-        // Type-ahead: a printable key (not Space, which previews) jumps to the next name starting with what
-        // was typed.
-        let typed = keystroke
-            .key_char
-            .as_deref()
-            .filter(|text| text.chars().count() == 1 && key != "space")
-            .map(str::to_lowercase);
-        if let Some(letter) = typed {
-            let jump = self.typeahead.press(&letter, Instant::now(), at, rows.len(), |i| {
-                rows.get(i).map(|e| e.lower.as_str())
-            });
-            if let Some(path) = jump.and_then(|i| rows.get(i)).map(|entry| entry.path.clone()) {
-                self.explorer
-                    .update(cx, |explorer, cx| explorer.select_only(Some(&path), cx));
-            }
-            cx.stop_propagation();
+        // A printable key goes on to Windows, which puts an accent and its letter together.
+        if let Some(letter) = type_ahead::letter(event) {
+            self.type_on(&letter, at, &rows, cx);
+        }
+    }
+
+    /// Type-ahead: `typed` jumps to the next name with what was typed.
+    fn type_on(&mut self, typed: &str, at: Option<usize>, rows: &Rows, cx: &mut Context<Self>) {
+        let jump = self.typeahead.update(cx, |ahead, cx| ahead.typed(typed, at, rows, cx));
+        if let Some(path) = jump.and_then(|i| rows.get(i)).map(|entry| entry.path.clone()) {
+            self.explorer
+                .update(cx, |explorer, cx| explorer.select_only(Some(&path), cx));
+        }
+    }
+
+    /// Space: a part of the name being typed, or else the window's Quick Look.
+    pub(super) fn space(&mut self, cx: &mut Context<Self>) {
+        match self.rows_and_focus(cx) {
+            Some((rows, at)) if self.typeahead.read(cx).takes_space(&rows, cx) => self.type_on(" ", at, &rows, cx),
+            _ => cx.propagate(),
         }
     }
 
@@ -172,21 +175,8 @@ impl FileList {
 
     /// Ctrl+Enter: each selected folder (and archive) in a new tab.
     pub(super) fn open_in_tabs(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.explorer.read(cx).pane_tab(self.pane) else {
-            return;
-        };
-        let folders: Vec<Location> = tab
-            .rows
-            .chosen(&tab.selection)
-            .into_iter()
-            .filter(|e| (e.dir || is_archive_file(e)) && !is_recycled(e))
-            .map(|e| Location::from_path(e.path.clone()))
-            .collect();
-        self.explorer.update(cx, |explorer, cx| {
-            for folder in folders {
-                explorer.open_in_new_tab(folder, cx);
-            }
-        });
+        self.explorer
+            .update(cx, |explorer, cx| explorer.open_selection_in_tabs(self.pane, cx));
     }
 
     /// Ctrl+A.

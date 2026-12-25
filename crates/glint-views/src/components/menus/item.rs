@@ -26,21 +26,21 @@ use crate::kit::prelude::*;
 use crate::{notices, t};
 use glint_model::entries::{
     CloudState, FileEntry, InArchive, attr, cloud_state, is_archive_file, is_archived, is_browsable, is_closed,
-    is_cloud_file, is_recycled,
+    is_cloud_file, is_recycled, older_first,
 };
 use glint_model::location::Location;
 use glint_model::paths::{into_text, same_path};
 use std::path::PathBuf;
 
-/// The pictures Windows' text recognition reads.
-const TEXT_PICTURES: &[&str] = &["png", "jpg", "jpeg", "jpe", "bmp", "gif", "tif", "tiff", "webp"];
-
 /// The facts about the pane the items are in. Built by the host from the explorer, the saved state and
 /// [`MenuData`]; tests build it by hand.
 #[derive(Clone, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one thing about the pane")]
 pub struct ItemCtx {
-    /// The pane, for "Open in the other pane" and for which side Compare puts a file.
+    /// The pane, for "Open in the other pane".
     pub pane: usize,
+    /// It comes before the other pane in the order they read in: its file is the left one when two are compared.
+    pub reads_first: bool,
     /// The folder shown (`path`).
     pub folder: String,
     /// A search's results are shown (`find`).
@@ -57,7 +57,7 @@ pub struct ItemCtx {
     pub other_selected: Vec<FileEntry>,
     /// The other pane's folder and the files in it, when it has no search or archive shown.
     pub other_listing: Option<(String, std::sync::Arc<[FileEntry]>)>,
-    /// The pinned folders (`pinned`).
+    /// What is pinned to the sidebar, folders and files.
     pub pinned: Vec<Location>,
     /// The editor Settings names (`editorPath`), empty when none is named.
     pub editor_path: PathBuf,
@@ -70,6 +70,9 @@ pub struct ItemCtx {
     /// The targets Windows is known to have marked as downloaded from the internet. A file whose mark isn't known
     /// yet isn't in it.
     pub blocked: Vec<PathBuf>,
+    /// The one target, when it is a folder that everything can be taken out of
+    /// ([`Explorer::can_take_out`](crate::explorer::Explorer::can_take_out)).
+    pub comes_apart: Option<FileEntry>,
 }
 
 /// What the menu's parts share: the items and what was worked out about them.
@@ -161,7 +164,7 @@ impl<'a> Facts<'a> {
         // Two files side by side: the two chosen in this pane, the one chosen here against the one chosen in the
         // other pane, or its namesake in the other pane.
         let pair = match targets {
-            [a, b] if !fixed && !a.dir && !b.dir => Some((a, b)),
+            [a, b] if !fixed && !a.dir && !b.dir => Some(older_first(a, b)),
             _ => None,
         };
         let other_chosen = match (one, c.other_selected.as_slice()) {
@@ -238,10 +241,10 @@ impl<'a> Facts<'a> {
             .and_then(|probed| probed.opens_with.as_deref())
     }
 
-    /// The one item is pinned to the sidebar.
+    /// Everything that is selected is pinned to the sidebar.
     fn pinned(&self) -> bool {
-        self.one
-            .is_some_and(|e| self.c.pinned.contains(&Location::from_path(&e.path)))
+        let is_pinned = |e: &FileEntry| self.c.pinned.contains(&Location::from_path(&e.path));
+        self.targets.iter().all(is_pinned)
     }
 }
 

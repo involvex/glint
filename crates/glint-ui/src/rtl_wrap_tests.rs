@@ -1,4 +1,5 @@
-//! Right-to-left paragraphs that wrap, through GPUI's text system with the real DirectWrite behind it.
+//! Right-to-left paragraphs that wrap, and Arabic lines that begin with a name in Latin letters, through GPUI's text
+//! system with the real DirectWrite behind it.
 //!
 //! The headless test platform shapes with a stand-in that knows nothing of bidirectional text, so these tests start
 //! the real platform once (no window is opened, as the text system is all they need), shape every paragraph inside
@@ -7,12 +8,25 @@
 //! What they pin down (vendor/gpui-pre-0.3.12, `text_system/line_layout.rs`, `layout_rtl_rows`): the break points of
 //! a right-to-left paragraph come in reading order, never inside a word; every row is laid out as a line of its own,
 //! so it is as wide as its words and no wider than the wrap width; the row's first word is on its right; and the hit
-//! testing (`index_for_position`, `closest_index_for_position`, `position_for_index`) agrees with what is drawn.
+//! testing (`index_for_position`, `closest_index_for_position`, `position_for_index`) agrees with what is drawn. A name
+//! that has no room is cut where its last row is full, and its "…" is at the end of it (`truncate_rtl_text`).
+//!
+//! A paragraph of a Markdown file with code or a picture in it is broken into rows by `LineWrapper`, from pieces of its
+//! text that are as wide as they are shaped (`wrap_pieces`; vendor/gpui-base-0.9.1, `text/inline_flow.rs`): such rows
+//! are as full as those of a paragraph without.
+//!
+//! A drag over such text selects what is read from where it begins to where it ends (vendor/gpui-base-0.9.1,
+//! `text/inline/drag.rs`).
 
 use glint_model::cut::Cut as _;
 use glint_model::num::nearest_f32;
-use gpui_kit::{Font, FontWeight, Hsla, SharedString, TextRun, WindowTextSystem, WrappedLine, point, px};
-use std::sync::OnceLock;
+use gpui_kit::base::text::DraggedText;
+use gpui_kit::{
+    Font, FontWeight, Hsla, IndentAdjustment, LineFragment, Pixels, Point, SharedString, TextAlign, TextRun,
+    WindowTextSystem, WrappedLine, WrappedLineLayout, point, px,
+};
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 const LINE_HEIGHT: f32 = 20.;
 const FONT_SIZE: f32 = 16.;
@@ -31,6 +45,63 @@ const ENGLISH: &str = "This is an English paragraph that is long enough to wrap 
 
 /// A short Arabic sentence that fits in one row.
 const SHORT: &str = "جملة قصيرة.";
+
+/// What the status bar says of a search in Arabic. Who answered has no translation, so the line begins with a
+/// right-to-left mark (`i18n::from_its_side`).
+const SEARCHED: &str = "\u{200F}index · عُثر على 48 خلال \u{202A}2.7 ms\u{202C}";
+
+/// The same line in an embedding in place of the mark.
+const SEARCHED_EMBEDDED: &str = "\u{202B}index · عُثر على 48 خلال \u{202A}2.7 ms\u{202C}\u{202C}";
+
+/// A notice that begins with a folder's name, which ends in a sign. A left-to-right mark holds it there (`i18n::put`).
+const NAME_TAKEN: &str = "\u{200F}«Report (2)\u{200E}» موجود بالفعل.";
+
+/// What the status bar says of a drive that is nearly full, its colon held in the same way.
+const NEARLY_FULL: &str = "\u{200F}C:\u{200E} ممتلئ تقريبًا";
+
+/// Facts with a mark behind each that a comma sets apart from the next (`i18n::join`). Three are in Latin letters, and
+/// the last one is an Arabic part that begins with a number.
+const FACTS: &str = "\u{200F}MJPEG\u{200F}، \u{202A}1800 × 1200\u{202C}\u{200F}، \u{202A}308 KB\u{202C}\u{200F}، \
+                     \u{202B}\u{202A}24\u{202C} إطار/ث\u{202C}";
+
+/// A folder's name with a shortcut in brackets behind it, set apart in the same way (`i18n::t`).
+const SHORTCUT: &str = "رجوع إلى Downloads\u{200F} (Alt+Left)";
+
+/// Latin words of a text itself with a sign at an edge, as the catalog has them.
+const SIGNS: &str = "اكتب label:\u{200E} لتخطي \u{200E}.gitignore هنا";
+
+/// An Arabic sentence that begins with an Arabic name, as `i18n::put` sets one apart.
+const NAMED: &str = "\u{202B}تقرير الربع الأول\u{202C} موجود بالفعل في هذا المجلد.";
+
+/// An English sentence that begins with one, and ends with a size.
+const NAMED_IN_ENGLISH: &str = "\u{202B}تقرير\u{202C} has \u{202A}2 MB\u{202C}";
+
+/// An Arabic sentence with another in quotation marks, which has its direction for itself as each value of a sentence.
+const QUOTED: &str = "كتبت «\u{202B}اجعل الألوان أهدأ والخلفية أغمق قليلا مع لمسة من الذهب\u{202C}» قبل أن تغلق النافذة.";
+
+/// An Arabic sentence with a long name in Latin letters that ends in a sign.
+const LATIN_NAME: &str = "الملف \u{202A}The northern lights over the harbor, a field guide!\u{202C} موجود بالفعل.";
+
+/// An English sentence with a long Arabic name that ends in a sign.
+const ARABIC_NAME: &str = "The file \u{202B}الأضواء الشمالية فوق الميناء دليل ميداني كامل!\u{202C} is there already.";
+
+/// A long name of a file in an isolate, as it is written in an English window (`kit::isolate`).
+const NAME: &str = "\u{2067}عمرو دياب - أغنية الليلة من ألبوم 2019 الجديد كاملا بجودة عالية.mp3\u{2069}";
+
+/// The same name in an embedding, as it is written in an Arabic window (`kit::rtl_line`).
+const NAME_EMBEDDED: &str = "\u{202B}عمرو دياب - أغنية الليلة من ألبوم 2019 الجديد كاملا بجودة عالية.mp3\u{202C}";
+
+/// A long name that begins with Latin letters, and has numbers between its Arabic words.
+const NAME_AFTER_LATIN: &str = "The best of عمرو دياب 2019 أم كلثوم و فيروز 10 أغنيات كاملة بجودة عالية.mp3";
+
+/// A narrow letter with two marks, which take no room of their own.
+const MARKED: &str = "\u{0644}\u{0651}\u{0650}";
+
+/// The end of an Arabic sentence with the name of a file in it.
+const FILE_NAME: &str = "سطرا، وحفظته باسم report.docx في";
+
+/// Words that end with marks, in Arabic and in Hebrew.
+const MARKED_WORDS: &str = "كِتَابٌ جَدِيدٌ word שָׁלוֹם כָּל كَلِمَةٌ";
 
 /// One glyph of a row: the text index it shows, and where it is on the (concatenated) line.
 #[derive(Clone, Debug)]
@@ -296,6 +367,246 @@ fn shape(
     }
 }
 
+/// `text`, which has Arabic letters, cut to `rows` rows of `width`.
+fn cut(system: &WindowTextSystem, text: &str, rows: usize, width: f32, bold_middle: bool) -> String {
+    let runs = text_runs(text, bold_middle);
+    let (cut, runs) = system
+        .truncate_rtl_text(&SharedString::new(text), px(FONT_SIZE), &runs, px(width), rows, "…")
+        .expect("it has Arabic letters");
+    assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), cut.len());
+    cut.to_string()
+}
+
+/// The three names, cut to one row and to two of a few widths.
+fn cut_names(system: &WindowTextSystem) -> Vec<Shaped> {
+    let mut cut_names = Vec::new();
+    for name in [NAME, NAME_EMBEDDED, NAME_AFTER_LATIN] {
+        for (rows, width) in [(1, 110.), (1, 150.), (1, 200.), (2, 110.), (2, 150.), (2, 200.)] {
+            cut(system, name, rows, width, true);
+            let name = cut(system, name, rows, width, false).leak();
+            cut_names.push(shape(system, name, width, Some(rows), false));
+        }
+    }
+    cut_names
+}
+
+/// A paragraph in the rows that `LineWrapper` breaks it into.
+#[derive(Debug)]
+struct Wrapped {
+    wrap_width: f32,
+    /// The rows, each with its width and that of the word after it.
+    rows: Vec<(&'static str, f32, f32)>,
+}
+
+/// Breaks `text` into rows by its shaped pieces, or by the widths of its letters.
+fn wrap(system: &WindowTextSystem, text: &'static str, wrap_width: f32, shaped: bool) -> Wrapped {
+    let runs = text_runs(text, true);
+    let line = system.shape_line(SharedString::from(text), px(FONT_SIZE), &runs, None);
+    let pieces = line.wrap_pieces(text);
+    let fragments: Vec<LineFragment> = if shaped {
+        pieces
+            .iter()
+            .map(|piece| {
+                let (text, width) = (text.cut(piece.range.clone()), piece.width);
+                if piece.space {
+                    LineFragment::text(text)
+                } else {
+                    LineFragment::Shaped { text, width }
+                }
+            })
+            .collect()
+    } else {
+        vec![LineFragment::text(text)]
+    };
+    let mut wrapper = system.line_wrapper(run(FontWeight::NORMAL, 0).font, px(FONT_SIZE));
+    let mut ends: Vec<usize> = wrapper
+        .wrap_line(&fragments, px(wrap_width), IndentAdjustment::NoIndent)
+        .map(|boundary| boundary.ix)
+        .collect();
+    ends.push(text.len());
+
+    let width = |range: Range<usize>| -> f32 {
+        pieces
+            .iter()
+            .filter(|piece| range.contains(&piece.range.start))
+            .map(|piece| f32::from(piece.width))
+            .sum()
+    };
+    let mut start = 0;
+    let rows = ends
+        .into_iter()
+        .map(|end| {
+            let next_word = text.cut(end..).find(' ').map_or(text.len(), |space| end + space + 1);
+            let row = (text.cut(start..end), width(start..end), width(end..next_word));
+            start = end;
+            row
+        })
+        .collect();
+    Wrapped { wrap_width, rows }
+}
+
+/// A part of a paragraph on one row, set in the direction of the paragraph.
+#[derive(Debug)]
+struct Part {
+    text: &'static str,
+    /// Where each character is, as its left and right edge.
+    letters: Vec<(char, f32, f32)>,
+    /// The characters that the middle of each of them is said to be.
+    clicked: Vec<char>,
+    width: f32,
+}
+
+impl Part {
+    /// Where the first `letter` of the text is.
+    fn left_of(&self, letter: char) -> f32 {
+        self.letters.iter().find(|(c, ..)| *c == letter).unwrap().1
+    }
+}
+
+/// Lays `text` out as part of a paragraph that reads from the right, or from the left.
+fn part(system: &WindowTextSystem, text: &'static str, reads_from_right: bool) -> Part {
+    let runs = text_runs(text, false);
+    let lines = system
+        .shape_text_reading(
+            SharedString::from(text),
+            px(FONT_SIZE),
+            &runs,
+            None,
+            None,
+            Some(reads_from_right),
+        )
+        .expect("the part shapes");
+    let line = &lines[0];
+    let letters: Vec<(char, f32, f32)> = text
+        .char_indices()
+        .map(|(ix, c)| {
+            let places = line.unwrapped_layout.x_ranges_for_index_range(ix..ix + c.len_utf8());
+            let place = places.first().expect("each character has a place");
+            (c, f32::from(place.start), f32::from(place.end))
+        })
+        .collect();
+    let clicked = letters
+        .iter()
+        .map(|(_, left, right)| {
+            let middle = point(px(f32::midpoint(*left, *right)), px(1.));
+            let index = line
+                .index_for_position(middle, px(LINE_HEIGHT))
+                .expect("it is on the text");
+            text.cut(index..).chars().next().unwrap()
+        })
+        .collect();
+    Part {
+        text,
+        letters,
+        clicked,
+        width: f32::from(line.width()),
+    }
+}
+
+/// A paragraph to drag over.
+struct Page {
+    text: &'static str,
+    line: Arc<WrappedLineLayout>,
+    rows: Vec<Row>,
+    width: f32,
+    align: TextAlign,
+    from_right: bool,
+}
+
+/// A letter with a glyph of its own.
+#[derive(Debug)]
+struct Letter {
+    text: Range<usize>,
+    row: usize,
+    left: f32,
+    right: f32,
+    from_right: bool,
+}
+
+impl Letter {
+    /// A point on the half of the letter that is read first, or on the other one.
+    fn on_half(&self, first: bool) -> Point<Pixels> {
+        let part = if first == self.from_right { 0.75 } else { 0.25 };
+        let y = (nearest_f32(self.row) + 0.5) * LINE_HEIGHT;
+        point(px(self.left + (self.right - self.left) * part), px(y))
+    }
+}
+
+impl Page {
+    fn new(system: &WindowTextSystem, text: &'static str, wrap_width: f32, align: TextAlign) -> Self {
+        let runs = text_runs(text, false);
+        let wrap = Some(px(wrap_width));
+        let lines = system
+            .shape_text(SharedString::from(text), px(FONT_SIZE), &runs, wrap, None)
+            .expect("the paragraph shapes");
+        Self {
+            text,
+            rows: shaped_rows(&lines[0], text.len()),
+            line: Arc::clone(&lines[0]),
+            width: wrap_width,
+            align,
+            from_right: text.starts_with(is_arabic),
+        }
+    }
+
+    /// Where `text`, which is on `row`, is drawn.
+    fn places(&self, row: usize, text: Range<usize>) -> Vec<(f32, f32)> {
+        let left = f32::from(self.line.row_left(row, self.align, px(self.width))) - self.rows[row].left;
+        let places = self.line.unwrapped_layout.x_ranges_for_index_range(text);
+        places
+            .iter()
+            .map(|place| (f32::from(place.start) + left, f32::from(place.end) + left))
+            .collect()
+    }
+
+    fn letters(&self) -> Vec<Letter> {
+        let glyphs: Vec<usize> = self
+            .rows
+            .iter()
+            .flat_map(|row| &row.glyphs)
+            .map(|glyph| glyph.index)
+            .collect();
+        let has_glyph = |ix: usize| ix == self.text.len() || glyphs.contains(&ix);
+        self.text
+            .char_indices()
+            .filter(|(_, c)| c.is_alphanumeric())
+            .map(|(ix, c)| (ix..ix + c.len_utf8(), c))
+            .filter(|(text, _)| has_glyph(text.start) && has_glyph(text.end))
+            .map(|(text, c)| {
+                let row = self.rows.iter().rposition(|row| row.start <= text.start).unwrap();
+                let (left, right) = self.places(row, text.clone())[0];
+                Letter {
+                    text,
+                    row,
+                    left,
+                    right,
+                    from_right: is_arabic(c),
+                }
+            })
+            .collect()
+    }
+
+    /// What a drag selects.
+    fn drag(&self, from: Point<Pixels>, to: Point<Pixels>) -> &'static str {
+        self.dragged().range(from, to).map_or("", |range| self.text.cut(range))
+    }
+
+    fn dragged(&self) -> DraggedText<'_> {
+        DraggedText {
+            text: self.text,
+            lines: std::slice::from_ref(&self.line),
+            row_height: px(LINE_HEIGHT),
+            align: self.align,
+            width: px(self.width),
+            reads_from_right: None,
+        }
+    }
+}
+
+fn is_arabic(c: char) -> bool {
+    matches!(c, '\u{0600}'..='\u{06FF}')
+}
+
 struct Paragraphs {
     arabic: Shaped,
     arabic_bold: Shaped,
@@ -305,13 +616,45 @@ struct Paragraphs {
     english_with_arabic: Shaped,
     english: Shaped,
     short: Shaped,
+    searched: Shaped,
+    searched_embedded: Shaped,
+    name_taken: Shaped,
+    nearly_full: Shaped,
+    facts: Shaped,
+    shortcut: Shaped,
+    signs: Shaped,
+    named: Shaped,
+    named_in_english: Shaped,
+    quoted: Shaped,
+    latin_name: Shaped,
+    arabic_name: Shaped,
+    name: Shaped,
+    name_after_latin: Shaped,
+    cut_names: Vec<Shaped>,
+    cut_arabic: String,
+    cut_long: String,
+    cut_marked: String,
+    /// The Arabic paragraphs broken by their shaped pieces at a few widths, and the first by its letters.
+    wrapped: Vec<Wrapped>,
+    wrapped_by_letters: Wrapped,
+    /// Parts of an Arabic paragraph with code in it, and one of an English paragraph.
+    latin_first: Part,
+    latin_only: Part,
+    comma: Part,
+    arabic_first: Part,
+    /// An Arabic sentence with the name of a file in it, on one row.
+    file_name: Page,
+    /// Words with marks on their letters, the last one too.
+    marked_words: Page,
+    /// Paragraphs of several rows, each at the left, in the middle and at the right.
+    pages: Vec<Page>,
 }
 
 /// Starts the real platform once, shapes every paragraph, and shuts it down again.
 fn paragraphs() -> &'static Paragraphs {
     static PARAGRAPHS: OnceLock<Paragraphs> = OnceLock::new();
     PARAGRAPHS.get_or_init(|| {
-        let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let result = Arc::new(std::sync::Mutex::new(None));
         let slot = result.clone();
         gpui_kit::application().run(move |cx| {
             let system = WindowTextSystem::new(cx.text_system().clone());
@@ -325,12 +668,54 @@ fn paragraphs() -> &'static Paragraphs {
                 english_with_arabic: shape(&system, ENGLISH_WITH_ARABIC, 220., None, false),
                 english: shape(&system, ENGLISH, 200., None, false),
                 short: shape(&system, SHORT, 200., None, false),
+                searched: shape(&system, SEARCHED, 2000., None, false),
+                searched_embedded: shape(&system, SEARCHED_EMBEDDED, 2000., None, false),
+                name_taken: shape(&system, NAME_TAKEN, 2000., None, false),
+                nearly_full: shape(&system, NEARLY_FULL, 2000., None, false),
+                facts: shape(&system, FACTS, 2000., None, false),
+                shortcut: shape(&system, SHORTCUT, 2000., None, false),
+                signs: shape(&system, SIGNS, 2000., None, false),
+                named: shape(&system, NAMED, 180., None, false),
+                named_in_english: shape(&system, NAMED_IN_ENGLISH, 2000., None, false),
+                quoted: shape(&system, QUOTED, 300., None, false),
+                latin_name: shape(&system, LATIN_NAME, 300., None, false),
+                arabic_name: shape(&system, ARABIC_NAME, 300., None, false),
+                name: shape(&system, NAME, 150., None, false),
+                name_after_latin: shape(&system, NAME_AFTER_LATIN, 150., None, false),
+                cut_names: cut_names(&system),
+                cut_arabic: cut(&system, ARABIC, 2, 200., false),
+                cut_long: cut(&system, &ARABIC.repeat(20), 2, 200., false),
+                cut_marked: cut(&system, &MARKED.repeat(60), 1, 340., false),
+                wrapped: [ARABIC, MIXED, ENGLISH_WITH_ARABIC]
+                    .into_iter()
+                    .flat_map(|text| [200., 220., 300., 420.].map(|width| wrap(&system, text, width, true)))
+                    .collect(),
+                wrapped_by_letters: wrap(&system, ARABIC, 200., false),
+                latin_first: part(&system, "Visual ثم كتبت ", true),
+                latin_only: part(&system, "Visual ", true),
+                comma: part(&system, "، ", true),
+                arabic_first: part(&system, "طويلة in the ", false),
+                file_name: Page::new(&system, FILE_NAME, 2000., TextAlign::Left),
+                marked_words: Page::new(&system, MARKED_WORDS, 2000., TextAlign::Left),
+                pages: [ARABIC, MIXED, ENGLISH_WITH_ARABIC, ENGLISH]
+                    .into_iter()
+                    .flat_map(|text| {
+                        [TextAlign::Left, TextAlign::Center, TextAlign::Right]
+                            .map(|align| Page::new(&system, text, 220., align))
+                    })
+                    .collect(),
             });
             cx.quit();
         });
         let paragraphs = result.lock().unwrap().take();
         paragraphs.expect("the platform ran and shaped the paragraphs")
     })
+}
+
+/// Where the first character of `word` is drawn, among `glyphs` of the paragraph.
+fn x_of(shaped: &Shaped, glyphs: &[Glyph], word: &str) -> f32 {
+    let index = shaped.text.find(word).unwrap();
+    glyphs.iter().find(|glyph| glyph.index == index).unwrap().x
 }
 
 /// A row never starts inside a word: the text before it ends in a space (or a hyphen).
@@ -471,6 +856,345 @@ fn a_short_arabic_sentence_stays_one_row_and_reads_from_the_right() {
     // Wrapping didn't change a thing about its width.
     assert!(shaped.width <= shaped.wrap_width);
     assert!((shaped.rows[0].right - shaped.width).abs() < 0.5);
+}
+
+/// Checks that each of `words` is drawn left of the one before it, whether the line may wrap or not.
+fn assert_from_the_right(shaped: &Shaped, words: &[&str]) {
+    for glyphs in [&shaped.unwrapped, &shaped.rows[0].glyphs] {
+        let xs: Vec<f32> = words.iter().map(|word| x_of(shaped, glyphs, word)).collect();
+        assert!(xs.windows(2).all(|pair| pair[0] > pair[1]), "{words:?} are at {xs:?}");
+    }
+}
+
+/// Checks that each of `parts` is drawn right of the one before it, whether the line may wrap or not.
+fn assert_from_the_left(shaped: &Shaped, parts: &[&str]) {
+    for glyphs in [&shaped.unwrapped, &shaped.rows[0].glyphs] {
+        let xs: Vec<f32> = parts.iter().map(|part| x_of(shaped, glyphs, part)).collect();
+        assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "{parts:?} are at {xs:?}");
+    }
+}
+
+#[test]
+fn an_arabic_line_that_begins_with_a_latin_word_reads_from_the_right() {
+    let searched = &paragraphs().searched;
+    assert_from_the_right(searched, &["index", "عُثر", "على", "48", "خلال", "2.7"]);
+    let name_taken = &paragraphs().name_taken;
+    assert_from_the_right(name_taken, &["«", "Report", "» ", "موجود", "بالفعل"]);
+    let leftmost = name_taken.unwrapped.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert_eq!(
+        leftmost.index,
+        name_taken.text.len() - 1,
+        "the full stop ends the line on its left"
+    );
+    let nearly_full = &paragraphs().nearly_full;
+    assert_from_the_right(nearly_full, &["C:", "ممتلئ", "تقريبًا"]);
+    // The mark that does it is never seen: the line is as wide as in an embedding.
+    assert!((searched.width - paragraphs().searched_embedded.width).abs() < 0.5);
+}
+
+#[test]
+fn latin_parts_that_only_signs_set_apart_stand_in_turn_in_an_arabic_line() {
+    let all = paragraphs();
+    assert_from_the_right(&all.facts, &["MJPEG", "،", "1800", "308", "24", "إطار"]);
+    assert_from_the_left(&all.facts, &["1800", "×", "1200"]);
+    assert_from_the_right(&all.shortcut, &["رجوع", "إلى", "Downloads", "(", "Alt", ")"]);
+}
+
+#[test]
+fn a_latin_part_of_an_arabic_line_keeps_its_own_order() {
+    let all = paragraphs();
+    assert_from_the_left(&all.searched, &["2.7", "ms"]);
+    assert_from_the_left(&all.name_taken, &["Report", "(", "2", ")"]);
+    assert_from_the_left(&all.nearly_full, &["C", ":"]);
+    // A sign stays at the edge of its word that a left-to-right mark holds it at.
+    assert_from_the_left(&all.signs, &["label", ":"]);
+    assert_from_the_left(&all.signs, &[".", "gitignore"]);
+    assert_from_the_right(&all.signs, &["اكتب", "label", "لتخطي", "gitignore", "هنا"]);
+}
+
+#[test]
+fn a_name_that_a_sentence_begins_with_says_nothing_of_its_side() {
+    let named = &paragraphs().named;
+    assert_from_the_right(named, &["تقرير", "الربع"]);
+    let leftmost = |glyphs: &[Glyph]| glyphs.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap().index;
+    let stop = named.text.len() - 1;
+    assert_eq!(
+        leftmost(&named.unwrapped),
+        stop,
+        "the full stop ends the line on its left"
+    );
+    assert!(named.rows.len() >= 2);
+    assert_eq!(leftmost(&named.rows.last().unwrap().glyphs), stop);
+    assert_from_the_left(&paragraphs().named_in_english, &["تقرير", "has", "2", "MB"]);
+}
+
+/// Checks that a part of `shaped`, which begins and ends with a direction of its own, wraps, and that of the row that it
+/// ends in each of `words` is drawn beside the one before it: at its left if `is_from_the_right`.
+fn assert_part_ends_in_turn(shaped: &Shaped, words: &[&str], is_from_the_right: bool) {
+    let ends = shaped.text.find('\u{202C}').unwrap();
+    let row = shaped
+        .rows
+        .iter()
+        .find(|row| (row.start..row.end).contains(&ends))
+        .unwrap();
+    let begins = shaped.text.find(['\u{202A}', '\u{202B}']).unwrap();
+    assert!(begins < row.start, "all of the part is in one row");
+    let xs: Vec<f32> = words.iter().map(|word| x_of(shaped, &row.glyphs, word)).collect();
+    let is_in_turn = xs.windows(2).all(|pair| (pair[0] > pair[1]) == is_from_the_right);
+    assert!(is_in_turn, "{words:?} are at {xs:?} in {:?}", shaped.row_text(row));
+}
+
+#[test]
+fn a_part_that_wraps_keeps_its_direction_and_that_of_what_comes_after_it() {
+    let all = paragraphs();
+    for shaped in [&all.quoted, &all.latin_name, &all.arabic_name] {
+        assert_breaks_between_words(shaped);
+        assert_rows_cover_text(shaped);
+        assert_rows_fit(shaped);
+        assert_rows_are_left_to_right(shaped);
+    }
+    assert_part_ends_in_turn(&all.quoted, &["الذهب", "»", "قبل"], true);
+    assert_part_ends_in_turn(&all.latin_name, &["guide", "موجود", "بالفعل"], true);
+    assert_part_ends_in_turn(&all.latin_name, &["guide", "!"], false);
+    assert_part_ends_in_turn(&all.arabic_name, &["كامل", "!"], true);
+    assert_part_ends_in_turn(&all.arabic_name, &["كامل", "is there"], false);
+}
+
+/// The space that a row was broken at is behind its last word: in the middle of a row that ends with a part read the other
+/// way. It takes no room there, or the first word would reach over the end of the row.
+#[test]
+fn a_row_that_ends_with_a_part_read_the_other_way_closes_up() {
+    let shaped = &paragraphs().latin_name;
+    let row = &shaped.rows[0];
+    assert!(shaped.row_text(row).ends_with(' '));
+    let alef = row.right - x_of(shaped, &row.glyphs, "الملف");
+    assert!((3. ..6.).contains(&alef), "its first letter has {alef} px");
+}
+
+#[test]
+fn a_name_in_an_isolate_is_read_from_the_right_in_each_of_its_rows() {
+    let shaped = &paragraphs().name;
+    assert_from_the_right(shaped, &["عمرو", "دياب", "-", "أغنية"]);
+    assert!(shaped.rows.len() >= 3);
+    assert_breaks_between_words(shaped);
+    assert_rows_fit(shaped);
+    assert_rows_are_left_to_right(shaped);
+    // Its ending is at the left of the last row.
+    let last = shaped.rows.last().unwrap();
+    assert_eq!(last.glyphs[0].index, shaped.text.find("mp3").unwrap());
+}
+
+#[test]
+fn a_row_with_a_number_between_arabic_words_begins_at_its_left_edge() {
+    let shaped = &paragraphs().name_after_latin;
+    assert!(shaped.rows.len() >= 3);
+    assert_breaks_between_words(shaped);
+    assert_rows_cover_text(shaped);
+    assert_rows_fit(shaped);
+    assert_rows_are_left_to_right(shaped);
+}
+
+#[test]
+fn rows_broken_by_shaped_pieces_are_full_and_end_between_words() {
+    for wrapped in &paragraphs().wrapped {
+        let (last, rows) = wrapped.rows.split_last().unwrap();
+        assert!(!rows.is_empty(), "{wrapped:?}");
+        assert!(last.1 <= wrapped.wrap_width + 0.5, "{wrapped:?}");
+        for (row, width, next_word) in rows {
+            assert!(row.ends_with([' ', '-']), "{row:?} ends inside a word in {wrapped:?}");
+            assert!(*width <= wrapped.wrap_width + 0.5, "{row:?} has no room in {wrapped:?}");
+            assert!(
+                width + next_word > wrapped.wrap_width - 0.5,
+                "the word after {row:?} has room in {wrapped:?}"
+            );
+        }
+    }
+    // The widths of single letters say that a row is full long before it is.
+    let by_letters = &paragraphs().wrapped_by_letters;
+    assert!(
+        by_letters
+            .rows
+            .iter()
+            .any(|(_, width, next_word)| *next_word > 0. && width + next_word < by_letters.wrap_width - 5.),
+        "{by_letters:?}"
+    );
+}
+
+/// A row of a paragraph with code in it is laid out in parts, and each has the paragraph's direction.
+#[test]
+fn a_part_of_a_paragraph_is_read_the_way_the_paragraph_is() {
+    let shaped = paragraphs();
+    let Part { letters, width, .. } = &shaped.latin_first;
+    assert!(
+        shaped.latin_first.left_of('V') > shaped.latin_first.left_of('ث'),
+        "{letters:?}"
+    );
+    assert!(
+        (letters[5].2 - width).abs() < 0.5,
+        "the Latin word is at the right end: {letters:?}"
+    );
+    // The space is behind the last word, which is at its left.
+    for part in [&shaped.latin_first, &shaped.latin_only, &shaped.comma] {
+        let (space, left, right) = *part.letters.last().unwrap();
+        assert!(space == ' ' && left.abs() < 0.5 && right > 1., "{part:?}");
+    }
+    let english = &shaped.arabic_first;
+    assert!(english.left_of('ط') < english.left_of('i'), "{english:?}");
+    let (space, _, right) = *english.letters.last().unwrap();
+    assert!(space == ' ' && (right - english.width).abs() < 0.5, "{english:?}");
+}
+
+#[test]
+fn a_click_on_a_part_of_a_paragraph_finds_its_character() {
+    let shaped = paragraphs();
+    for part in [
+        &shaped.latin_first,
+        &shaped.latin_only,
+        &shaped.comma,
+        &shaped.arabic_first,
+    ] {
+        assert_eq!(part.clicked, part.text.chars().collect::<Vec<_>>(), "{part:?}");
+    }
+}
+
+#[test]
+fn a_drag_over_part_of_a_latin_word_in_arabic_selects_that_part() {
+    let page = &paragraphs().file_name;
+    let letters = page.letters();
+    let letter = |c: char| {
+        letters
+            .iter()
+            .find(|letter| page.text.cut(letter.text.clone()).starts_with(c))
+    };
+    let (p, t) = (letter('p').unwrap(), letter('t').unwrap());
+    assert_eq!(page.drag(p.on_half(true), t.on_half(false)), "port");
+    assert_eq!(page.drag(t.on_half(false), p.on_half(true)), "port");
+}
+
+/// What is dragged over is what is read from the first letter to the last one, however the letters are read, whichever
+/// rows they are on and wherever these are set.
+#[test]
+fn a_drag_selects_from_its_first_letter_to_its_last() {
+    let shaped = paragraphs();
+    for page in shaped.pages.iter().chain([&shaped.file_name]) {
+        let letters = page.letters();
+        assert!(letters.len() > 20, "{:?}", page.text);
+        for (ix, first) in letters.iter().enumerate() {
+            for last in &letters[ix..] {
+                let (from, to) = (first.on_half(true), last.on_half(false));
+                let expected = page.text.cut(first.text.start..last.text.end);
+                assert_eq!(page.drag(from, to), expected, "{first:?} to {last:?}");
+                assert_eq!(page.drag(to, from), expected, "{last:?} to {first:?}");
+            }
+        }
+    }
+}
+
+/// A drag that goes on in another row takes its own row to the end, and that is at the left in Arabic.
+#[test]
+fn a_drag_over_rows_takes_each_to_the_side_where_it_is_read_on() {
+    for page in &paragraphs().pages {
+        let last = page.rows.len() - 1;
+        let row_middle = |row: usize| {
+            let places = page.places(row, page.rows[row].start..page.rows[row].end);
+            let left = places.first().unwrap().0;
+            let right = places.last().unwrap().1;
+            f32::midpoint(left, right)
+        };
+        let at = |row: usize, x: f32| point(px(x), px((nearest_f32(row) + 0.5) * LINE_HEIGHT));
+        // Beside a row is before it or after it.
+        let (before, after) = if page.from_right {
+            (1000., -1000.)
+        } else {
+            (-1000., 1000.)
+        };
+        let second = page.rows[1].start;
+        assert_eq!(page.drag(at(0, before), at(last, after)), page.text);
+        assert_eq!(page.drag(at(0, after), at(last, after)), page.text.cut(second..));
+        assert_eq!(page.drag(at(0, before), at(1, before)), page.text.cut(..second));
+        assert_eq!(page.drag(at(0, after), at(1, before)), "");
+        // Above and below the text.
+        let (above, below) = (point(px(5.), px(-5.)), point(px(5.), px(5000.)));
+        assert_eq!(page.drag(above, at(1, before)), page.text.cut(..second));
+        assert_eq!(page.drag(below, at(0, after)), page.text.cut(second..));
+        // In the middle of the first row, down to the row below.
+        let selected = page.drag(at(0, row_middle(0)), at(1, before));
+        assert!(page.text.cut(..second).ends_with(selected), "{selected:?}");
+        assert!(
+            selected.len() > second / 5 && selected.len() < second * 4 / 5,
+            "{selected:?}"
+        );
+    }
+}
+
+/// A drag that began with a double click on a word goes on from one end of it to one end of another word, or of the same
+/// one, wherever the words stand in their rows.
+#[test]
+fn from_the_ends_of_a_word_that_word_is_selected() {
+    let shaped = paragraphs();
+    for page in shaped.pages.iter().chain([&shaped.file_name, &shaped.marked_words]) {
+        let mut start = 0;
+        let words: Vec<Range<usize>> = page
+            .text
+            .split(' ')
+            .map(|word| {
+                let range = start..start + word.len();
+                start = range.end + 1;
+                range
+            })
+            .collect();
+        let ends = |word: &Range<usize>| page.dragged().ends(word).unwrap();
+        for (ix, first) in words.iter().enumerate() {
+            for last in &words[ix..] {
+                let (from, to) = (ends(first).0, ends(last).1);
+                let expected = page.text.cut(first.start..last.end);
+                assert_eq!(page.drag(from, to), expected, "{from:?} to {to:?}");
+                assert_eq!(page.drag(to, from), expected, "{to:?} to {from:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_is_cut_where_its_last_row_is_full() {
+    for cut in &paragraphs().cut_names {
+        assert_rows_fit(cut);
+        let last = cut.rows.last().unwrap();
+        let left_over = cut.wrap_width - (last.right - last.left);
+        // A letter that has no room, and the " - " before it.
+        assert!(
+            left_over < 30.,
+            "{left_over} px left of {} in {:?}",
+            cut.wrap_width,
+            cut.text
+        );
+    }
+}
+
+#[test]
+fn the_dots_of_a_cut_name_are_at_its_end() {
+    for cut in &paragraphs().cut_names {
+        let mut last = cut.rows.last().unwrap().glyphs.clone();
+        last.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let end = if cut.text.starts_with("The") {
+            last.last()
+        } else {
+            last.first()
+        };
+        assert_eq!(end.unwrap().index, cut.text.len() - "…".len(), "{:?}", cut.text);
+    }
+}
+
+#[test]
+fn a_long_text_is_cut_where_its_beginning_is() {
+    let all = paragraphs();
+    assert!(all.cut_arabic.len() < ARABIC.len());
+    assert_eq!(all.cut_long, all.cut_arabic);
+}
+
+#[test]
+fn a_text_full_of_marks_is_whole_where_it_has_room() {
+    assert_eq!(paragraphs().cut_marked, MARKED.repeat(60));
 }
 
 #[test]
@@ -667,6 +1391,8 @@ fn a_click_on_a_glyph_finds_its_character() {
         &paragraphs().arabic_bold,
         &paragraphs().mixed,
         &paragraphs().english_with_arabic,
+        &paragraphs().name,
+        &paragraphs().name_after_latin,
     ] {
         assert_ne!(shaped.clicks.len(), 0);
         for (row, glyph_index, found, closest) in &shaped.clicks {

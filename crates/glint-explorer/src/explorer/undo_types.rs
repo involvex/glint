@@ -1,14 +1,16 @@
-//! Undo's types: the steps Ctrl+Z can take back, what takes each back, and what runs the steps that aren't Windows'
-//! file engine.
+//! Undo's types: the steps Ctrl+Z can take back and Ctrl+Y do again, what does either, and what runs the steps that
+//! aren't Windows' file engine.
 
 use super::errors::UndoError;
 use super::ops_types::{Confirmation, Deleting, FileOp, MoveItem, Taken};
 use glint_core::marks::apply::TakenBack;
-use glint_model::marks::{Label, Marks};
+use glint_model::entries::child_path;
+use glint_model::location::Moves;
+use glint_model::marks::{Label, Marks, Outcome};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// One step Ctrl+Z can take back (`UndoStep`); ids are never reused.
+/// One step Ctrl+Z can take back (`UndoStep`); ids are never reused. A step that Ctrl+Y does again keeps its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UndoId(pub u64);
 
@@ -56,6 +58,51 @@ pub enum UndoWhat {
     Import(usize),
     /// An import that changed only Settings' labels.
     ImportLabels,
+    /// What a plugin did with files, once the person had agreed to it.
+    Plugin {
+        /// The plugin's name.
+        name: String,
+        /// How many items it was done with.
+        count: usize,
+    },
+}
+
+/// A step before the one that Ctrl+Z takes back next ([`Explorer::earlier_steps`](super::Explorer::earlier_steps)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlierStep {
+    /// What [`Explorer::undo`](super::Explorer::undo) knows it by.
+    pub id: UndoId,
+    /// What it did.
+    pub what: UndoWhat,
+    /// When, in Unix milliseconds.
+    pub at: i64,
+    /// The name of its first item. None for one that isn't about files.
+    pub first: Option<String>,
+}
+
+impl UndoWhat {
+    /// The same for `left` items fewer, which stayed as they were, after something was done. At least one, as a move of the
+    /// queue counts its items, and what stayed is counted by the files and folders in them.
+    pub(super) fn without(mut self, left: usize) -> Self {
+        match &mut self {
+            UndoWhat::Copy(count)
+            | UndoWhat::Move(count)
+            | UndoWhat::Sync(count)
+            | UndoWhat::Restore(count)
+            | UndoWhat::Delete(count)
+            | UndoWhat::ConvertToUtf8(count)
+            | UndoWhat::BatchRename(count)
+            | UndoWhat::Label(count)
+            | UndoWhat::Tags(count)
+            | UndoWhat::Comment(count)
+            | UndoWhat::Marks(count)
+            | UndoWhat::Import(count)
+            | UndoWhat::Plugin { count, .. } => *count = count.saturating_sub(left).max(1),
+            // The others are of one item.
+            _ => {}
+        }
+        self
+    }
 }
 
 /// One name change of a batch rename: the item at `from` is to be called `to` (a path in the same folder).
@@ -68,16 +115,27 @@ pub struct BatchPair {
     pub to: String,
 }
 
-/// What takes a step back, as data.
+/// What takes a step back, as data. What takes back an undo, and so does the step again, is one too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
     /// To the Recycle Bin without asking: taking back a copy, a new item, a paste (a copy is recycled rather
     /// than deleted for good).
     Recycle(Vec<PathBuf>),
+    /// A folder that items came out of goes to the Recycle Bin, but only while nothing is in it: what didn't come out, and
+    /// what was put there since, keeps its folder. [`UndoAction::BringBack`] takes it back.
+    RecycleIfEmpty(PathBuf),
     /// A move taken back.
     MoveBack(Vec<MoveItem>),
     /// A deletion taken back (or a restore, which recycles).
     Restore(Vec<MoveItem>),
+    /// An emptied folder comes back for the items that go into it next. It isn't missed where it can't, as their
+    /// [`UndoAction::MoveBack`] makes the folder again.
+    BringBack {
+        /// The folder's path.
+        folder: PathBuf,
+        /// Where it is in the Recycle Bin: nothing when it never left, or was deleted for good.
+        from: Vec<MoveItem>,
+    },
     /// A rename taken back: the item at `path` gets `name` again.
     Rename {
         /// Path of the item to rename.
@@ -94,6 +152,9 @@ pub enum UndoAction {
     /// removed as links, see `glint_core::links`). Not Windows' file engine: it would recycle, and a junction in
     /// the Recycle Bin is not a promise Glint can keep.
     RemoveLinks(Vec<PathBuf>),
+    /// Folders made for others to go to taken away again, as far as they are empty, each after those in it: they are
+    /// here the other way round. Not Windows' file engine, which would recycle what else is in them.
+    RemoveFolders(Vec<PathBuf>),
     /// Several actions taken back as one step with one Ctrl+Z: undone last-recorded first (a run that
     /// replaced files records `[Restore(replaced), Recycle(made)]`: what was made is recycled, then the
     /// originals come back).
@@ -120,10 +181,21 @@ pub enum UndoAction {
 pub enum UndoRun {
     /// Through Windows' file engine.
     File(FileOp),
+    /// The same, for a folder with nothing in it (see [`UndoAction::RecycleIfEmpty`]).
+    RecycleIfEmpty(PathBuf),
+    /// The same, where a failure doesn't stop what comes next (see [`UndoAction::BringBack`]).
+    BringBack {
+        /// The folder's path.
+        folder: PathBuf,
+        /// Where it is in the Recycle Bin.
+        from: Vec<MoveItem>,
+    },
     /// Through glint-core's batch renamer.
     RenameBatch(Vec<BatchPair>),
     /// Through glint-core's `undo_links`.
     RemoveLinks(Vec<PathBuf>),
+    /// Through glint-core's `plugins::remove_made`.
+    RemoveFolders(Vec<PathBuf>),
     /// Through glint-core's `marks_put`.
     Marks(Vec<(String, Marks)>),
     /// Through glint-core's `import_take_back`, with the import's journal.
@@ -138,12 +210,27 @@ pub enum UndoRun {
 }
 
 impl UndoAction {
+    /// What gives the item at `to` the name it had at `from` again.
+    #[must_use]
+    pub(super) fn renamed(from: &Path, to: &Path) -> Self {
+        UndoAction::Rename {
+            path: to.to_path_buf(),
+            name: from.file_name().unwrap_or_default().to_os_string(),
+        }
+    }
+
     /// Everything that taking it back runs, in the order it runs (a `Sequence` runs its last action first).
     pub fn runs(&self) -> Vec<UndoRun> {
         match self {
             UndoAction::Sequence(actions) => actions.iter().rev().flat_map(UndoAction::runs).collect(),
+            UndoAction::RecycleIfEmpty(folder) => vec![UndoRun::RecycleIfEmpty(folder.clone())],
+            UndoAction::BringBack { folder, from } => vec![UndoRun::BringBack {
+                folder: folder.clone(),
+                from: from.clone(),
+            }],
             UndoAction::RenameBatch(pairs) => vec![UndoRun::RenameBatch(pairs.clone())],
             UndoAction::RemoveLinks(paths) => vec![UndoRun::RemoveLinks(paths.clone())],
+            UndoAction::RemoveFolders(folders) => vec![UndoRun::RemoveFolders(folders.clone())],
             UndoAction::Marks(items) => vec![UndoRun::Marks(items.clone())],
             UndoAction::Import(journal) => vec![UndoRun::Import(journal.clone())],
             UndoAction::Labels { before, made } => vec![UndoRun::Labels {
@@ -174,8 +261,11 @@ impl UndoAction {
     pub fn op(&self) -> Option<FileOp> {
         match self {
             UndoAction::Sequence(_)
+            | UndoAction::RecycleIfEmpty(_)
+            | UndoAction::BringBack { .. }
             | UndoAction::RenameBatch(_)
             | UndoAction::RemoveLinks(_)
+            | UndoAction::RemoveFolders(_)
             | UndoAction::Marks(_)
             | UndoAction::Import(_)
             | UndoAction::Labels { .. } => None,
@@ -193,6 +283,42 @@ impl UndoAction {
                 path: path.clone(),
                 name: name.clone(),
             }),
+        }
+    }
+
+    /// How many items it holds. A move that merged one folder holds each file that was in it.
+    pub(super) fn items(&self) -> usize {
+        match self {
+            UndoAction::Recycle(paths) | UndoAction::RemoveLinks(paths) | UndoAction::RemoveFolders(paths) => {
+                paths.len()
+            }
+            UndoAction::MoveBack(items) | UndoAction::Restore(items) => items.len(),
+            UndoAction::RenameBatch(pairs) => pairs.len(),
+            UndoAction::Marks(items) => items.len(),
+            UndoAction::Sequence(actions) => actions.iter().map(UndoAction::items).sum(),
+            _ => 1,
+        }
+    }
+
+    /// The paths that it has to do with: where its items are, and where they go.
+    pub(super) fn paths(&self) -> Vec<PathBuf> {
+        let place = |item: &MoveItem| child_path(&item.folder, &item.name);
+        match self {
+            UndoAction::Recycle(paths) | UndoAction::RemoveLinks(paths) | UndoAction::RemoveFolders(paths) => {
+                paths.clone()
+            }
+            UndoAction::RecycleIfEmpty(folder) | UndoAction::BringBack { folder, .. } => vec![folder.clone()],
+            UndoAction::MoveBack(items) => items.iter().flat_map(|item| [item.path.clone(), place(item)]).collect(),
+            // No other step has to do with an item in the Recycle Bin.
+            UndoAction::Restore(items) => items.iter().map(place).collect(),
+            UndoAction::Rename { path, name } => vec![path.clone(), path.with_file_name(name)],
+            UndoAction::RenameBatch(pairs) => {
+                let both = |pair: &BatchPair| [PathBuf::from(&pair.from), PathBuf::from(&pair.to)];
+                pairs.iter().flat_map(both).collect()
+            }
+            UndoAction::Marks(items) => items.iter().map(|(path, _)| PathBuf::from(path)).collect(),
+            UndoAction::Sequence(actions) => actions.iter().flat_map(UndoAction::paths).collect(),
+            UndoAction::Import(_) | UndoAction::Labels { .. } => Vec::new(),
         }
     }
 
@@ -218,6 +344,36 @@ impl UndoAction {
         folders
     }
 
+    /// What was renamed and moved, for this to take it back: in the order it was done.
+    pub(super) fn moved(&self) -> Vec<Moves> {
+        match self {
+            UndoAction::MoveBack(items) => {
+                let moved = items.iter().map(|item| (item.folder.join(&item.name), &item.path));
+                vec![moved.collect()]
+            }
+            UndoAction::Rename { path, name } => vec![Moves::from_iter([(path.with_file_name(name), path)])],
+            UndoAction::RenameBatch(pairs) => vec![pairs.iter().map(|pair| (&pair.to, &pair.from)).collect()],
+            UndoAction::Sequence(actions) => actions.iter().flat_map(UndoAction::moved).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The one item that is as it was once this has run: brought back from the Recycle Bin, or with the marks it had.
+    /// None for several items, and for an action that takes something away.
+    #[must_use]
+    pub(super) fn brings_back(&self) -> Option<PathBuf> {
+        match self {
+            UndoAction::Restore(items) if items.len() == 1 => items.first().map(|item| item.folder.join(&item.name)),
+            UndoAction::Marks(items) if items.len() == 1 => items.first().map(|(path, _)| path.into()),
+            // One file in place of another, its conversion for example: the one made goes, and the one before comes back.
+            UndoAction::Sequence(actions) => match actions.as_slice() {
+                [before, UndoAction::Recycle(made)] if made.len() == 1 => before.brings_back(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether taking it back takes back the import whose journal is at `journal`.
     #[must_use]
     pub fn takes_back_import(&self, journal: &Path) -> bool {
@@ -239,8 +395,11 @@ pub trait UndoRunner: Send + Sync {
     fn rename_batch(&self, pairs: Vec<BatchPair>) -> UndoFut<Result<(), UndoError>>;
     /// Removes links Paste as link made, and only the links (`glint_core::links::undo_links`).
     fn remove_links(&self, paths: Vec<PathBuf>) -> UndoFut<Result<(), UndoError>>;
-    /// Puts these marks back on these items (glint-core's `marks_put`).
-    fn put_marks(&self, items: Vec<(String, Marks)>) -> UndoFut<Result<(), UndoError>>;
+    /// Removes folders made for a plan, as far as they are empty (glint-core's `plugins::remove_made`).
+    fn remove_folders(&self, folders: Vec<PathBuf>) -> UndoFut<Result<(), UndoError>>;
+    /// Puts these marks back on these items (glint-core's `marks_put`), saying what became of each and which marks it
+    /// had before.
+    fn put_marks(&self, items: Vec<(String, Marks)>) -> UndoFut<Result<Vec<Outcome>, UndoError>>;
     /// Takes back the import with this journal (glint-core's `import_take_back`), saying what became of its items.
     fn take_back_import(&self, journal: PathBuf) -> UndoFut<Result<TakenBack, UndoError>>;
 }
@@ -253,6 +412,8 @@ pub struct FakeUndoRunner {
     pub batches: std::sync::Mutex<Vec<Vec<BatchPair>>>,
     /// Every set of links it was asked to remove, in order.
     pub links: std::sync::Mutex<Vec<Vec<PathBuf>>>,
+    /// Every set of folders it was asked to remove, in order.
+    pub folders: std::sync::Mutex<Vec<Vec<PathBuf>>>,
     /// Every set of marks it was asked to put back, in order.
     pub marks: std::sync::Mutex<Vec<Vec<(String, Marks)>>>,
     /// Every import journal it was asked to take back, in order.
@@ -261,6 +422,8 @@ pub struct FakeUndoRunner {
     pub taken_back: std::sync::Mutex<TakenBack>,
     /// What the next call says, once: it fails with this.
     pub fail: std::sync::Mutex<Option<UndoError>>,
+    /// The path of an item that takes no marks.
+    pub refused: std::sync::Mutex<Option<String>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -280,6 +443,11 @@ impl FakeUndoRunner {
     /// The links asked to be removed, in order.
     pub fn links_removed(&self) -> Vec<Vec<PathBuf>> {
         self.links.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    /// The folders asked to be removed, in order.
+    pub fn folders_removed(&self) -> Vec<Vec<PathBuf>> {
+        self.folders.lock().map(|f| f.clone()).unwrap_or_default()
     }
 
     /// The marks asked to be put back, in order.
@@ -315,11 +483,31 @@ impl UndoRunner for FakeUndoRunner {
         Box::pin(async move { answer })
     }
 
-    fn put_marks(&self, items: Vec<(String, Marks)>) -> UndoFut<Result<(), UndoError>> {
-        if let Ok(mut asked) = self.marks.lock() {
-            asked.push(items);
+    fn remove_folders(&self, folders: Vec<PathBuf>) -> UndoFut<Result<(), UndoError>> {
+        if let Ok(mut asked) = self.folders.lock() {
+            asked.push(folders);
         }
         let answer = self.failure().map_or(Ok(()), Err);
+        Box::pin(async move { answer })
+    }
+
+    fn put_marks(&self, items: Vec<(String, Marks)>) -> UndoFut<Result<Vec<Outcome>, UndoError>> {
+        let mut outcomes = Vec::new();
+        if let (Ok(mut asked), Ok(refused)) = (self.marks.lock(), self.refused.lock()) {
+            // An item has the marks that it was given last.
+            let given = |path: &str| asked.iter().rev().flatten().find(|(of, _)| of == path);
+            outcomes.extend(items.iter().map(|(path, marks)| Outcome {
+                path: path.clone(),
+                before: given(path).map(|(_, marks)| marks.clone()).unwrap_or_default(),
+                after: if refused.as_ref() == Some(path) {
+                    Err(glint_model::marks::NotMarked::Drive)
+                } else {
+                    Ok((marks.clone(), glint_model::marks::Home::Stream))
+                },
+            }));
+            asked.push(items);
+        }
+        let answer = self.failure().map_or(Ok(outcomes), Err);
         Box::pin(async move { answer })
     }
 

@@ -1,3 +1,4 @@
+mod drag;
 mod selection_paint;
 
 #[cfg(target_family = "wasm")]
@@ -37,6 +38,9 @@ use crate::{
     text::text_view::{LinkClickHandlerFn, handle_link_click},
     text_selection::text_rows_extent,
 };
+
+pub use drag::DraggedText;
+pub(crate) use drag::{ends_in_window, has_letters_from_right, is_from_right};
 
 /// The style applied to one range of inline text.
 ///
@@ -371,6 +375,8 @@ pub(super) struct Inline {
     text_style: Option<TextStyle>,
     paint_origin: Option<Point<Pixels>>,
     selection_bounds: Option<Bounds<Pixels>>,
+    /// Glint: the direction of the paragraph that this is a part of.
+    reads_from_right: Option<bool>,
     selection_source: Option<(Arc<Mutex<InlineState>>, Range<usize>)>,
     /// Range highlight backgrounds, painted behind the text.
     range_backgrounds: Vec<(Range<usize>, Hsla)>,
@@ -583,15 +589,18 @@ impl InlineState {
 struct PaintedSelectionLayout {
     lines: smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]>,
     bounds: Bounds<Pixels>,
+    /// Glint: what sets the rows in the bounds.
+    align: TextAlign,
     line_height: Pixels,
     len: usize,
 }
 
 impl PaintedSelectionLayout {
-    fn new(layout: &TextLayout) -> Self {
+    fn new(layout: &TextLayout, align: TextAlign) -> Self {
         Self {
             lines: layout.line_layouts(),
             bounds: layout.bounds(),
+            align,
             line_height: layout.line_height(),
             len: layout.len(),
         }
@@ -606,7 +615,11 @@ impl PaintedSelectionLayout {
                 break;
             }
             if index <= end {
-                return Some(origin + line.position_for_index(index - start, self.line_height)?);
+                // Glint: from where the row is painted.
+                let mut position = line.position_for_index(index - start, self.line_height)?;
+                let row = (position.y / self.line_height).round() as usize;
+                position.x += line.row_left(row, self.align, self.bounds.size.width);
+                return Some(origin + position);
             }
             origin.y += line.size(self.line_height).height;
             start = end + 1;
@@ -634,6 +647,7 @@ pub(super) struct InlineSelectionProjection {
     text: SharedString,
     layout: PaintedSelectionLayout,
     selection_bounds: Option<Bounds<Pixels>>,
+    reads_from_right: Option<bool>,
 }
 
 impl InlineSelectionProjection {
@@ -649,8 +663,15 @@ impl InlineSelectionProjection {
         let Some(source) = self.source.upgrade() else {
             return;
         };
-        let selection =
-            project_selection(&self.text, &self.layout, self.selection_bounds, start, end);
+        let selection = project_selection(
+            &self.text,
+            &self.layout,
+            self.layout.align,
+            self.selection_bounds,
+            self.reads_from_right,
+            start,
+            end,
+        );
         if let Some(selection) = selection
             && let Ok(mut source) = source.lock()
         {
@@ -761,6 +782,7 @@ impl Inline {
             text_style: None,
             paint_origin: None,
             selection_bounds: None,
+            reads_from_right: None,
             selection_source: None,
             range_backgrounds: Vec::new(),
             reveal: None,
@@ -794,6 +816,13 @@ impl Inline {
 
     pub(super) fn selection_bounds(mut self, bounds: Bounds<Pixels>) -> Self {
         self.selection_bounds = Some(bounds);
+        self
+    }
+
+    /// Glint: whether the paragraph that this is a part of is read from the right. A drag that goes on in
+    /// another row selects what is read after it began, or before it ends.
+    pub(super) fn reads_from_right(mut self, reads_from_right: bool) -> Self {
+        self.reads_from_right = Some(reads_from_right);
         self
     }
 
@@ -969,6 +998,7 @@ impl Inline {
     fn layout_selections(
         &self,
         text_layout: &TextLayout,
+        align: TextAlign,
         bounds: &Bounds<Pixels>,
         cx: &mut App,
     ) -> (bool, bool, Option<Selection>) {
@@ -1039,7 +1069,9 @@ impl Inline {
             project_selection(
                 &self.text,
                 text_layout,
+                align,
                 self.selection_bounds,
+                self.reads_from_right,
                 selection_start,
                 selection_end,
             ),
@@ -1075,23 +1107,24 @@ impl Inline {
         let mut y = origin.y;
         for line in lines {
             let layout = &line.unwrapped_layout;
-            let mut row_start = 0;
+            let mut row_start = Pixels::ZERO;
+            // Glint: a row is as wide as its glyphs, whichever way they are read, and begins where the
+            // alignment sets it.
             let row_ends = line
                 .wrap_boundaries
                 .iter()
-                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index)
-                .chain([line.len()]);
-            for row_end in row_ends {
+                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x)
+                .chain([layout.width]);
+            for (row, row_end) in row_ends.enumerate() {
                 row_ix += 1;
-                // Where a row ends is found by going through its whole line,
-                // so this is only done for the rows that show. A paragraph of
-                // thousands of rows would take too long for a frame otherwise.
                 if y < mask_bounds.bottom() && y + line_height > mask_bounds.top() {
-                    let mut width = layout.x_for_index(row_end) - layout.x_for_index(row_start);
+                    let mut width = row_end - row_start;
                     if row_ix < row_count {
                         width += line_height.half();
                     }
-                    let bounds = Bounds::new(point(origin.x, y), size(width, line_height))
+                    let align_width = text_layout.bounds.size.width;
+                    let left = origin.x + line.row_left(row, text_layout.align, align_width);
+                    let bounds = Bounds::new(point(left, y), size(width, line_height))
                         .intersect(&mask_bounds);
                     if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                         line_bounds.push(bounds);
@@ -1269,7 +1302,7 @@ impl Element for Inline {
 
         // layout selections
         let (is_selectable, is_selection, selection) =
-            self.layout_selections(&text_layout, &bounds, cx);
+            self.layout_selections(&text_layout, window.text_style().text_align, &bounds, cx);
 
         let Ok(mut state) = self.state.lock() else {
             _ = text_layout.paint_foreground(window, cx);
@@ -1364,7 +1397,8 @@ impl Element for Inline {
 
         if is_selectable {
             if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
-                let copy_layout = PaintedSelectionLayout::new(&text_layout);
+                let align = window.text_style().text_align;
+                let copy_layout = PaintedSelectionLayout::new(&text_layout, align);
                 let text_bounds = Self::text_line_bounds(
                     &copy_layout,
                     text_layout.line_height(),
@@ -1378,7 +1412,8 @@ impl Element for Inline {
                         text_layout.clone(),
                         hitbox.bounds,
                     )
-                    .with_paragraph(self.selection_bounds),
+                    .with_paragraph(self.selection_bounds)
+                    .with_direction(align, self.reads_from_right),
                 );
                 let (source, range) = self
                     .selection_source
@@ -1392,6 +1427,7 @@ impl Element for Inline {
                         text: self.text.clone(),
                         layout: copy_layout,
                         selection_bounds: self.selection_bounds,
+                        reads_from_right: self.reads_from_right,
                     }),
                     cx,
                 );
@@ -1404,6 +1440,8 @@ impl Element for Inline {
                 let text = self.text.clone();
                 let text_view_state = GlobalState::global(cx).text_view_state();
                 let line_bounds = self.selection_bounds;
+                let align = window.text_style().text_align;
+                let reads_from_right = self.reads_from_right;
                 move |event: &MouseDownEvent, phase, window, cx| {
                     if !phase.bubble()
                         || !hitbox.is_hovered(window)
@@ -1449,7 +1487,10 @@ impl Element for Inline {
                     ) else {
                         return;
                     };
-                    let Some(carets) = range_carets(&text_layout, &range, line_bounds) else {
+                    // Glint: around letters from the right a caret can be that of another place too.
+                    let ends =
+                        ends_in_window(&text, &text_layout, align, reads_from_right, &range);
+                    let Some(carets) = range_carets(&text_layout, &range, ends, line_bounds) else {
                         return;
                     };
 
@@ -1573,10 +1614,19 @@ struct GlyphBox {
 /// Glyphs are read in the order they paint, so right-to-left text, whose
 /// glyphs paint in the reverse order of its text, is placed as it shows.
 fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) -> Vec<GlyphBox> {
+    boxes_of_lines(text_layout.line_layouts(), align, align_width)
+}
+
+/// Glint: [`glyph_boxes`] of these lines.
+fn boxes_of_lines(
+    lines: impl IntoIterator<Item = Arc<gpui::WrappedLineLayout>>,
+    align: TextAlign,
+    align_width: Pixels,
+) -> Vec<GlyphBox> {
     let mut boxes = Vec::new();
     let mut row = 0;
     let mut line_start = 0;
-    for line in text_layout.line_layouts() {
+    for line in lines {
         let layout = &line.unwrapped_layout;
         let glyphs = layout
             .runs
@@ -1609,19 +1659,20 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
             };
             let end_x = glyphs
                 .get(to)
-                .map_or(layout.width, |glyph| glyph.position.x);
+                .map_or(layout.width, |glyph| glyph.position.x)
+                - hanging_spaces(&line, row_in_line, align);
             let shift = aligned_row_left(align, align_width, end_x - start_x) - start_x;
             for ix in from..to {
                 let glyph = glyphs[ix];
                 let right = if ix + 1 < to {
-                    glyphs[ix + 1].position.x
+                    glyphs[ix + 1].position.x.min(end_x)
                 } else {
                     end_x
                 };
                 boxes.push(GlyphBox {
                     text: line_start + glyph.index..line_start + glyph.index,
                     row: row + row_in_line,
-                    left: shift + glyph.position.x,
+                    left: shift + glyph.position.x.min(end_x),
                     right: shift + right,
                 });
             }
@@ -1647,7 +1698,16 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
     boxes
 }
 
-fn aligned_row_left(align: TextAlign, align_width: Pixels, width: Pixels) -> Pixels {
+/// Glint: the width of the spaces at the end of a `row` of `line` that is at the right or in the middle.
+/// GPUI places such a row without them, and a selection ends with the row's last word.
+fn hanging_spaces(line: &gpui::WrappedLineLayout, row: usize, align: TextAlign) -> Pixels {
+    match align {
+        TextAlign::Left => Pixels::ZERO,
+        TextAlign::Center | TextAlign::Right => line.hanging.get(row).copied().unwrap_or_default(),
+    }
+}
+
+pub(super) fn aligned_row_left(align: TextAlign, align_width: Pixels, width: Pixels) -> Pixels {
     match align {
         TextAlign::Left => Pixels::ZERO,
         TextAlign::Center => (align_width - width) / 2.,
@@ -1706,14 +1766,15 @@ fn selection_for_multi_click(
 }
 
 /// The carets at the two ends of `range` in `text_layout`, spanning the
-/// laid-out `row` when the text is one piece of a row.
+/// laid-out `row` when the text is one piece of a row. Glint: at `ends`, if there are any.
 fn range_carets(
     text_layout: &TextLayout,
     range: &Range<usize>,
+    ends: Option<(Point<Pixels>, Point<Pixels>)>,
     row: Option<Bounds<Pixels>>,
 ) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
-    let caret = |index| {
-        let position = text_layout.position_for_index(index)?;
+    let caret = |index, end: Option<Point<Pixels>>| {
+        let position = end.or_else(|| text_layout.position_for_index(index))?;
         Some(match row {
             Some(row) => crate::touch_selection::caret_line_box(
                 point(position.x, row.top()),
@@ -1722,7 +1783,10 @@ fn range_carets(
             None => crate::touch_selection::caret_line_box(position, text_layout.line_height()),
         })
     };
-    Some((caret(range.start)?, caret(range.end)?))
+    Some((
+        caret(range.start, ends.map(|(start, _)| start))?,
+        caret(range.end, ends.map(|(_, end)| end))?,
+    ))
 }
 
 trait SelectionGeometry {
@@ -1730,6 +1794,8 @@ trait SelectionGeometry {
     fn line_height(&self) -> Pixels;
     fn rows_extent(&self) -> (Pixels, Pixels);
     fn position_for_index(&self, index: usize) -> Option<Point<Pixels>>;
+    fn bounds(&self) -> Bounds<Pixels>;
+    fn lines(&self) -> smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]>;
 }
 
 impl SelectionGeometry for TextLayout {
@@ -1744,6 +1810,12 @@ impl SelectionGeometry for TextLayout {
     }
     fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
         TextLayout::position_for_index(self, index)
+    }
+    fn bounds(&self) -> Bounds<Pixels> {
+        TextLayout::bounds(self)
+    }
+    fn lines(&self) -> smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]> {
+        self.line_layouts()
     }
 }
 
@@ -1760,6 +1832,12 @@ impl SelectionGeometry for PaintedSelectionLayout {
     fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
         self.position_for_index(index)
     }
+    fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+    fn lines(&self) -> smallvec::SmallVec<[Arc<gpui::WrappedLineLayout>; 1]> {
+        self.lines.clone()
+    }
 }
 
 /// Shared by paint and Copy: project the current gesture onto the same shaped
@@ -1767,7 +1845,9 @@ impl SelectionGeometry for PaintedSelectionLayout {
 fn project_selection(
     text: &str,
     text_layout: &impl SelectionGeometry,
+    align: TextAlign,
     selection_bounds: Option<Bounds<Pixels>>,
+    reads_from_right: Option<bool>,
     selection_start: Point<Pixels>,
     selection_end: Point<Pixels>,
 ) -> Option<Selection> {
@@ -1786,6 +1866,23 @@ fn project_selection(
     }
     if band_top < rows_top && band_bottom >= rows_bottom && text_layout.len() >= text.len() {
         return Some((0..text.len()).into());
+    }
+
+    // Glint: letters that are read from the right, and rows that are.
+    if has_letters_from_right(text, reads_from_right) {
+        let bounds = text_layout.bounds();
+        let origin = point(bounds.left(), rows_top);
+        let dragged = DraggedText {
+            text,
+            lines: &text_layout.lines(),
+            row_height: selection_bounds.map_or(line_height, |bounds| bounds.size.height),
+            align,
+            width: bounds.size.width,
+            reads_from_right,
+        };
+        return dragged
+            .range(selection_start - origin, selection_end - origin)
+            .map(Selection::from);
     }
 
     let mut selection: Option<Selection> = None;
@@ -2050,7 +2147,7 @@ mod line_bounds_tests {
                     );
                     element.prepaint_at(origin, window, cx);
                     let line_height = layout.line_height();
-                    let painted_layout = PaintedSelectionLayout::new(&layout);
+                    let painted_layout = PaintedSelectionLayout::new(&layout, TextAlign::Left);
                     for mask in [mask, clipped] {
                         let expected = by_character(text, &layout, line_height, mask);
                         let actual = Inline::text_line_bounds(&painted_layout, line_height, mask);

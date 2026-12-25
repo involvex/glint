@@ -2,12 +2,14 @@
 
 use crate::components::copy_queue::{CopyQueue, CopyQueueEvent};
 use crate::components::settings;
+use crate::dialogs::plugin::market;
 use crate::explorer::Tab;
 use crate::kit::prelude::*;
 use crate::workspace::Workspace;
 use crate::{clipboard, dialogs, explorer, t};
 use glint_model::entries::FileEntry;
 use glint_model::format::plural;
+use glint_model::location::Location;
 use glint_model::paths::into_text;
 use std::path::PathBuf;
 
@@ -76,7 +78,8 @@ impl Workspace {
         explorer::explorer(cx).read(cx).selected_paths()
     }
 
-    /// What to select once the selection is deleted, as Explorer does: the row after it, or else before it.
+    /// What to select once the selection is deleted, as Explorer does: the row after it, or else before it. A search's
+    /// results can have what is in a selected folder, which goes with it.
     fn after_deleting(cx: &App) -> Option<PathBuf> {
         let explorer = explorer::explorer(cx);
         let explorer = explorer.read(cx);
@@ -84,15 +87,11 @@ impl Workspace {
         let rows: Vec<&FileEntry> = tab.rows.iter().collect();
         let last = rows.iter().rposition(|entry| tab.selection.contains(&entry.path))?;
         let first = rows.iter().position(|entry| tab.selection.contains(&entry.path))?;
+        let stays = |entry: &&&FileEntry| !entry.path.ancestors().any(|at| tab.selection.contains(at));
         rows[last + 1..]
             .iter()
-            .find(|entry| !tab.selection.contains(&entry.path))
-            .or_else(|| {
-                rows[..first]
-                    .iter()
-                    .rev()
-                    .find(|entry| !tab.selection.contains(&entry.path))
-            })
+            .find(stays)
+            .or_else(|| rows[..first].iter().rev().find(stays))
             .map(|entry| entry.path.clone())
     }
 
@@ -147,7 +146,14 @@ impl Workspace {
         if settings::handed_to_main(window, cx, section) {
             return;
         }
-        settings::open_at(window, cx, section);
+        match section {
+            // The marketplace is a dialog of its own. A secondary window asks for it as it asks for a section.
+            Some(market::SECTION) => market::open(market::Place::Browse, window, cx),
+            Some(market::MAKE_SECTION) => market::make_one(window, cx),
+            _ => {
+                settings::open_at(window, cx, section);
+            }
+        }
     }
 
     /// Asks whether to open `files`, which are many, and opens them on a yes.
@@ -161,6 +167,22 @@ impl Workspace {
             t!("Open {what}", what = what),
             dialogs::Question::Plain,
             move |_, cx| Self::explorer(cx, |e, cx| e.open_entries(&files, cx)),
+        );
+    }
+
+    /// Asks whether to open `folders`, which are many, in tabs, and opens them on a yes.
+    pub(super) fn open_tabs(folders: Vec<Location>, window: &mut Window, cx: &mut Context<Self>) {
+        // Archives can be among them.
+        let what = plural(folders.len(), "item");
+        dialogs::confirm(
+            window,
+            cx,
+            t!("Open in new tabs"),
+            // For translators: {what} is a count of folders and archives, such as “300 items”.
+            t!("Open {what} in new tabs?", what = what),
+            t!("Open {what}", what = what),
+            dialogs::Question::Plain,
+            move |_, cx| Self::explorer(cx, |e, cx| e.open_in_tabs(folders.clone(), cx)),
         );
     }
 }

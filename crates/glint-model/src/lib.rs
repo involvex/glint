@@ -11,6 +11,7 @@
 
 pub mod archives;
 pub mod aware;
+pub mod better_names;
 pub mod calendar;
 pub mod chardiff;
 pub mod collate;
@@ -20,6 +21,7 @@ pub mod covers;
 pub mod custom;
 pub mod cut;
 pub mod delimited;
+pub mod disguise;
 pub mod editor;
 pub mod entries;
 pub mod errors;
@@ -38,6 +40,7 @@ pub mod json_tree;
 pub mod keyboard;
 pub mod lines;
 pub mod location;
+pub mod loose_json;
 pub mod markdown;
 pub mod marks;
 pub mod mosaic;
@@ -47,15 +50,19 @@ pub mod page_text;
 pub mod path_json;
 pub mod paths;
 pub mod plain;
+pub mod plugins;
 pub mod po;
 #[cfg(test)]
 mod proptests;
 pub mod rank;
 pub mod sidebar;
+pub mod since;
 pub mod store;
+pub mod style;
 pub mod text;
 pub mod time_machine;
 pub mod usage;
 pub mod wallpaper;
+pub mod whereabouts;
 
 pub use location::{Location, Place};

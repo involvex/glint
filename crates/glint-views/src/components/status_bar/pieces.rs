@@ -7,12 +7,14 @@ use super::summary::{
     thumbs_title,
 };
 use super::{
-    CHIPS, ChipRoom, Line, Rolls, Room, StatusBar, StatusBarEvent, Wide, chips, indexing_text, sentence, summary,
+    CHIPS, ChipRoom, Line, Rolls, Room, StatusBar, StatusBarEvent, Told, Wide, chips, indexing_text, sentence, summary,
     timing_block, tint, two_lines,
 };
+use crate::components::shortened::{FactLine, width_at};
 use crate::components::viz;
 use crate::kit::prelude::*;
 use crate::{explorer, i18n, t, theme};
+use glint_model::format::{format_count, now_ms};
 
 impl StatusBar {
     /// What is known about the selected entries, from what Aware has found out (nothing without it). Looks up at
@@ -28,12 +30,12 @@ impl StatusBar {
     /// What the dock's end has to say about the folder shown, if anything.
     pub(super) fn insight(&self, cx: &App) -> Option<Insight> {
         let aware = crate::aware::try_shared(cx)?.read(cx);
-        let folder = self.folder.as_str();
+        let (folder, explorer) = (self.folder.as_str(), self.explorer.read(cx));
         chips::insight(
             folder,
-            aware.changing(folder),
-            aware.pulse(folder),
-            self.explorer.read(cx).drives(),
+            aware.pulse(folder).filter(|_| aware.changing(folder)),
+            explorer.active_tab().and_then(explorer::Tab::changed_since),
+            explorer.drives(),
         )
     }
 
@@ -64,7 +66,7 @@ impl StatusBar {
 
     /// Beside the island, with little room, the words start at the selection: it has a line of its own.
     fn brief(s: &Summary, wide: Wide) -> bool {
-        wide.docked && !wide.reaches(Room::Large) && s.selected > 0
+        !wide.sentence && s.selected > 0
     }
 
     /// Whether the words are those ([`Self::brief`]), and then whether a line of what is known of the selection
@@ -75,39 +77,40 @@ impl StatusBar {
 
     /// The counts on the left (`shown`, hidden, selected and the selection's size, with what is known of what
     /// is inside it), and Copy paths when several are selected and the window is wide. `rolls` are where the
-    /// size and the files inside roll from, once they are known; `line` is the line under what is selected.
+    /// size and the files inside roll from, while they do ([`Self::rolling`]); `line` is the line under what is selected.
     pub(super) fn left(
         s: &Summary,
         deep: &sentence::Deep,
-        rolls: Rolls,
+        rolls: Option<Rolls>,
         wide: Wide,
         line: Line,
         t: &theme::Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let brief = Self::brief(s, wide);
-        let text: SharedString = if s.this_pc {
+        let text: SharedString = if let Some(plugin) = &s.page_of {
+            t!("A page of the plugin “{name}”", name = isolate(plugin.clone()))
+        } else if s.this_pc {
             drives(s.drives)
         } else if brief {
             sentence::words(&sentence::pieces_in(s, deep, true))
         } else {
             sentence::counts_deep(s, deep)
         };
-        // Numbers still growing, or just changed, are drawn rolling: a row of pieces. Else it is one text.
-        let moved = |roll: Option<(u64, u64)>| roll.is_some_and(|(from, to)| from != to);
-        let rolling = !s.this_pc && deep.bytes.is_some() && (!deep.done || moved(rolls.0) || moved(rolls.1));
-        let words: AnyElement = if rolling {
+        let words: AnyElement = if let Some(rolls) = rolls {
             Self::rolling_words(s, deep, rolls, brief, cx)
         } else if brief {
             // Little room: what is selected on one line, what is known of it under it.
-            let pieces = sentence::pieces_in(s, deep, true);
-            let head = sentence::words(pieces.get(..1).unwrap_or(&[]));
-            let rest = sentence::words(pieces.get(1..).unwrap_or(&[]));
+            let mut facts = sentence::said(&sentence::pieces_in(s, deep, true));
+            let rest = facts.split_off(facts.len().min(1));
+            let head = facts.pop().unwrap_or_default();
             two_lines(
                 div().truncate().child(head).into_any_element(),
-                (!rest.is_empty()).then(|| div().truncate().child(rest).into_any_element()),
+                (!rest.is_empty()).then(|| Self::whole_facts("status-known", rest)),
                 line.kept,
             )
+        } else if s.page_of.is_none() && !s.this_pc {
+            Self::whole_facts("status-facts", sentence::facts(s, deep))
         } else {
             div().truncate().child(text.clone()).into_any_element()
         };
@@ -281,6 +284,38 @@ impl StatusBar {
         )
     }
 
+    /// Facts on one line. Those that it has no room for are left out whole, and are in its tooltip.
+    fn whole_facts(id: &'static str, facts: Vec<String>) -> AnyElement {
+        let line = FactLine::of(facts).line();
+        let tip = line.tooltip();
+        div().id(id).truncate().child(line).tooltip(tip).into_any_element()
+    }
+
+    /// Numbers still growing, or just changed, are drawn rolling: a row of pieces. Else, and where there is no room for all
+    /// of the row, the words are one text, which leaves out what has none ([`Self::whole_facts`]).
+    pub(super) fn rolling(
+        s: &Summary,
+        deep: &sentence::Deep,
+        rolls: Rolls,
+        wide: Wide,
+        window: &Window,
+    ) -> Option<Rolls> {
+        let moved = |roll: Option<(u64, u64)>| roll.is_some_and(|(from, to)| from != to);
+        let moving = !s.this_pc && deep.bytes.is_some() && (!deep.done || moved(rolls.0) || moved(rolls.1));
+        let has_room = || {
+            let brief = Self::brief(s, wide);
+            let facts = sentence::said(&sentence::pieces_in(s, deep, brief));
+            let (head, rest) = facts.split_at(facts.len().min(usize::from(brief)));
+            // The pieces of the row stand further apart than the words of a text.
+            let gaps = space(2.).to_pixels(window.rem_size()) * glint_model::num::nearest_f32(rest.len());
+            let words = i18n::join(rest, i18n::Separator::Dot);
+            let size = if brief { theme::size::XXS } else { theme::size::XS };
+            let widest = width_at(theme::size::XS, &head.concat(), window).max(width_at(size, &words, window) + gaps);
+            widest <= px(wide.side)
+        };
+        (moving && (wide.side <= 0. || has_room())).then_some(rolls)
+    }
+
     /// The selection's words as pieces, the size and the files inside rolling to their new numbers.
     fn rolling_words(s: &Summary, deep: &sentence::Deep, rolls: Rolls, brief: bool, cx: &App) -> AnyElement {
         let mut pieces = sentence::pieces_in(s, deep, brief).into_iter().peekable();
@@ -324,6 +359,8 @@ impl StatusBar {
         let tight = room != ChipRoom::Whole;
         let short = match insight {
             Insight::Changing(_) => t!("Changing"),
+            // For translators: how many files changed, on a small button.
+            Insight::Since { files, .. } => t!("{n} changed", n = format_count(*files)),
             Insight::NearlyFull(drive) => t!("{drive} nearly full", drive = drive),
         };
         let (words, tip, color, fill, hover, mark) = match insight {
@@ -338,17 +375,28 @@ impl StatusBar {
                     .when(tight, |spark| spark.w(px(28.)))
                     .into_any_element(),
             ),
+            Insight::Since { files, last } => {
+                let words: SharedString = chips::since_words(*files, *last, now_ms()).into();
+                let tip = t!("Written to since you last had this folder open. Press to select them.");
+                (
+                    words.clone(),
+                    if tight { format!("{words}\n{tip}").into() } else { tip },
+                    t.foreground,
+                    t.accent,
+                    t.pressed,
+                    icon(IconName::ClockArrowLeft).size_3().flex_none().into_any_element(),
+                )
+            }
             Insight::NearlyFull(drive) => (
                 t!("{drive} is nearly full", drive = drive),
                 t!("See what takes the space"),
-                t.warning,
+                theme::Tone::Amber.bar_text(t.dark),
                 t.warning.opacity(0.13),
                 t.warning.opacity(0.22),
                 icon(IconName::HardDrive).size_3().flex_none().into_any_element(),
             ),
         };
         let pressed = insight.clone();
-        let keyed = insight.clone();
         // "Changing now" opens the list of what is being written; the other chip tells the window.
         let changing = matches!(insight, Insight::Changing(_));
         div()
@@ -376,22 +424,16 @@ impl StatusBar {
             .bg(fill)
             .hover(move |style| style.bg(hover))
             .cursor_pointer()
-            .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+            .when(changing, |chip| chip.aria_expanded(self.feed.open))
+            // It would lie over the open list.
+            .when(!(changing && self.feed.open), |chip| {
+                chip.tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if changing {
-                    this.toggle_activity(Some(event.position()), window, cx);
+                    this.toggle_activity(event.position(), window, cx);
                 } else {
                     cx.emit(StatusBarEvent::Insight(pressed.clone()));
-                }
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    if changing {
-                        this.toggle_activity(None, window, cx);
-                    } else {
-                        cx.emit(StatusBarEvent::Insight(keyed.clone()));
-                    }
-                    cx.stop_propagation();
                 }
             }))
             .child(mark)
@@ -451,12 +493,6 @@ impl StatusBar {
             .cursor_pointer()
             .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.unfreeze(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.unfreeze(cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(icon(IconName::Lock).size_3().flex_none())
             .children(match room {
                 ChipRoom::Whole => Some(words),
@@ -505,6 +541,7 @@ impl StatusBar {
             .compact()
             // The popover is the one named "What's in this folder"; the button that opens it says what it is.
             .accessibility_label(t!("Folder details"))
+            .aria_expanded(self.details_open)
             .on_click(
                 cx.listener(|this, event: &ClickEvent, window, cx| this.toggle_details(event.position(), window, cx)),
             )
@@ -526,7 +563,8 @@ impl StatusBar {
                         i18n::Separator::Dot,
                     )),
             );
-        let trigger = match title {
+        // It would lie over the open details.
+        let trigger = match title.filter(|_| !self.details_open) {
             Some(title) => trigger.tooltip(title),
             None => trigger,
         };
@@ -556,10 +594,9 @@ impl StatusBar {
                 sized,
                 title,
             } => {
-                // From the xl width on: how the folder sizes were measured.
                 let sized = sized
                     .as_ref()
-                    .filter(|_| wide.reaches(Room::ExtraLarge))
+                    .filter(|_| wide.told >= Told::Sized)
                     .map(Self::sized_piece);
                 let glyph = icon(IconName::Zap).size_3().flex_none();
                 (
@@ -658,21 +695,13 @@ impl StatusBar {
                     .bg(color)
                     .tooltip(move |window, cx| tooltip(title.clone(), window, cx));
                 if clickable {
-                    // Enter and Space act as the click, so the segment is a tab stop with its own focus.
-                    let key_query = query.clone();
                     let mut segment = segment
                         .cursor_pointer()
                         .hover(|style| style.opacity(0.8))
                         .role(Role::Button)
                         .aria_label(crate::kit::spoken(segment_title(category)))
                         .test_support()
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(&query, cx)))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.toggle_category(&key_query, cx);
-                                cx.stop_propagation();
-                            }
-                        }));
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(&query, cx)));
                     if let Some(focus) = self.segment_focus.get(i) {
                         segment = segment.track_focus(focus).focus(|style| style.bg(t.ring));
                     }
@@ -773,11 +802,7 @@ impl StatusBar {
             .gap(space(2.))
             .text_size(theme::size::XS)
             .rounded(theme::size::RADIUS_LG)
-            .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
-            .text_color(t.popover_foreground)
-            .shadow_lg()
+            .floats(cx)
             .occlude()
             .when(i18n::is_rtl(), Styled::left_0)
             .when(!i18n::is_rtl(), Styled::right_0)
@@ -837,11 +862,7 @@ impl StatusBar {
                     .text_size(theme::size::XXS)
                     .child(div().size_2().flex_none().rounded_full().bg(color))
                     .child(t!(category.group.name))
-                    .child(
-                        div()
-                            .opacity(0.75)
-                            .child(glint_model::format::format_count(category.count)),
-                    ),
+                    .child(div().opacity(0.75).child(format_count(category.count))),
             )
             .into_any_element()
     }
@@ -855,7 +876,7 @@ fn spinner(t: &theme::Tokens) -> AnyElement {
 /// The thumbnails' line in the folder's work button: "12 thumbnails in 3.2 ms", with its title on hover, or
 /// "5 thumbnails…" with a spinner while more are on their way. Only in a wide bar (`hidden @lg:inline`).
 fn thumbs_piece(th: &Thumbs, wide: Wide, t: &theme::Tokens) -> Option<AnyElement> {
-    if !wide.reaches(Room::Large) {
+    if wide.told < Told::Thumbs {
         return None;
     }
     let line = thumbs_line(th);
@@ -877,8 +898,8 @@ fn thumbs_piece(th: &Thumbs, wide: Wide, t: &theme::Tokens) -> Option<AnyElement
     Some(row.into_any_element())
 }
 
-/// The work line's row: a picture, how the folder was read (from the large width on), what was shown, and `then`
-/// set apart after it. The time is its own right-to-left line in Arabic, or it would land first.
+/// The work line's row: a picture, how the folder was read, how long it was until it was shown (each where there is room
+/// for it), and `then` set apart after it. The time is its own right-to-left line in Arabic, or it would land first.
 fn work_row(
     glyph: impl IntoElement,
     lead: &SharedString,
@@ -886,17 +907,12 @@ fn work_row(
     then: Option<AnyElement>,
     wide: Wide,
 ) -> Div {
-    let shown = wide
-        .work
-        .then(|| div().child(crate::kit::rtl_line(shown.clone())).into_any_element());
+    let shown = (wide.told >= Told::Shown).then(|| div().child(crate::kit::rtl_line(shown.clone())).into_any_element());
     row_start()
         .items_center()
         .gap(space(1.))
         .child(glyph)
-        .children(
-            wide.reaches(Room::Large)
-                .then(|| div().child(crate::kit::rtl_line(lead.clone()))),
-        )
+        .children((wide.told >= Told::Read).then(|| div().child(crate::kit::rtl_line(lead.clone()))))
         .children(crate::kit::set_apart(
             shown.into_iter().chain(then),
             i18n::Separator::Dot,

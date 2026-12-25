@@ -25,15 +25,21 @@ use super::marks::MarksBlock;
 use super::picture::release_retired;
 use super::quick_look;
 use super::states::{Middle, middle};
+use crate::components::file_grid::open_folder;
 use crate::components::file_grid::thumbnail::{self, Thumbnails, Want};
 use crate::components::menus::OpenMenu;
+use crate::components::plugin_pages;
+use crate::components::row_facts;
 use crate::components::seen_listing::SeenListing;
+use crate::components::slim;
+use crate::components::tab_strip::Glyph;
 use crate::explorer::{self, Explorer, ExplorerEvent, Rows, Selection};
 use crate::i18n::{self, Separator};
 use crate::keep::Keep;
 use crate::kit::prelude::*;
 use crate::{state, t, theme};
 use glint_model::format::format_size;
+use glint_model::location::Location;
 use glint_model::paths::{THIS_PC, base_name, is_gallery, is_recent, is_recycle_bin};
 use glint_model::store::PreviewPlace;
 use gpui_kit::{ScrollHandle, Subscription, Task};
@@ -94,6 +100,9 @@ impl PreviewPane {
                 _ => {}
             },
         )];
+        // The folder on the card is in the color of its label.
+        let facts = row_facts::shared(cx);
+        subscriptions.push(cx.observe(&facts, |_, _, cx| cx.notify()));
         // Dropping the pane lets go of the deck's thumbnails, as the grid and the list do.
         let (viewer, service) = (cx.entity_id(), thumbs.clone());
         subscriptions.push(cx.on_release(move |_, cx| {
@@ -126,6 +135,12 @@ impl PreviewPane {
     #[must_use]
     pub fn shown(&self) -> &Shown {
         &self.shown
+    }
+
+    /// What the card is about while nothing is selected.
+    #[cfg(test)]
+    pub(super) fn summary(&self) -> &Summary {
+        &self.summary
     }
 
     /// The item's preview, when one item is shown.
@@ -162,6 +177,11 @@ impl PreviewPane {
         self.stop_resolving();
         // The selection is looked at again then, even when it is the same.
         self.seen = None;
+        self.pause(cx);
+    }
+
+    /// What plays in the pane pauses.
+    pub fn pause(&self, cx: &mut App) {
         if let Some(preview) = &self.preview {
             preview.update(cx, |preview, cx| preview.suspend(cx));
         }
@@ -304,7 +324,7 @@ impl PreviewPane {
                 cx.subscribe_in(&preview, window, |_, _, event, window, cx| match event {
                     // The pane has one size: larger is Quick Look.
                     EntryEvent::ToggleMaximize => quick_look::open(window, cx),
-                    EntryEvent::Close => {}
+                    EntryEvent::Close | EntryEvent::Hold(_) | EntryEvent::InStrip => {}
                 })
                 .detach();
                 self.preview = Some(preview);
@@ -353,8 +373,12 @@ impl PreviewPane {
             let mark = crate::art::emblem(crate::art::Emblem::ThisPc, px(56.), t.primary, true, cx);
             (t!("This PC"), mark)
         } else {
-            let folder = crate::art::folder(px(56.), theme::folder_tone(cx), None, cx);
-            (base_name(&summary.path).to_string().into(), folder)
+            let picture = if summary.is_archive {
+                Glyph::Archive.picture(px(56.), true, cx)
+            } else {
+                open_folder(&Location::parse(&summary.path), px(56.), cx)
+            };
+            (base_name(&summary.path).to_string().into(), picture)
         };
         folder_card("preview-nothing", t!("Select a file to preview it"), cx)
             .child(div().mb(space(1.)).child(picture))
@@ -366,8 +390,8 @@ impl PreviewPane {
     }
 }
 
-/// The card of a folder that has a card of its own: one that can't be opened, the Recycle Bin, the gallery, the
-/// recent files.
+/// The card of a search, and of a folder that has a card of its own: one that can't be opened, the Recycle Bin, the
+/// gallery, the recent files.
 fn special_folder(summary: &Summary, t: &theme::Tokens, cx: &App) -> Option<AnyElement> {
     let total = summary.total.filter(|total| *total > 0);
     let muted_icon = |glyph: IconName| {
@@ -377,6 +401,16 @@ fn special_folder(summary: &Summary, t: &theme::Tokens, cx: &App) -> Option<AnyE
             .flex_none()
             .text_color(t.muted_foreground.opacity(0.7))
     };
+    if let Some(query) = &summary.found_by {
+        return Some(
+            folder_card("preview-search", t!("Search results"), cx)
+                .child(muted_icon(IconName::Search))
+                .child(folder_name(t, i18n::quoted(query).into()))
+                .child(counted_line(summary, || items(summary.items)))
+                .child(folder_hint(t, t!("Select a file to preview it")))
+                .into_any_element(),
+        );
+    }
     if summary.no_access {
         let name = base_name(&summary.path);
         let name = if name.is_empty() { summary.path.as_str() } else { name };
@@ -411,6 +445,18 @@ fn special_folder(summary: &Summary, t: &theme::Tokens, cx: &App) -> Option<AnyE
                 .child(folder_name(t, t!("Gallery")))
                 .child(counted_line(summary, || items(summary.items)))
                 .child(folder_hint(t, t!("Select one to look at it")))
+                .into_any_element(),
+        );
+    }
+    if let Some(place) = Location::parse(&summary.path).plugin_place() {
+        let explorer = explorer::try_explorer(cx)?.read(cx);
+        let name = SharedString::from(explorer.tab_name(&Location::parse(&summary.path)));
+        let about = plugin_pages::about(explorer, place).unwrap_or_default();
+        return Some(
+            folder_card("preview-page", name.clone(), cx)
+                .child(muted_icon(plugin_pages::icon_at(explorer, place)))
+                .child(folder_name(t, name))
+                .child(folder_line(about.to_string()))
                 .into_any_element(),
         );
     }
@@ -486,8 +532,8 @@ fn folder_hint(t: &theme::Tokens, text: SharedString) -> Div {
         .child(text)
 }
 
-/// Whether the pane is on screen: the setting is on, and the tab is a folder (This PC has nothing to preview,
-/// unless it shows a search). At the foot of the sidebar it stays for This PC too, so that the places over it don't
+/// Whether the pane is on screen: the setting is on, and the tab is a folder (This PC and a plugin's page have nothing to
+/// preview, unless the tab shows a search). At the foot of the sidebar it stays for This PC too, so that the places over it don't
 /// move as folders are opened.
 pub fn should_show(cx: &App) -> bool {
     if !state::settings(cx).preview.show_preview_pane {
@@ -496,23 +542,29 @@ pub fn should_show(cx: &App) -> bool {
     if is_in_sidebar(cx) {
         return true;
     }
-    explorer::try_explorer(cx).is_none_or(|explorer| {
-        explorer
-            .read(cx)
-            .active_tab()
-            .is_none_or(|tab| !tab.is_this_pc() || tab.find.is_some())
-    })
+    explorer::try_explorer(cx)
+        .is_none_or(|explorer| explorer.read(cx).active_tab().is_none_or(|tab| !tab.shows_a_page()))
 }
 
 /// Whether the pane's place is the foot of the sidebar.
 #[must_use]
 pub fn is_in_sidebar(cx: &App) -> bool {
-    state::settings(cx).preview_place == PreviewPlace::Sidebar
+    state::settings(cx).preview_place == PreviewPlace::Sidebar && can_move(cx)
+}
+
+/// Whether the pane has two places to be in: a sidebar that opens on hover has no room for it, and it is beside the
+/// files.
+#[must_use]
+pub fn can_move(cx: &App) -> bool {
+    !slim::is_on(cx)
 }
 
 /// Puts the pane at the foot of the sidebar, or back beside the files, and shows it if it was hidden (the
 /// `MovePreview` action).
 pub fn move_pane(cx: &mut App) {
+    if !can_move(cx) {
+        return;
+    }
     let place = if is_in_sidebar(cx) {
         PreviewPlace::Files
     } else {

@@ -40,6 +40,7 @@ pub mod media_tools;
 pub mod newmenu;
 pub mod ocr;
 pub mod openers;
+pub mod plugins;
 pub mod portable;
 pub mod postscript;
 pub mod proc;
@@ -47,6 +48,7 @@ pub mod proc;
 mod proptests;
 pub mod psd;
 pub mod queue;
+pub mod quick_access;
 pub mod recent;
 pub mod recycle;
 pub mod remote;
@@ -64,10 +66,12 @@ pub mod tags;
 mod testing;
 mod text_search;
 pub mod textenc;
+pub mod themes;
 mod threads;
 pub mod thumbs;
 pub mod time_machine;
 pub mod timeline;
+pub mod told;
 pub mod tools;
 pub mod usage;
 pub mod verbs;
@@ -200,7 +204,7 @@ pub fn store_copy() -> bool {
 
 /// Glint started by itself as a helper: reading a JSON, YAML or TOML file for its tree (jq), measuring folder
 /// sizes (pdu's engine), the benchmark CLI, the document reader for Documents search, reading a RAR archive
-/// (UnRAR), or the installer's tool installs. Its exit code once it has answered;
+/// (UnRAR), the installer's tool installs, or being the MCP server of an agent. Its exit code once it has answered;
 /// `None` for the app.
 pub fn worker() -> Option<i32> {
     jq::worker()
@@ -209,6 +213,7 @@ pub fn worker() -> Option<i32> {
         .or_else(doctext::worker)
         .or_else(archive::rar::worker)
         .or_else(tools::cli)
+        .or_else(plugins::worker)
         .or_else(retired::cli)
 }
 

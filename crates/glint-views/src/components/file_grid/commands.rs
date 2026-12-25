@@ -1,11 +1,12 @@
 //! What the keyboard does on the grid: a key no binding took, Enter, Ctrl+Enter and the menu key.
 
 use super::{
-    Context, FileGrid, FileGridEvent, Instant, KeyDownEvent, Path, Window, grid_move, i18n, is_archive_file,
-    is_recycled, nearest_f32, point, px, saturating_usize,
+    Context, FileGrid, FileGridEvent, KeyDownEvent, Path, Rows, Selection, Window, grid_move, i18n, nearest_f32, point,
+    px, saturating_usize,
 };
 use crate::components::cursor::cursor_move;
-use glint_model::location::Location;
+use crate::components::type_ahead;
+use crate::theme;
 
 impl FileGrid {
     /// A key that no binding took: the keys the grid and the list share.
@@ -77,24 +78,33 @@ impl FileGrid {
                     self.explorer.update(cx, |explorer, cx| explorer.select_only(None, cx));
                 }
             }
-            // Type-ahead: jump to the next name starting with what was typed; one letter repeated cycles.
+            // The key goes on to Windows, which puts an accent and its letter together.
             _ if !ctrl && !modifiers.alt => {
-                let typed = keystroke
-                    .key_char
-                    .as_deref()
-                    .filter(|text| text.chars().count() == 1 && *text != " ");
-                if let Some(typed) = typed {
-                    let at = Self::focus_index(&rows, &selection);
-                    if let Some(found) = self.type_ahead.find(typed, Instant::now(), at, &rows) {
-                        cx.stop_propagation();
-                        if let Some(path) = rows.get(found).map(|entry| entry.path.clone()) {
-                            self.explorer
-                                .update(cx, |explorer, cx| explorer.select_only(Some(&path), cx));
-                        }
-                    }
+                if let Some(letter) = type_ahead::letter(event) {
+                    self.type_on(&letter, &rows, &selection, cx);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Type-ahead: jump to the next name with what was typed; one letter repeated cycles.
+    fn type_on(&mut self, typed: &str, rows: &Rows, selection: &Selection, cx: &mut Context<Self>) {
+        let at = Self::focus_index(rows, selection);
+        let found = self.type_ahead.update(cx, |ahead, cx| ahead.typed(typed, at, rows, cx));
+        if let Some(path) = found.and_then(|found| rows.get(found)).map(|entry| entry.path.clone()) {
+            self.explorer
+                .update(cx, |explorer, cx| explorer.select_only(Some(&path), cx));
+        }
+    }
+
+    /// Space: a part of the name being typed, or else the window's Quick Look.
+    pub(super) fn space(&mut self, cx: &mut Context<Self>) {
+        match self.snapshot(cx) {
+            Some((rows, selection)) if self.type_ahead.read(cx).takes_space(&rows, cx) => {
+                self.type_on(" ", &rows, &selection, cx);
+            }
+            _ => cx.propagate(),
         }
     }
 
@@ -106,29 +116,28 @@ impl FileGrid {
 
     /// Ctrl+Enter: each selected folder (and archive) in a new tab.
     pub(super) fn open_selected_in_tabs(&mut self, cx: &mut Context<Self>) {
-        let Some((rows, selection)) = self.snapshot(cx) else {
-            return;
-        };
-        let folders: Vec<Location> = rows
-            .iter()
-            .filter(|entry| selection.contains(&entry.path))
-            .filter(|entry| (entry.dir || is_archive_file(entry)) && !is_recycled(entry))
-            .map(|entry| Location::from_path(entry.path.clone()))
-            .collect();
-        self.explorer.update(cx, |explorer, cx| {
-            for folder in folders {
-                explorer.open_in_new_tab(folder, cx);
-            }
-        });
+        self.explorer
+            .update(cx, |explorer, cx| explorer.open_selection_in_tabs(self.pane, cx));
     }
 
     /// Shift+F10 or the menu key: the menu of what is selected, at the focused tile's bottom-start corner (the
-    /// bottom left in English, the bottom right in Arabic), kept inside the body.
+    /// bottom left in English, the bottom right in Arabic), kept inside the body. With no tile focused, at the first one
+    /// selected; with nothing selected, the folder's.
     pub(super) fn keyboard_menu(&mut self, cx: &mut Context<Self>) {
         let Some((rows, selection)) = self.snapshot(cx) else {
             return;
         };
-        let Some(at) = Self::focus_index(&rows, &selection) else {
+        let first = || rows.iter().position(|entry| selection.contains(&entry.path));
+        let Some(at) = Self::focus_index(&rows, &selection).or_else(first) else {
+            // The folder's own menu, near the top of the tiles.
+            let (body, rem) = (self.body.get(), theme::rem_size(cx));
+            let start = if i18n::is_rtl() {
+                body.right() - rem * 1.5
+            } else {
+                body.left() + rem * 1.5
+            };
+            let position = point(start, body.top() + rem * 0.5);
+            cx.emit(FileGridEvent::BackgroundContextMenu { position });
             return;
         };
         let (Some(entry), Some(metrics)) = (rows.get(at), self.metrics) else {
@@ -137,13 +146,9 @@ impl FileGrid {
         let cols = metrics.cols.max(1);
         let (row, col) = (at / cols, at % cols);
         let body = self.body.get();
-        // The tile's start edge, from the body's start edge (its left, or its right in Arabic).
+        // The tile's start edge.
         let along = metrics.pad + nearest_f32(col) * metrics.col_w + metrics.inset;
-        let x = if i18n::is_rtl() {
-            f32::from(body.origin.x) + metrics.content_w - along
-        } else {
-            f32::from(body.origin.x) + along
-        };
+        let x = f32::from(body.origin.x) + metrics.left_of(along, 0.);
         let (top, bottom) = (f32::from(body.origin.y), f32::from(body.origin.y + body.size.height));
         let y =
             (top + nearest_f32(row + 1) * metrics.row_height - metrics.inset - self.scroll_top()).clamp(top, bottom);

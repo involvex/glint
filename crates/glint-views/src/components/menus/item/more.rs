@@ -5,7 +5,9 @@ use super::{
     is_recycled, marks_menu, on_a_drive, open_in_menu, path_text, quick, read_only_note, separator, shared_note,
     shell_menu_fits, t,
 };
+use crate::components::menus::kinds::windows_reads;
 use crate::components::menus::{NoCleanup, why_not_clean_up};
+use glint_model::aware::Algo;
 use glint_model::location::Location;
 
 impl Facts<'_> {
@@ -72,6 +74,16 @@ impl Facts<'_> {
                 .node(),
             ));
         }
+        if let Some(e) = one.filter(|e| windows_reads(e)) {
+            more.push(Some(
+                Entry::ask(
+                    t!("Copy picture"),
+                    IconName::Copy,
+                    MenuEvent::CopyPicture { path: e.path.clone() },
+                )
+                .node(),
+            ));
+        }
         // A picture, or several that take turns, behind Glint's own window. Asked for rarely, so here and not
         // beside the desktop's; a folder of pictures is chosen in Settings.
         if !targets.is_empty() && targets.iter().all(can_backdrop) {
@@ -115,7 +127,6 @@ impl Facts<'_> {
                         folder: Location::from_path(e.path.clone()),
                     },
                 )
-                .hinted("Ctrl+N")
                 .node(),
             ));
         }
@@ -149,6 +160,28 @@ impl Facts<'_> {
                 .node(),
             ));
         }
+        if archived.is_none() {
+            more.push(Some(self.slashed_paths_row()));
+        }
+    }
+
+    /// Copies the paths as Git, a source file and most settings files want them.
+    fn slashed_paths_row(&self) -> Node {
+        let paths: Vec<String> = self
+            .targets
+            .iter()
+            .map(|entry| path_text(entry).replace('\\', "/"))
+            .collect();
+        let label = if paths.len() == 1 {
+            t!("Copy path with forward slashes")
+        } else {
+            t!("Copy paths with forward slashes")
+        };
+        let task = Task::CopyText {
+            paths: paths.len(),
+            text: paths.join("\r\n"),
+        };
+        Entry::task(label, IconName::ClipboardCopy, task).node()
     }
 
     /// The rest of More: open in, marks, rename, search and the inspect tools.
@@ -183,6 +216,9 @@ impl Facts<'_> {
         if one.is_some() && !kept {
             more.push(quick::rename_as_menu(targets, &c.data));
         }
+        if one.is_some() {
+            more.push(self.new_folder_row());
+        }
         if let Some(e) = folder_one.filter(|_| !fixed) {
             more.push(Some(
                 Entry::ask(
@@ -206,8 +242,8 @@ impl Facts<'_> {
                     )
                     .node()
                 }),
-                // A checksum file (`.sha256`, `.sha512`, `.b3sum`): the files it lists are checked against it.
-                one.filter(|e| !e.dir && !fixed && glint_core::checksums::is_sums_file(&e.name))
+                // A checksum file (`.sha256`, `SHA256SUMS`): the files it lists are checked against it.
+                one.filter(|e| !e.dir && !fixed && Algo::of_sums_file(&e.name).is_some())
                     .map(|e| {
                         Entry::ask(
                             t!("Check files in this folder"),
@@ -247,13 +283,12 @@ impl Facts<'_> {
     pub(super) fn end_rows(&self, m: &mut Vec<Option<Node>>) {
         let Facts {
             targets,
-            one,
             ref archived,
             closed,
             server,
             ..
         } = *self;
-        if one.is_some() && archived.is_none() {
+        if archived.is_none() {
             m.push(Some(
                 Entry::command(t!("Properties"), IconName::Info, Command::Properties).node(),
             ));

@@ -1,27 +1,34 @@
 //! A press on a row or on the empty part and what it opens or selects, and resting the pointer on a row.
 
 use super::{FileList, FileListEvent};
-use crate::explorer::OpenHow;
+use crate::components::preview::{self, Found, FoundAt};
+use crate::explorer::{Explorer, OpenHow, Selection};
 use crate::kit::prelude::*;
-use glint_model::entries::{is_archive_file, is_recycled};
-use glint_model::paths::in_archive_path;
+use crate::{actions, state};
+use glint_model::entries::{FileEntry, is_archive_file, is_recycled};
+use glint_model::location::Location;
+use glint_model::paths::{in_archive_path, into_text};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 impl FileList {
     /// This list takes the keyboard, and its pane becomes the one the keys and the toolbar act on.
-    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let pane = self.pane;
         self.explorer.update(cx, |explorer, cx| explorer.focus_pane(pane, cx));
     }
 
-    /// A button pressed on row `i`: Ctrl toggles, Shift selects from the anchor, a plain press selects only it (but
-    /// keeps a selection of several until release, so it can be dragged), a double-click opens, the right button
-    /// selects it if it isn't and asks for its menu, the middle button opens a folder in a new tab. The pointer came to
-    /// the folder `path`, or left it. Its row says what the folder holds (read ahead) only while the pointer is on it,
-    /// so the row is drawn again when there is something to say, and not otherwise: moving over the plain rows draws
-    /// nothing.
+    /// Selects the item `path` as well, or takes it out of the selection, as Ctrl and a click on its row do.
+    pub(super) fn pick(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_focus(window, cx);
+        self.explorer
+            .update(cx, |explorer, cx| explorer.toggle_selected(path, cx));
+    }
+
+    /// The pointer came to the folder `path`, or left it. Its row says what the folder holds (read ahead) only while the
+    /// pointer is on it, so the row is drawn again when there is something to say, and not otherwise: moving over the
+    /// plain rows draws nothing.
     pub(super) fn hover_folder_row(&mut self, path: &Path, hovered: bool, cx: &mut Context<Self>) {
         let on = self.hovered_folder.as_deref() == Some(path);
         if hovered == on {
@@ -55,14 +62,14 @@ impl FileList {
     }
 
     /// A press on a line under a file's row (a line of it that matched the search): the file's row is pressed, and
-    /// the file's preview shows the line (`spot`: the file and its line). Pressed twice, the line opens in the
-    /// editor Settings names, at that line. The "more matching lines" line (`expands`: the file) lists the rest of
-    /// them under the row instead.
+    /// the file's preview shows what was found in it (`spot`). Pressed twice, the line opens in the editor Settings
+    /// names, at that line, and a document as its row does. The "more matching lines" line (`expands`: the file) lists
+    /// the rest of them under the row instead.
     pub(super) fn hit_down(
         &mut self,
         row: usize,
         event: &MouseDownEvent,
-        spot: Option<&(String, u64)>,
+        spot: Option<&Found>,
         expands: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -70,21 +77,27 @@ impl FileList {
         let after_expanding = self
             .expanded_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(600));
-        if let (MouseButton::Left, true, false, Some((path, line))) =
-            (event.button, event.click_count >= 2, after_expanding, spot)
+        if let (MouseButton::Left, false, Some(Found { path, at })) = (event.button, after_expanding, spot)
+            && let FoundAt::Line { line, .. } = *at
             && !in_archive_path(path)
+            && window.clicks_on(path.clone(), event.click_count) == 2
         {
             cx.stop_propagation();
             self.take_focus(window, cx);
-            self.open_at_line(path, *line, cx);
+            self.open_at_line(path, line, cx);
             return;
         }
         self.row_down(row, event, window, cx);
         if event.button != MouseButton::Left {
             return;
         }
-        if let Some((path, line)) = spot {
-            crate::components::preview::spot(cx, path, *line);
+        // Ctrl may have taken the file out of the selection: nothing is to show its line then.
+        let is_selected = self.explorer.read(cx).pane_tab(self.pane).is_some_and(|tab| {
+            let pressed = tab.rows.get(row);
+            pressed.is_some_and(|entry| tab.selection.contains(&entry.path))
+        });
+        if let (Some(found), true) = (spot, is_selected) {
+            preview::spot(cx, found.clone());
         }
         if let Some(path) = expands {
             self.expanded_at = Some(Instant::now());
@@ -98,7 +111,7 @@ impl FileList {
 
     /// Opens `path` in the editor Settings names, at `line` (from 1); with none named, in the file's own app.
     fn open_at_line(&mut self, path: &str, line: u64, cx: &mut Context<Self>) {
-        let how = match crate::state::editor(cx) {
+        let how = match state::editor(cx) {
             Some(editor) => OpenHow::EditorAt { editor, line },
             None => OpenHow::Default,
         };
@@ -107,6 +120,31 @@ impl FileList {
         });
     }
 
+    /// The left button pressed on row `i` itself: [`Self::row_down`]. Beside its icon and name (`on_name` says so) a drag
+    /// from there draws the rectangle that one from the empty part does, unless the item was selected already. A pen and a
+    /// finger move the item from anywhere on its row.
+    pub(super) fn row_pressed(
+        &mut self,
+        i: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_name = std::mem::take(&mut self.on_name);
+        let before = self.explorer.read(cx).pane_tab(self.pane).and_then(|tab| {
+            let item = tab.rows.get(i)?;
+            (!tab.selection.contains(&item.path)).then(|| tab.selection.clone())
+        });
+        self.row_down(i, event, window, cx);
+        if let (Some(press), Some(before), false, false) = (&mut self.press, before, on_name, (self.by_hand)()) {
+            let additive = event.modifiers.control || event.modifiers.platform || event.modifiers.shift;
+            press.sweeps = Some(if additive { before } else { Selection::default() });
+        }
+    }
+
+    /// A button pressed on row `i`: Ctrl toggles, Shift selects from the anchor, a plain press selects only it (but
+    /// keeps a selection of several until release, so it can be dragged), a double-click opens, the right button
+    /// selects it if it isn't and asks for its menu, the middle button opens a folder in a new tab.
     pub(super) fn row_down(&mut self, i: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         self.take_focus(window, cx);
@@ -158,10 +196,9 @@ impl FileList {
                     }
                 });
                 self.begin_press(keep.then(|| entry.path.clone()), event.position);
-                if event.click_count >= 2 {
+                if window.clicks_on(into_text(&entry.path), event.click_count) == 2 {
                     self.press = None;
-                    self.explorer
-                        .update(cx, |explorer, cx| explorer.open_entry(&entry, cx).detach());
+                    open_pressed(&self.explorer, &entry, event.modifiers, window, cx);
                 }
             }
             MouseButton::Navigate(_) => {}
@@ -169,14 +206,15 @@ impl FileList {
     }
 
     /// A press on the empty part of the list: without Ctrl or Shift it clears the selection, and dragging from here
-    /// draws a rectangle that selects the rows it crosses (added to what was selected with Ctrl), the list scrolling
-    /// while the pointer is held near its top or bottom.
+    /// draws a rectangle that selects the rows it crosses (added to what was selected with Ctrl or Shift), the list
+    /// scrolling while the pointer is held near its top or bottom.
     pub(super) fn background_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.take_focus(window, cx);
         match event.button {
+            MouseButton::Left if goes_up(&self.explorer, event, window, cx) => {}
             MouseButton::Left => {
-                let additive = event.modifiers.control || event.modifiers.platform;
-                if !additive && !event.modifiers.shift {
+                let additive = event.modifiers.control || event.modifiers.platform || event.modifiers.shift;
+                if !additive {
                     self.explorer.update(cx, |explorer, cx| explorer.select_only(None, cx));
                 }
                 self.begin_marquee(event.position, additive, cx);
@@ -194,11 +232,53 @@ impl FileList {
         }
     }
 
-    /// The button is let go: a press kept on one item of a selection narrows to it.
-    pub(super) fn release(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = self.press.take().and_then(|press| press.narrow_to) {
+    /// The button is let go, and nothing was dragged: a press kept on one item of a selection narrows to it, and a pen's
+    /// second one on a name renames.
+    pub(super) fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else { return };
+        if let Some(path) = press.narrow_to {
             self.explorer
                 .update(cx, |explorer, cx| explorer.select_only(Some(path.as_path()), cx));
         }
+        self.name_click.update(cx, |click, cx| click.release(window, cx));
     }
+}
+
+/// Opens `entry`, which was pressed twice with the keys `held`, as File Explorer does: with Ctrl a folder in a new tab,
+/// and with Alt the item's properties.
+pub(crate) fn open_pressed(
+    explorer: &Entity<Explorer>,
+    entry: &FileEntry,
+    held: Modifiers,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let in_new_tab = (held.control || held.platform) && (entry.dir || is_archive_file(entry)) && !is_recycled(entry);
+    explorer.update(cx, |explorer, cx| {
+        if held.alt || in_new_tab {
+            // With Ctrl, the two presses took it into the selection and out again.
+            explorer.select_only(Some(entry.path.as_path()), cx);
+        }
+        if held.alt {
+            window.dispatch_action(Box::new(actions::Properties), cx);
+        } else if in_new_tab {
+            explorer.open_in_new_tab(Location::from_path(entry.path.clone()), cx);
+        } else {
+            explorer.open_entry(entry, cx).detach();
+        }
+    });
+}
+
+/// Goes up a folder, as Alt+Up does, when `event` is the second press of a double-click on the empty part beside the
+/// files and Settings say so. `true` when it was that. The buttons that an empty folder shows aren't the empty part.
+pub(crate) fn goes_up(explorer: &Entity<Explorer>, event: &MouseDownEvent, window: &mut Window, cx: &mut App) -> bool {
+    if window.default_prevented() || event.modifiers.modified() || !state::settings(cx).list.double_click_up {
+        return false;
+    }
+    // Four quick clicks are two double-clicks, and go up twice.
+    let again = window.clicks_on("empty-part", event.click_count).is_multiple_of(2);
+    if again {
+        explorer.update(cx, |explorer, cx| explorer.go_up(cx).detach());
+    }
+    again
 }

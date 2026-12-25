@@ -37,6 +37,7 @@ mod elements;
 mod executor;
 mod geometry;
 mod gestures;
+mod glass;
 mod global;
 mod input;
 mod inspector;
@@ -46,6 +47,8 @@ mod keymap;
 mod path_builder;
 mod platform;
 mod platform_scheduler;
+// Glint: parts of a window with a theme of their own.
+mod region;
 mod scene;
 mod shared_uri;
 mod spring;
@@ -125,6 +128,7 @@ pub use elements::*;
 pub use executor::*;
 pub use geometry::*;
 pub use gestures::*;
+pub use glass::*;
 pub use global::*;
 pub use gpui_macros::{
     AppContext, IntoElement, Render, VisualContext, bench, property_test, register_action, test,
@@ -139,6 +143,8 @@ pub use path_builder::*;
 pub use platform::*;
 pub use profiler::*;
 pub use refineable::*;
+// Glint: parts of a window with a theme of their own.
+pub use region::{in_region, region};
 pub use scene::*;
 pub use shared_uri::*;
 pub use spring::*;

@@ -66,7 +66,8 @@ impl Workspace {
             cx,
             t!("Empty the Recycle Bin"),
             t!("Delete everything in the Recycle Bin for good? It can't be restored afterwards."),
-            t!("Empty"),
+            // For translators: the button that empties the Recycle Bin. One word will do: the verb of "Empty the Recycle Bin".
+            t!("Empty the bin"),
             dialogs::Question::Danger,
             |_, cx| Self::explorer(cx, |e, cx| e.empty_recycle_bin(cx).detach()),
         );
@@ -106,6 +107,11 @@ impl Workspace {
         Self::explorer(cx, |e, cx| e.add_to_basket(paths.to_vec(), cx));
     }
 
+    /// Copies or moves `paths` to the other pane.
+    fn to_other_pane(paths: Vec<PathBuf>, kind: JobKind, cx: &mut Context<Self>) {
+        Self::explorer(cx, |e, cx| e.copy_to_other_pane(kind, Some(paths), cx).detach());
+    }
+
     /// Runs what the menus' host tells the window, from its menus and from
     /// [`menus::run`](crate::components::menus::run) (the Ctrl+K palette, the preview's Unblock).
     pub(crate) fn menu_command(event: &MenuEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,6 +121,7 @@ impl Workspace {
             MenuEvent::EmptyRecycleBin => Self::confirm_empty_recycle_bin(window, cx),
             // Pasting, the basket, and sending items to another folder.
             MenuEvent::PasteInto { folder } => Self::explorer(cx, |e, cx| e.paste(Some(folder), cx).detach()),
+            MenuEvent::PasteIntoEach { folders } => Self::explorer(cx, |e, cx| e.paste_into_each(folders, cx).detach()),
             MenuEvent::PasteQueued { folder } => Self::explorer(cx, |e, cx| e.paste_queued(Some(folder), cx).detach()),
             MenuEvent::PasteAsLink { folder } => {
                 Self::explorer(cx, |e, cx| e.paste_as_links(Some(folder), cx).detach());
@@ -126,15 +133,16 @@ impl Workspace {
             MenuEvent::BasketEmpty => Self::explorer(cx, Explorer::empty_basket),
             MenuEvent::BasketRemove { path } => Self::explorer(cx, |e, cx| e.remove_from_basket(path, cx)),
             MenuEvent::BasketZip => Self::zip_basket(window, cx),
-            MenuEvent::CopyToOtherPane { paths, kind } => {
-                let paths = Some(paths.clone());
-                Self::explorer(cx, |e, cx| e.copy_to_other_pane(*kind, paths, cx).detach());
-            }
+            MenuEvent::CopyToOtherPane { paths, kind } => Self::to_other_pane(paths.clone(), *kind, cx),
             MenuEvent::ChooseSendTo { paths, kind } => Self::choose_send_to(paths.clone(), *kind, window, cx),
             // New items and renames.
             MenuEvent::NewTextDocument => Self::new_of_kind(".txt", cx),
             MenuEvent::NewOfKind { ext } => Self::new_of_kind(ext, cx),
             MenuEvent::NewFolderNamed { name } => Self::explorer(cx, |e, cx| e.new_folder_named(name, cx).detach()),
+            MenuEvent::PutInNewFolder { items } => {
+                Self::explorer(cx, |e, cx| e.put_in_new_folder(Some(items), cx).detach());
+            }
+            MenuEvent::TakeOut { folder } => Self::explorer(cx, |e, cx| e.take_out(folder, cx).detach()),
             MenuEvent::RenameAs { items, pattern, now } => quick::rename_as(window, cx, items.clone(), pattern, *now),
             MenuEvent::BatchRenameFolder => Self::explorer(cx, Explorer::batch_rename_folder),
             MenuEvent::EditQuickNames => Self::open_settings_at(Some("quick-names"), window, cx),
@@ -150,9 +158,7 @@ impl Workspace {
             // Archives and disk images.
             MenuEvent::ExtractHere { path } => Self::explorer(cx, |e, cx| e.extract_here(path, cx).detach()),
             MenuEvent::Mount { path } => Self::explorer(cx, |e, cx| e.mount_image(path, None, cx).detach()),
-            MenuEvent::Compress { paths, format } => {
-                Self::compress(paths.clone(), *format, cx);
-            }
+            MenuEvent::Compress { paths, format } => Self::compress(paths.clone(), *format, cx),
             MenuEvent::CompressWithPassword { paths } => Self::compress_with_password(paths.clone(), window, cx),
             // Opening, showing, searching, Recent.
             MenuEvent::OpenWithItsApp { path, extract_first } => {
@@ -189,6 +195,7 @@ impl Workspace {
             MenuEvent::FolderSizes => Self::explorer(cx, toggle_sizes),
             MenuEvent::Share { paths } => Self::windows_share(paths.clone(), window, cx),
             MenuEvent::Unblock { paths } => Self::unblock(paths.clone(), window, cx),
+            MenuEvent::CopyPicture { path } => preview::picture::copy_picture(path, window, cx).detach(),
             MenuEvent::CopyTextIn { path } => Self::copy_text_in(path, window, cx),
             MenuEvent::SetWallpaper { path } => Self::explorer(cx, |e, cx| e.set_wallpaper(path, cx).detach()),
             MenuEvent::SetOwnWallpaper { paths } => crate::components::wallpaper::set(paths.clone(), window, cx),
@@ -196,14 +203,22 @@ impl Workspace {
                 Self::explorer(cx, |e, cx| e.rotate_pictures(paths.clone(), *turn, cx).detach());
             }
             MenuEvent::CloudPin { paths, state } => {
-                let state = pin_state(*state);
-                Self::explorer(cx, |e, cx| e.cloud_pin(paths.clone(), state, cx).detach());
+                Self::explorer(cx, |e, cx| e.cloud_pin(paths.clone(), pin_state(*state), cx).detach());
             }
             // Connections to other machines.
             MenuEvent::EditConnection { id } => dialogs::remote::open_edit(window, cx, id),
             MenuEvent::RemoveConnection { id } => dialogs::remote::remove_remote(window, cx, id),
             // The person's own commands.
             MenuEvent::CustomCommand { id, targets } => Self::run_custom_command(id, targets, window, cx),
+            MenuEvent::PluginCommand {
+                plugin,
+                label,
+                title,
+                targets,
+            } => {
+                let (plugin, label, title) = (plugin.clone(), label.clone(), title.clone());
+                dialogs::plugin::run(plugin, label, title, targets.clone(), window, cx);
+            }
         }
     }
 
@@ -223,8 +238,8 @@ impl Workspace {
         );
     }
 
-    /// "Unblock": takes Windows' "downloaded" mark off the files, forgets what was known about them, and has the
-    /// previews Windows refused for the mark asked for again.
+    /// "Unblock": takes Windows' "downloaded" mark off the files, forgets what was known about them and the copies
+    /// that were extracted with the mark, and has the previews Windows refused for the mark asked for again.
     fn unblock(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |_, cx| {
             // The files are paths; the notice and the facts kept about them are named as text.
@@ -243,6 +258,7 @@ impl Workspace {
                     aware.update(cx, |aware, _| texts.iter().for_each(|text| aware.forget(text)));
                 }
                 preview::unblocked(&paths, cx);
+                Self::explorer(cx, |explorer, _| explorer.forget_ready_drag());
             });
             let notice = match unblock_failure(&failed) {
                 Some((title, reason)) => Notification::error(reason).title(title),
@@ -285,14 +301,12 @@ impl Workspace {
     fn copy_text_in(path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let reading = (preview::sources::sources(cx).ocr)(Path::new(path));
         cx.spawn_in(window, async move |_, cx| {
-            let lines = reading.await;
-            let notice = AsyncApp::update(cx, |cx| match lines {
-                Ok(lines) if lines.iter().any(|line| !line.trim().is_empty()) => {
-                    match clipboard::copy_text(cx, lines.join("\r\n")) {
-                        Ok(()) => Notification::success(t!("Copied the text in the picture")),
-                        Err(clipboard::NotCopied) => clipboard::not_copied(t!("Couldn't copy the text in the picture")),
-                    }
-                }
+            let text = reading.await;
+            let notice = AsyncApp::update(cx, |cx| match text {
+                Ok(text) if !text.is_empty() => match clipboard::copy_text(cx, text.as_str().replace('\n', "\r\n")) {
+                    Ok(()) => Notification::success(t!("Copied the text in the picture")),
+                    Err(clipboard::NotCopied) => clipboard::not_copied(t!("Couldn't copy the text in the picture")),
+                },
                 Ok(_) => Notification::info(t!("Windows found no text in the picture")),
                 Err(reason) => Notification::error(reason.to_string()).title(t!("Couldn't read the picture")),
             });

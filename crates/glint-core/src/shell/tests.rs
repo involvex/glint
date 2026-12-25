@@ -1,5 +1,5 @@
 use super::clipboard::*;
-use super::file_op::transfer;
+use super::file_op::{that_move, transfer};
 use super::*;
 
 /// A 2 by 2 DIB: red and green on top, blue and white below, as a 40-byte header (or a V5 one with
@@ -209,6 +209,70 @@ fn files_put_on_the_clipboard_are_there_for_every_thread_until_it_is_cleared() {
     );
 }
 
+/// A program that knows PNG takes that, and another the bitmap: both are the picture in the file, the right way up.
+#[test]
+fn a_picture_is_put_on_the_clipboard_as_it_is_in_its_file() {
+    glint_win::clipboard::testing::with_own_clipboard(
+        "shell::tests::a_picture_is_put_on_the_clipboard_as_it_is_in_its_file",
+        || {
+            // Red and green on top, blue and nothing at all below.
+            let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0];
+            let folder = crate::testing::Scratch::new("copied-picture");
+            let file = folder.path().join("four.png");
+            std::fs::write(&file, png_of(2, 2, &rgba, png::Compression::Fast).unwrap()).unwrap();
+            imp::Copied::read(&file).unwrap().to_clipboard().unwrap();
+            let Some(Clip::Png(png)) = imp::clipboard_content().unwrap() else {
+                panic!("there is no PNG");
+            };
+            assert_eq!(pixels(&png), rgba);
+            let format = glint_win::clipboard::Format::DIBV5;
+            let bitmap = glint_win::clipboard::Clipboard::open().unwrap().bytes(format).unwrap();
+            assert_eq!(pixels(&dib_to_png(&bitmap).unwrap()), rgba);
+            // What isn't a picture leaves the clipboard alone.
+            std::fs::write(&file, "no picture").unwrap();
+            assert!(imp::Copied::read(&file).is_err());
+            assert!(matches!(imp::clipboard_content(), Ok(Some(Clip::Png(_)))));
+        },
+    );
+}
+
+/// A photo taken with the camera on its side is saved as the sensor saw it, with a word on how to turn it.
+#[test]
+fn a_photo_is_copied_the_way_up_it_is_shown() {
+    // The fields of a TIFF: which, of what type (3 is a short, 4 a long), how many, and the value or where it is.
+    let fields: [(u16, u16, u32, u32); 10] = [
+        (256, 3, 1, 2),
+        (257, 3, 1, 1),
+        (258, 3, 3, 134),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, 1, 140),
+        // To be turned a quarter clockwise.
+        (274, 3, 1, 6),
+        (277, 3, 1, 3),
+        (278, 3, 1, 1),
+        (279, 4, 1, 6),
+    ];
+    let mut photo = b"II\x2a\0\x08\0\0\0\x0a\0".to_vec();
+    for (tag, kind, many, value) in fields {
+        photo.extend(tag.to_le_bytes());
+        photo.extend(kind.to_le_bytes());
+        photo.extend(many.to_le_bytes());
+        photo.extend(value.to_le_bytes());
+    }
+    photo.extend([0; 4]);
+    photo.extend([8, 0, 8, 0, 8, 0]);
+    // Red, and blue to the right of it.
+    photo.extend([255, 0, 0, 0, 0, 255]);
+    let folder = crate::testing::Scratch::new("copied-photo");
+    let file = folder.path().join("photo.tif");
+    std::fs::write(&file, photo).unwrap();
+    assert_eq!(decoded_size(&file).unwrap(), (1, 2));
+    let Decoded { own, pixels: shown } = decoded(&file).unwrap();
+    assert_eq!((own, shown.width, shown.height), ((1, 2), 1, 2));
+    assert_eq!(shown.bgra, [0, 0, 255, 255, 255, 0, 0, 255], "red is above blue");
+}
+
 /// The sweep of extracted copies deletes by the answer, so a clipboard it can't read may not pass for an empty one.
 #[test]
 fn a_busy_clipboard_is_not_taken_for_an_empty_one() {
@@ -228,7 +292,7 @@ fn a_busy_clipboard_is_not_taken_for_an_empty_one() {
 #[test]
 fn the_clipboards_kind_is_what_a_paste_would_make_a_file_of() {
     use glint_model::aware::{Clip, copied_hash};
-    use glint_win::clipboard::Format;
+    use glint_win::clipboard::{Format, PROMISED};
     let png = Format::registered("PNG").expect("a registered format");
     let kind = |formats: &[Format], text| imp::clipboard::kind_of(|format| formats.contains(&format), text);
     assert_eq!(kind(&[Format::DIBV5, Format::DIB], None), Clip::Picture);
@@ -237,6 +301,9 @@ fn the_clipboards_kind_is_what_a_paste_would_make_a_file_of() {
     assert_eq!(kind(&[png], Some("1\t2\r\n")), Clip::Picture);
     assert_eq!(kind(&[], Some(" \r\n")), Clip::Empty);
     assert_eq!(kind(&[Format::FILES, Format::DIB], Some("C:\\a.png")), Clip::Empty);
+    let promised = Format::registered(PROMISED).expect("a format");
+    assert_eq!(kind(&[promised, Format::DIB], Some("From: Rana")), Clip::Promised);
+    assert_eq!(kind(&[Format::FILES, promised], None), Clip::Empty);
     let md5 = "d41d8cd98f00b204e9800998ecf8427e";
     assert!(copied_hash(md5).is_some());
     assert_eq!(kind(&[], Some(md5)), Clip::Text(copied_hash(md5)));
@@ -364,8 +431,11 @@ fn properties_that_windows_cant_show_are_said_not_to_be() {
     let app = AppHandle::new(|_| {}, |_| {}, |_| {});
     let window = Window::new(app, "test", 0, || 1.);
     let missing = std::env::temp_dir().join(format!("glint-no-properties-{}", std::process::id()));
-    let shown = block_on(show_properties(window, missing));
+    let shown = block_on(show_properties(window.clone(), vec![missing.clone()]));
     assert!(matches!(shown, Err(Error::NoProperties)), "{shown:?}");
+    // Several share one dialog, which has to have them all.
+    let shown = block_on(show_properties(window, vec![std::env::temp_dir(), missing]));
+    assert!(matches!(shown, Err(Error::ItemsNotFound)), "{shown:?}");
 }
 
 /// A folder for a test with a folder of each of `names` in it, made as they are written. Deleted at the end.
@@ -382,7 +452,12 @@ impl Named {
 
     /// The names in it now, in order.
     fn names(&self) -> Vec<std::ffi::OsString> {
-        let mut names: Vec<std::ffi::OsString> = crate::fsx::read_dir(&self.0)
+        Self::names_of(&self.0)
+    }
+
+    /// The names in `folder` now, in order.
+    fn names_of(folder: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<std::ffi::OsString> = crate::fsx::read_dir(folder)
             .unwrap()
             .into_iter()
             .map(|entry| entry.name)
@@ -417,9 +492,202 @@ fn a_folder_whose_name_ends_in_a_space_or_a_dot_is_renamed_itself() {
         assert_eq!(top.names(), ["bar", "foo"]);
         rename("bar", old).unwrap();
         assert_eq!(top.names(), ["foo", old]);
-        assert!(rename(old, "foo").is_err(), "a name that is taken");
+        assert!(
+            matches!(rename(old, "foo"), Err(Error::NameTaken(name)) if name == "foo"),
+            "a name that is taken"
+        );
         assert_eq!(top.names(), ["foo", old]);
     }
+}
+
+/// Bug: one such name among the items kept all of them from going back.
+#[test]
+fn a_move_back_takes_names_that_end_in_a_space_or_a_dot() {
+    for mover in [Mover::Glint, Mover::Windows] {
+        let top = Named::new("back", &["to\\foo ", "to\\foo.\\in", "to\\bar", "to\\baz"]);
+        let back = |name: &str, to: &str| Back {
+            path: top.0.join("to").join(name),
+            folder: top.0.join(to),
+            name: Path::new(name).file_name().unwrap().to_owned(),
+        };
+        // What is in a folder goes before the folder does, and "from" isn't there any more.
+        let items = ["bar", "foo ", "foo.\\in", "foo.", "baz"].map(|name| back(name, "from"));
+        let done = transfer(0, FileOp::MoveBack { items: items.into() }, mover).unwrap();
+        assert_eq!((done.completed, done.items.len(), done.uncarried.len()), (true, 5, 0));
+        assert_eq!(top.names(), ["from", "to"]);
+        assert_eq!(
+            Named::names_of(&top.0.join("from")),
+            ["bar", "baz", "foo ", "foo.", "in"]
+        );
+
+        // One that can't go back is said, and the others go.
+        let top = Named::new("held", &["to\\foo.", "to\\bar", "from\\foo."]);
+        let back = |name: &str| Back {
+            path: top.0.join("to").join(name),
+            folder: top.0.join("from"),
+            name: name.into(),
+        };
+        let op = FileOp::MoveBack {
+            items: ["foo.", "bar"].map(back).into(),
+        };
+        let Err(Error::Incomplete { done, error }) = transfer(0, op, mover) else {
+            panic!("the name is taken");
+        };
+        assert!(matches!(*error, Error::NameTaken(name) if name == "foo."));
+        assert_eq!(
+            (done.len(), Named::names_of(&top.0.join("from"))),
+            (1, vec!["bar".into(), "foo.".into()])
+        );
+    }
+}
+
+/// Bug: the folder was made for what goes into it before it came back itself, and Windows asked whether to merge the two.
+#[test]
+fn a_move_back_brings_a_folder_before_what_goes_into_it() {
+    for mover in [Mover::Glint, Mover::Windows] {
+        let top = Named::new("into", &["to\\all\\own", "to\\sub", "from"]);
+        let back = |name: &str, to: &str| Back {
+            path: top.0.join("to").join(name),
+            folder: top.0.join(to),
+            name: name.into(),
+        };
+        let op = FileOp::MoveBack {
+            items: vec![back("all", "from"), back("sub", "from\\all\\deep")],
+        };
+        let done = transfer(0, op, mover).unwrap();
+        assert_eq!((done.completed, done.items.len()), (true, 2));
+        assert_eq!(Named::names_of(&top.0.join("to")), [""; 0]);
+        assert_eq!(Named::names_of(&top.0.join("from\\all")), ["deep", "own"]);
+        assert_eq!(Named::names_of(&top.0.join("from\\all\\deep")), ["sub"]);
+    }
+}
+
+/// Bug: the second folder goes into the first, but Windows' copy engine tells only that both went. Undo put all of it where
+/// one of them was.
+#[test]
+fn two_folders_of_one_name_go_into_one_and_each_back_to_where_it_was() {
+    for mover in [Mover::Glint, Mover::Windows] {
+        let top = Named::new(
+            "one-name",
+            &["a\\sub\\deep\\in a", "c\\sub\\deep\\in c", "c\\sub\\own", "to"],
+        );
+        let went = |done: Performed| {
+            assert!(done.completed);
+            let paths = |done: Done| (done.from, done.to.expect("it went"));
+            done.items.into_iter().map(paths).collect::<Vec<_>>()
+        };
+        let op = FileOp::Move {
+            sources: ["a\\sub", "c\\sub"].map(|name| top.0.join(name)).into(),
+            dest: top.0.join("to"),
+        };
+        let moved = went(transfer(0, op, mover).unwrap());
+        assert_eq!(top.names(), ["a", "c", "to"]);
+        assert_eq!(Named::names_of(&top.0.join("to\\sub\\deep")), ["in a", "in c"]);
+        // The first went whole. Windows says where to by the folders' long names, and the temp folder can have a short one.
+        let (from, to) = &moved[0];
+        assert!(*from == top.0.join("a\\sub") && to.ends_with("to\\sub"), "{moved:?}");
+        assert_eq!(moved.len(), 3, "{moved:?}");
+
+        let back = |(from, to): &(PathBuf, PathBuf)| Back {
+            path: to.clone(),
+            folder: from.parent().expect("a folder").to_path_buf(),
+            name: from.file_name().expect("a name").to_owned(),
+        };
+        let op = FileOp::MoveBack {
+            items: moved.iter().rev().map(back).collect(),
+        };
+        went(transfer(0, op, mover).unwrap());
+        assert_eq!(Named::names_of(&top.0.join("to")), [""; 0]);
+        for (folder, names) in [
+            ("a\\sub", &["deep"][..]),
+            ("a\\sub\\deep", &["in a"]),
+            ("c\\sub", &["deep", "own"]),
+            ("c\\sub\\deep", &["in c"]),
+        ] {
+            assert_eq!(Named::names_of(&top.0.join(folder)), names, "{folder}");
+        }
+    }
+}
+
+/// Bug: a folder was moved together with something in it, as search results have them, and Windows then asked about that, as it
+/// wasn't there any more.
+#[test]
+fn what_is_in_a_folder_moves_along_with_it() {
+    for mover in [Mover::Glint, Mover::Windows] {
+        let top = Named::new("along", &["a\\sub\\in", "to"]);
+        let op = FileOp::Move {
+            sources: ["a\\sub\\in", "a\\sub"].map(|name| top.0.join(name)).into(),
+            dest: top.0.join("to"),
+        };
+        let done = transfer(0, op, mover).unwrap();
+        assert_eq!((done.completed, done.items.len()), (true, 1));
+        assert_eq!(Named::names_of(&top.0.join("to")), ["sub"]);
+        assert_eq!(Named::names_of(&top.0.join("to\\sub")), ["in"]);
+        // Into the folder that it is in, it doesn't go, but what is in it comes out.
+        let op = FileOp::Move {
+            sources: ["to\\sub", "to\\sub\\in"].map(|name| top.0.join(name)).into(),
+            dest: top.0.join("to"),
+        };
+        let done = transfer(0, op, mover).unwrap();
+        assert_eq!((done.completed, done.items.len()), (true, 1));
+        assert_eq!(Named::names_of(&top.0.join("to")), ["in", "sub"]);
+    }
+    // A folder that would go into itself doesn't, so what is in it is asked for by itself, and before it: Windows asks what
+    // to do about the folder.
+    let asked = |sources: &[&str], dest: &str| that_move(sources.iter().map(PathBuf::from).collect(), Path::new(dest));
+    let sources = ["C:\\A", "C:\\a\\f", "C:\\a\\b", "C:\\a\\b\\f"];
+    assert_eq!(
+        asked(&sources, "C:\\a\\to"),
+        ["C:\\a\\f", "C:\\a\\b", "C:\\A"].map(PathBuf::from)
+    );
+    assert_eq!(
+        asked(&["C:\\a", "C:\\a\\b\\f", "C:\\a\\f"], "C:\\a"),
+        ["C:\\a\\b\\f", "C:\\a"].map(PathBuf::from)
+    );
+    assert_eq!(
+        asked(&["C:\\Über", "C:\\Über\\f"], "C:\\über\\to"),
+        ["C:\\Über\\f", "C:\\Über"].map(PathBuf::from)
+    );
+}
+
+/// Bug: what Glint did before Windows' engine did the rest was told after it. Of two files of one name, of which the second
+/// replaced the first, Undo put the second where the first was.
+#[test]
+fn what_a_move_did_is_told_in_the_order_in_which_it_did_it() {
+    let top = Named::new("order", &["a folder", "to"]);
+    let file = top.0.join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let sources = vec![top.0.join("a folder"), file];
+    let op = FileOp::Move {
+        sources: sources.clone(),
+        dest: top.0.join("to"),
+    };
+    let done = transfer(0, op, Mover::Glint).unwrap();
+    let from: Vec<PathBuf> = done.items.into_iter().map(|done| done.from).collect();
+    assert_eq!(
+        from,
+        sources.into_iter().rev().collect::<Vec<_>>(),
+        "Glint renames the file first"
+    );
+}
+
+/// Windows' copy engine would ask about it in a window of its own. The case of an item's own name can change.
+#[test]
+fn a_rename_to_a_name_that_is_taken_fails_and_asks_nothing() {
+    let top = Named::new("taken", &["Foo", "bar"]);
+    let rename = |from: &str, to: &str| {
+        let op = FileOp::Rename {
+            path: top.0.join(from),
+            name: to.into(),
+        };
+        transfer(0, op, Mover::Glint)
+    };
+    for taken in ["foo", "FOO"] {
+        assert!(matches!(rename("bar", taken), Err(Error::NameTaken(name)) if name == taken));
+    }
+    assert_eq!(top.names(), ["Foo", "bar"]);
+    assert!(rename("Foo", "foo").unwrap().completed);
+    assert_eq!(top.names(), ["bar", "foo"]);
 }
 
 /// The copy engine would delete the folder whose name has no space at its end.
@@ -429,6 +697,14 @@ fn the_copy_engine_is_not_given_a_path_it_reads_as_another() {
     let op = FileOp::Purge {
         paths: vec![top.0.join("foo ")],
     };
-    assert!(matches!(transfer(0, op, Mover::Windows), Err(Error::Item { .. })));
+    // Bug: it said "The filename, directory name, or volume label syntax is incorrect", which nobody could make sense of.
+    let Err(refused) = transfer(0, op, Mover::Windows) else {
+        panic!("it was given to Windows");
+    };
+    assert!(
+        matches!(&refused, Error::LooseEnding(name) if name == "foo "),
+        "{refused}"
+    );
+    assert!(refused.to_string().ends_with("rename it first."), "{refused}");
     assert_eq!(top.names(), ["foo", "foo "]);
 }

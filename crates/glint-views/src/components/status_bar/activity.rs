@@ -183,9 +183,8 @@ impl StatusBar {
 
     /// The chip was pressed: opens the popover, or closes it. The press that closes it by landing outside it
     /// doesn't open it again.
-    pub(super) fn toggle_activity(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        let outside = self.feed.dismissed_at.take();
-        let closed_by_this_press = at.is_some() && outside == at;
+    pub(super) fn toggle_activity(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let closed_by_this_press = self.feed.dismissed_at.take() == Some(at);
         if self.feed.open {
             self.feed.close();
         } else if !closed_by_this_press {
@@ -447,11 +446,7 @@ impl StatusBar {
             .gap(space(2.))
             .text_size(theme::size::XS)
             .rounded(theme::size::RADIUS_LG)
-            .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
-            .text_color(t.popover_foreground)
-            .shadow_lg()
+            .floats(cx)
             .occlude()
             .when(i18n::is_rtl(), Styled::left_0)
             .when(!i18n::is_rtl(), Styled::right_0)

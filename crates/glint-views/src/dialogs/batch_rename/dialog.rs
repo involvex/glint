@@ -1,12 +1,14 @@
 //! The dialog view and the functions that open it.
 
-use super::engine::{Item, Rules, Simulation};
+use super::engine::{Item, Lines, Row, Rules, Simulation, names_as_text};
 use super::model::{Applied, BatchRename, DiffCache, LastBatch, RenameMode, Source, core_source, gather, renamed, run};
 use crate::explorer::{UndoId, try_explorer};
 use crate::kit::prelude::*;
+use crate::kit::{Enter, TextareaState};
 use crate::{t, theme};
 use glint_model::format::plural;
-use gpui_kit::UniformListScrollHandle;
+use glint_model::num::saturating_usize;
+use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -22,6 +24,8 @@ const ROW: Rems = rems(ROW_REMS);
 /// two cards, the list's heading, the footer and the gaps), in rems.
 const LIST_OF_WINDOW: f32 = 0.88;
 const OTHER_REMS: f32 = 25.;
+/// What the dialog needs beside the box of As text and the list, which share the rest evenly.
+const OTHER_THAN_NAMES_REMS: f32 = 21.;
 
 mod cards;
 mod chrome;
@@ -48,9 +52,17 @@ pub struct BatchRenameDialog {
     show_second_example: bool,
     /// The row the second example box is for (the second one, until a row that is left open is chosen).
     pub(super) second_row: usize,
+    /// As text: the names, one on each line. Empty until that is chosen.
+    pub(super) names: Entity<TextareaState>,
+    /// As text: the line that the caret is on (from 0).
+    pub(super) line: usize,
     /// The diffs of the rows By example shows.
     diffs: Rc<RefCell<DiffCache>>,
     scroll: UniformListScrollHandle,
+    /// The row with a conflict that was shown last.
+    conflict: Option<usize>,
+    /// Rename was asked for while the preview was being worked out: it goes on once that is there.
+    apply_next: bool,
     /// What the last change left the model as, kept for the frames drawn until the next one: a frame
     /// draws from it without copying the rules and the examples again.
     frame: Frame,
@@ -69,6 +81,7 @@ struct Frame {
     reading: bool,
     running: bool,
     count: usize,
+    lines: Option<Lines>,
     can_apply: bool,
     /// Why the items' labels and tags couldn't be read, as the line under the preview says it.
     marks_failed: Option<String>,
@@ -87,6 +100,7 @@ impl Frame {
             reading: model.reading(),
             running: model.running(),
             count: model.items().len(),
+            lines: model.lines(),
             can_apply: model.can_apply(),
             marks_failed: model.marks_failure().map(ToString::to_string),
         }
@@ -102,6 +116,7 @@ struct Boxes {
     step: Entity<InputState>,
     example_0: Entity<InputState>,
     example_1: Entity<InputState>,
+    names: Entity<TextareaState>,
 }
 
 impl Boxes {
@@ -134,6 +149,10 @@ impl Boxes {
                 .placeholder(second_name.clone())
                 .default_value(second_name)
         });
+        // Each line is one name, also in a narrow window. (A box that grows leaves Tab to the dialog.)
+        let line = window.rem_size() * 1.25;
+        let most = saturating_usize(BatchRenameDialog::room_for_names(window) / line).clamp(4, 24);
+        let names = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, most).soft_wrap(false));
         Self {
             find,
             replace,
@@ -142,6 +161,7 @@ impl Boxes {
             step,
             example_0,
             example_1,
+            names,
         }
     }
 }
@@ -156,12 +176,18 @@ impl BatchRenameDialog {
             frame.items.get(1).map(|i| i.name.clone()).unwrap_or_default(),
         );
         let boxes = Boxes::new(&rules, first_name, second_name, window, cx);
-        let mut subscriptions = vec![cx.observe(&model, |this, model, cx| {
+        let mut subscriptions = vec![cx.observe_in(&model, window, |this, model, window, cx| {
             this.frame = Frame::read(model.read(cx));
             cx.notify();
+            // One more change after Enter takes it back, and so does closing the dialog, which is there while it fades.
+            let goes_on = std::mem::take(&mut this.apply_next) && !model.read(cx).working();
+            if goes_on && crate::dialogs::is_newest(cx.entity_id(), window, cx) {
+                this.apply(window, cx);
+            }
         })];
         subscriptions.extend(Self::feed_rules(&boxes, window, cx));
         subscriptions.extend(Self::feed_examples(&boxes, window, cx));
+        subscriptions.extend(Self::feed_names(&boxes, cx));
 
         let first = boxes.find.clone();
         window.defer(cx, move |window, cx| {
@@ -175,6 +201,7 @@ impl BatchRenameDialog {
             step,
             example_0,
             example_1,
+            names,
         } = boxes;
         Self {
             model,
@@ -187,8 +214,12 @@ impl BatchRenameDialog {
             example_1,
             show_second_example: false,
             second_row: 1,
+            names,
+            line: 0,
             diffs: Rc::default(),
             scroll: UniformListScrollHandle::new(),
+            conflict: None,
+            apply_next: false,
             frame,
             _subscriptions: subscriptions,
         }
@@ -250,6 +281,66 @@ impl BatchRenameDialog {
             .collect()
     }
 
+    /// The names are followed as they are typed, and the list follows the caret: the row of its line comes into view.
+    fn feed_names(boxes: &Boxes, cx: &mut Context<Self>) -> [Subscription; 2] {
+        let typed = cx.subscribe(&boxes.names, |this, names, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = names.read(cx).value().to_string();
+                this.model.update(cx, |model, cx| model.set_text(text, cx));
+            }
+        });
+        let moved = cx.observe(&boxes.names, |this, names, cx| {
+            let line = usize::try_from(names.read(cx).cursor_position().line).unwrap_or_default();
+            if this.line != line {
+                this.line = line;
+                this.conflict = None;
+                if let Some(row) = this.row_of_line() {
+                    this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+            }
+        });
+        [typed, moved]
+    }
+
+    /// As text: the row of the line that the caret is on. In a table that isn't known.
+    pub(super) fn row_of_line(&self) -> Option<usize> {
+        let in_order = matches!(self.frame.lines, Some(Lines::InOrder(_)));
+        (in_order && self.line < self.frame.count).then_some(self.line)
+    }
+
+    /// Brings the next row with a conflict into view, the first one again after the last.
+    fn next_conflict(&mut self, cx: &mut Context<Self>) {
+        let rows = &self.frame.sim.rows;
+        let from = self.conflict.map_or(0, |at| at + 1).min(rows.len());
+        self.conflict = (from..rows.len())
+            .chain(0..from)
+            .find(|&ix| rows.get(ix).is_some_and(|row| row.conflict.is_some()));
+        if let Some(ix) = self.conflict {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    /// The row that "Show" brought into view, for as long as it has its conflict.
+    pub(super) fn shown_conflict(&self) -> Option<(usize, &Row)> {
+        let ix = self.conflict?;
+        let row = self.frame.sim.rows.get(ix)?;
+        row.conflict.is_some().then_some((ix, row))
+    }
+
+    /// Puts the names as they are in the box of As text, all of them selected: a list that is pasted takes their place.
+    fn fill_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = names_as_text(self.model.read(cx).items());
+        self.model.update(cx, |model, cx| model.set_text(text.clone(), cx));
+        self.names.update(cx, |names, cx| {
+            let all = 0..text.len();
+            names.set_value(text, window, cx);
+            // The caret is at the start, so the first names stay on screen.
+            names.set_selected_range_with_direction(all, true, cx);
+        });
+    }
+
     /// Whether the caret is in one of the input boxes.
     fn typing_in_a_box(&self, window: &Window, cx: &App) -> bool {
         [
@@ -301,15 +392,17 @@ impl BatchRenameDialog {
         cx.notify();
     }
 
-    /// Switches between Pattern mode and By Example (FlashFill) mode, focusing the relevant box.
+    /// Switches between Pattern mode, By Example (FlashFill) mode and the names as text, focusing the relevant box.
     fn switch_mode(&mut self, mode: RenameMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == RenameMode::AsText && self.names.read(cx).value().is_empty() {
+            self.fill_names(window, cx);
+        }
         self.model.update(cx, |model, cx| model.set_mode(mode, cx));
-        let focus = match mode {
-            RenameMode::Rules => self.find.clone(),
-            RenameMode::ByExample => self.example_0.clone(),
-        };
-        window.defer(cx, move |window, cx| {
-            focus.update(cx, |input, cx| input.focus(window, cx));
+        let (find, example, names) = (self.find.clone(), self.example_0.clone(), self.names.clone());
+        window.defer(cx, move |window, cx| match mode {
+            RenameMode::Rules => find.update(cx, |input, cx| input.focus(window, cx)),
+            RenameMode::ByExample => example.update(cx, |input, cx| input.focus(window, cx)),
+            RenameMode::AsText => names.update(cx, |input, cx| input.focus(window, cx)),
         });
     }
 
@@ -322,9 +415,14 @@ impl BatchRenameDialog {
             .update(cx, |model, cx| model.update_rules(|r| r.pattern = next, cx));
     }
 
-    /// "Reset": every rule (or typed examples) and box back to its start.
+    /// "Reset": every rule (or typed examples, or names) and box back to its start.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).mode() == RenameMode::ByExample {
+        let mode = self.model.read(cx).mode();
+        if mode == RenameMode::AsText {
+            self.fill_names(window, cx);
+            return;
+        }
+        if mode == RenameMode::ByExample {
             self.model.update(cx, BatchRename::reset_examples);
             let (first_name, second_name) = {
                 let m = self.model.read(cx);
@@ -359,6 +457,10 @@ impl BatchRenameDialog {
     /// The work is spawned on the window, not on this view, so closing the dialog meanwhile (Escape) still
     /// reads the folders and offers Undo.
     pub fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).working() {
+            self.apply_next = true;
+            return;
+        }
         let Some(asked) = self.model.update(cx, BatchRename::begin) else {
             return;
         };
@@ -373,10 +475,7 @@ impl BatchRenameDialog {
                     model.update(cx, BatchRename::end);
                     match result {
                         Ok(done) => {
-                            // Only close what is still this dialog.
-                            if view.upgrade().is_some() {
-                                window.close_dialog(cx);
-                            }
+                            crate::dialogs::close(view.entity_id(), window, cx);
                             renamed(Applied::of(done, &asked), window, cx);
                         }
                         Err(error) => window.push_notification(
@@ -399,6 +498,7 @@ impl Render for BatchRenameDialog {
         // aren't copied each time it is drawn.
         let frame = &self.frame;
         let (mode, reading, running) = (frame.mode, frame.reading, frame.running);
+        let late = self.model.read(cx).late();
         let header = Self::header(mode, Self::last_batch(cx), running, cx);
         let cards = match mode {
             RenameMode::Rules => vec![
@@ -411,10 +511,18 @@ impl Render for BatchRenameDialog {
                 self.examples_card(&frame.items, &frame.examples, frame.synthesized.as_ref(), &t, &mono, cx)
                     .into_any_element(),
             ],
+            RenameMode::AsText => vec![self.names_card(&t, &mono).into_any_element()],
         };
         let preview = self.preview_list(&frame.sim, mode == RenameMode::ByExample, &frame.doubt, &t, &mono, cx);
 
-        let status = Self::status_line(mode, &frame.sim, frame.count, reading, &t).into_any_element();
+        // Not while there are too few lines or too many, which is what the line says then.
+        let conflicts = !late && frame.sim.conflict_count > 0 && frame.lines.is_none_or(|lines| lines.fit(frame.count));
+        let shown = self.shown_conflict().filter(|_| conflicts).map(|(_, row)| row);
+        let status = Self::status_line(mode, &frame.sim, frame.count, frame.lines, reading, shown, &t);
+        let status = align_row(2.)
+            .children((!late).then_some(status))
+            .children(conflicts.then(|| Self::next_conflict_button(cx)))
+            .into_any_element();
         let footer = Self::footer(status, frame.sim.changed_count, running, frame.can_apply, &t, cx);
         let marks_failed = frame
             .marks_failed
@@ -436,6 +544,13 @@ impl Render for BatchRenameDialog {
                     cx.propagate();
                 }
             }))
+            // Among the names Enter is a new line, and Ctrl+Enter renames: the box would take that for a new line as well.
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if enter.secondary && this.names.read(cx).focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                    this.apply(window, cx);
+                }
+            }))
             .gap(space(3.))
             .text_size(theme::size::SM)
             // The dialog layer sits outside the workspace's tree, so the start-aligned text is set here too.
@@ -454,7 +569,7 @@ impl Render for BatchRenameDialog {
                     .text_size(theme::size::XS)
                     .children(cards),
             )
-            .child(self.preview_box(preview, Self::list_height(window), &t))
+            .child(self.preview_box(preview, Self::list_height(mode, window), &t))
             .children(marks_failed)
             .child(footer)
     }
@@ -463,10 +578,20 @@ impl Render for BatchRenameDialog {
 impl BatchRenameDialog {
     /// How tall the preview list is: 88% of the window less what the rest of the dialog needs, between 4 and 18
     /// rows.
-    fn list_height(window: &Window) -> Pixels {
+    fn list_height(mode: RenameMode, window: &Window) -> Pixels {
         let rem = window.rem_size();
-        (window.viewport_size().height * LIST_OF_WINDOW - rem * OTHER_REMS)
-            .clamp(ROW_REMS * 4. * rem, ROW_REMS * 18. * rem)
+        let room = match mode {
+            RenameMode::Rules | RenameMode::ByExample => {
+                window.viewport_size().height * LIST_OF_WINDOW - rem * OTHER_REMS
+            }
+            RenameMode::AsText => Self::room_for_names(window),
+        };
+        room.clamp(ROW_REMS * 4. * rem, ROW_REMS * 18. * rem)
+    }
+
+    /// How tall the box of names can be, and the list under it as well.
+    fn room_for_names(window: &Window) -> Pixels {
+        (window.viewport_size().height * LIST_OF_WINDOW - window.rem_size() * OTHER_THAN_NAMES_REMS) / 2.
     }
 
     /// The last batch, if the explorer still has the step that takes it back.

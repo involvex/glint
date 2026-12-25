@@ -5,8 +5,9 @@ use super::fake::*;
 use super::inside::InsideEngine;
 use super::*;
 use crate::testing;
-use glint_model::location::Location;
+use glint_model::location::{Location, Moves};
 use gpui_kit::{AppContext as _, Entity, Task, TestAppContext};
+use std::path::Path;
 use std::time::Duration;
 
 struct Rig {
@@ -174,6 +175,39 @@ fn a_search_looks_inside_the_files_too_and_lists_them_with_their_lines(cx: &mut 
     r.say(cx, glint_core::TextSaid::Finished);
     let run = r.run_of(cx);
     assert!(!run.inside.running && run.inside.error.is_none() && !run.inside.limited);
+}
+
+/// The search isn't run again for a new name, of the file or of a folder above it.
+#[gpui_kit::test]
+fn a_renamed_file_keeps_its_lines(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    r.go(cx, "C:\\proj");
+    r.find(cx, "needle", &Wider::default());
+    let main = "C:\\proj\\src\\main.rs";
+    let lines = (1..=5).map(|line| inside_match(main, "needle\n", line, 0, 6));
+    r.say(cx, glint_core::TextSaid::Matches(lines.collect()));
+    r.say(cx, glint_core::TextSaid::Finished);
+    r.run(cx, |e, cx| e.expand_hits(e.active_tab_id(), main, cx));
+    let shown = r.lines(cx);
+    assert!(
+        shown.contains(&"main.rs".into()) && shown.contains(&"  5: needle".into()),
+        "{shown:?}"
+    );
+    let named = |name: &str| {
+        shown
+            .iter()
+            .map(|line| line.replace("main.rs", name))
+            .collect::<Vec<_>>()
+    };
+
+    r.run(cx, |e, cx| e.begin_rename(Some(Path::new(main)), cx));
+    assert!(r.task(cx, |e, cx| e.commit_rename("start.rs", cx)));
+    assert_eq!(r.lines(cx), named("start.rs"));
+    assert_eq!(r.selected(cx), ["start.rs"]);
+    let moves = Moves::from_iter([("C:\\proj\\src", "C:\\proj\\old")]);
+    r.run(cx, |e, cx| e.take_along(&moves, cx));
+    assert_eq!(r.lines(cx), named("start.rs"));
 }
 
 /// Each batch changes the search's hit map in place: the map is not copied whole for every batch, which made a big
@@ -550,6 +584,32 @@ fn the_filters_of_the_search_narrow_the_files_found_by_their_contents(cx: &mut T
     assert_eq!(r.run_of(cx).inside.matches, 1, "the Markdown file's line isn't counted");
 }
 
+/// Bug: a filter typed behind the words of a search that had ended left the files that were found by their contents.
+#[gpui_kit::test]
+fn a_filter_typed_over_the_results_narrows_the_files_found_by_their_contents(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    r.go(cx, "C:\\proj");
+    r.find(cx, "needle", &Wider::default());
+    r.say(
+        cx,
+        glint_core::TextSaid::Matches(vec![
+            inside_match("C:\\proj\\src\\main.rs", "needle\n", 1, 0, 6),
+            inside_match("C:\\proj\\readme.md", "needle\n", 2, 0, 6),
+        ]),
+    );
+    let listed = |cx: &mut TestAppContext, text: &str| -> Vec<bool> {
+        r.run(cx, |e, cx| e.set_filter(text, None, cx));
+        let names = r.names(cx);
+        let has = |name: &str| names.iter().any(|listed| listed == name);
+        vec![has("main.rs"), has("readme.md")]
+    };
+    assert_eq!(listed(cx, "needle"), [true, true]);
+    assert_eq!(listed(cx, "needle ext:rs"), [true, false]);
+    // Their names needn't have other words either.
+    assert_eq!(listed(cx, "needle other"), [true, true]);
+}
+
 /// A file the filters refused stays refused for the rest of the search: core sends one file's lines in several
 /// batches, and the file is read only for the first.
 #[gpui_kit::test]
@@ -574,6 +634,31 @@ fn a_refused_files_later_lines_are_not_counted(cx: &mut TestAppContext) {
     assert_eq!(r.lines(cx), ["# Inside files (1)", "main.rs", "  1: needle"]);
 }
 
+/// Core stops at its limit by every line it sends, those of files that the filters refuse too. Without a limit it reads to
+/// the end, however many lines there are.
+#[gpui_kit::test]
+fn a_search_cut_short_says_so_and_one_read_to_the_end_does_not(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    cx.update(|cx| crate::state::update(cx, |s| s.max_results = Some(2)));
+    r.go(cx, "C:\\proj");
+    let lines = || {
+        let line = |at| inside_match("C:\\proj\\readme.md", "needle\n", at, 0, 6);
+        glint_core::TextSaid::Matches(vec![line(1), line(2)])
+    };
+    r.find(cx, "ext:rs needle", &Wider::default());
+    r.say(cx, lines());
+    r.say(cx, glint_core::TextSaid::Finished);
+    let inside = r.run_of(cx).inside;
+    assert_eq!((inside.matches, inside.limited), (0, true));
+
+    r.find(cx, "needle", &Wider::default().without_limit());
+    r.say(cx, lines());
+    r.say(cx, glint_core::TextSaid::Finished);
+    let inside = r.run_of(cx).inside;
+    assert_eq!((inside.matches, inside.limited), (2, false));
+}
+
 #[gpui_kit::test]
 fn a_search_with_nothing_to_look_for_inside_files_asks_no_content_search(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -584,6 +669,60 @@ fn a_search_with_nothing_to_look_for_inside_files_asks_no_content_search(cx: &mu
         assert!(r.disk.inside_searches().is_empty(), "{query}");
         assert!(r.run_of(cx).inside.words.is_empty(), "{query}");
     }
+}
+
+/// With the box's switch on, the words are an expression, with the `*` and `\` that a name's words can't have.
+#[gpui_kit::test]
+fn a_regular_expression_is_looked_for_inside_files(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    let mut saved = glint_model::store::AppState::default();
+    saved.options.matching.regex = true;
+    cx.update(|cx| crate::persistence::init_with(cx, saved));
+    r.go(cx, "C:\\proj");
+    r.find(cx, r"ext:rs error.*\d+", &Wider::default());
+    let (_, asked) = r.disk.inside_searches().pop().expect("the files are searched");
+    assert_eq!(asked.query, r"error.*\d+");
+    assert!(asked.options.matching.regex);
+}
+
+/// A search says what the files' contents weren't searched in. What the search by name left out too isn't said twice, and
+/// the documents' reader takes no notice of .gitignore files and of the kinds of files that are excluded.
+#[gpui_kit::test]
+fn a_search_says_what_it_didnt_look_inside(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    let mut saved = glint_model::store::AppState::default();
+    saved.settings.find_exclusions = vec!["node_modules".into()];
+    saved.settings.exclusions = ["node_modules", "packages", "*.dll"].map(String::from).into();
+    cx.update(|cx| crate::persistence::init_with(cx, saved.clone()));
+    r.go(cx, "C:\\proj");
+    let packages = NotSearched::Named("packages".into());
+    r.find(cx, "needle", &Wider::default());
+    let inside = r.run_of(cx).inside;
+    let libraries = NotSearched::Named("*.dll".into());
+    assert_eq!(
+        *inside.left_out(),
+        [NotSearched::GitIgnored, packages.clone(), libraries]
+    );
+    r.find(cx, "needle", &Wider::default().skipping_nothing());
+    assert_eq!(*r.run_of(cx).inside.left_out(), []);
+
+    saved.options.documents = true;
+    cx.update(|cx| crate::persistence::init_with(cx, saved));
+    r.find(cx, "needle", &Wider::default());
+    assert_eq!(*r.run_of(cx).inside.left_out(), [packages]);
+}
+
+/// The files found by their contents couldn't be narrowed by a tag, so none are looked for.
+#[gpui_kit::test]
+fn a_search_by_a_tag_asks_no_content_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let r = rig(cx);
+    r.go(cx, "C:\\proj");
+    r.find(cx, "needle tag:work", &Wider::default());
+    assert_eq!(r.disk.inside_searches().len(), 0);
+    assert!(!r.run_of(cx).inside.looked());
 }
 
 #[gpui_kit::test]
@@ -650,6 +789,12 @@ fn a_newer_search_and_leaving_the_results_end_the_content_search(cx: &mut TestAp
             "  4: the report"
         ]
     );
+
+    // One that found nothing yet didn't look into every file, so nobody is told that no line matches.
+    r.find(cx, "report", &Wider::default());
+    r.explorer.update(cx, |e, cx| e.stop_inside(tab, cx));
+    let run = r.run_of(cx);
+    assert!(!run.inside.running && !run.inside.looked());
 
     // Back to the folder: nothing of the search is left.
     r.explorer.update(cx, Explorer::clear_find);

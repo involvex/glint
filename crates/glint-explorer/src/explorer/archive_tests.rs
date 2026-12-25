@@ -720,6 +720,120 @@ fn copying_out_of_an_archive_to_the_other_pane_extracts_copies_shows_them_and_re
     assert_eq!(h.read(cx, Explorer::busy_count), 0);
 }
 
+/// The extracted files go when the copy is done, so the queue, which copies later, would find none.
+#[gpui_kit::test]
+fn what_is_copied_out_of_an_archive_does_not_wait_in_the_copy_queue(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    cx.update(|cx| crate::state::update(cx, |s| s.file_ops.copy_queue = true));
+    h.two_panes(cx);
+    assert!(h.go(cx, ARCHIVE_DIR));
+    let inner = PathBuf::from(format!("{ARCHIVE_DIR}\\inner.txt"));
+    h.task(cx, |e, cx| {
+        e.copy_to_other_pane(JobKind::Copy, Some(vec![inner.clone()]), cx)
+    });
+    let job = h.archive_job().expect("the job");
+    h.task(cx, |_, cx| Explorer::run_archive_job(job, cx));
+    assert!(h.disk.exists("C:\\b\\inner.txt"));
+    assert_eq!(h.disk.unstaged().len(), 1);
+
+    // The same for what is pasted, with the copies on the clipboard.
+    h.task(cx, |e, cx| e.copy_to_clipboard(vec![inner], ClipboardMode::Copy, cx));
+    let job = h.archive_job().expect("the job");
+    h.task(cx, |_, cx| Explorer::run_archive_job(job, cx));
+    assert!(h.go(cx, "C:\\a\\sub"));
+    h.task(cx, |e, cx| e.paste(None, cx));
+    assert!(h.disk.exists("C:\\a\\sub\\inner.txt"));
+    assert_eq!(h.disk.queued(), []);
+}
+
+/// Attachments copied in Outlook, or what was copied in a Remote Desktop window.
+#[gpui_kit::test]
+fn files_that_have_no_path_are_fetched_and_pasted_like_any_others(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    cx.update(|cx| crate::state::update(cx, |s| s.file_ops.copy_queue = true));
+    assert!(h.go(cx, "C:\\b"));
+    h.disk.promise_files(&["تقرير.pdf", "late.zip", "b1.eml"]);
+    h.disk.set_paste_file(Some("Pasted text.txt"));
+    h.disk
+        .skip_in_archive("late.zip", "The network name is no longer available.");
+    let gate = h.disk.hold_stages();
+    let pasting = h.explorer.update(cx, |e, cx| e.paste(None, cx));
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let doing = Doing::Fetching(Promise::Copied);
+    assert!(doing.stoppable());
+    assert!(matches!(h.said().last(), Some(ArchiveNotice::Shown { doing: said, .. }) if *said == doing));
+    drop(gate);
+    cx.foreground_executor().block_test(pasting);
+
+    assert_eq!(h.names(cx), ["b1.eml", "b1.txt", "تقرير.pdf"]);
+    assert_eq!(h.selected(cx), ["C:\\b\\تقرير.pdf", "C:\\b\\b1.eml"]);
+    assert!(h.said().contains(&ArchiveNotice::Skipped {
+        count: 1,
+        names: vec!["late.zip".into()],
+        more: 0,
+        reason: "The network name is no longer available.".into(),
+        verb: SkippedVerb::Pasted,
+    }));
+    assert_eq!(h.disk.unstaged().len(), 1, "nothing is left of the way they took");
+    assert_eq!(h.disk.queued(), []);
+    // One step takes them all back.
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert_eq!(h.names(cx), ["b1.txt"]);
+
+    // Stopped, it leaves nothing and says nothing.
+    let said = h.said().len();
+    h.disk.stop_archive_next();
+    h.task(cx, |e, cx| e.paste(None, cx));
+    assert_eq!(h.names(cx), ["b1.txt"]);
+    assert!(
+        !h.said()[said..]
+            .iter()
+            .any(|n| matches!(n, ArchiveNotice::Failed { .. }))
+    );
+}
+
+/// A picture out of a web page, or an attachment out of a mail.
+#[gpui_kit::test]
+fn files_that_have_no_path_are_dropped_like_any_others(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    cx.update(|cx| crate::state::update(cx, |s| s.file_ops.copy_queue = true));
+    assert!(h.go(cx, "C:\\b"));
+    h.disk.promise_files(&["صورة.png", "late.zip"]);
+    h.disk
+        .skip_in_archive("late.zip", "The network name is no longer available.");
+    let drop_here = |cx: &mut TestAppContext| {
+        let names = ["صورة.png", "late.zip"].map(PathBuf::from).to_vec();
+        h.task(cx, |_, cx| {
+            Explorer::drop_files(names, Path::new("C:\\b"), DropAction::Fetch, cx)
+        });
+    };
+    drop_here(cx);
+    assert_eq!(h.names(cx), ["b1.txt", "صورة.png"]);
+    assert_eq!(h.selected(cx), ["C:\\b\\صورة.png"]);
+    assert!(h.said().contains(&ArchiveNotice::Skipped {
+        count: 1,
+        names: vec!["late.zip".into()],
+        more: 0,
+        reason: "The network name is no longer available.".into(),
+        verb: SkippedVerb::Copied,
+    }));
+    assert_eq!(h.disk.unstaged().len(), 1, "nothing is left of the way it took");
+    assert_eq!(h.disk.queued(), []);
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert_eq!(h.names(cx), ["b1.txt"]);
+
+    h.disk.fail_archive_next("The program has quit");
+    drop_here(cx);
+    assert_eq!(h.names(cx), ["b1.txt"]);
+    assert!(h.said().iter().any(
+        |said| matches!(said, ArchiveNotice::Failed { what: ArchiveFailure::Drop, message, .. } if message == "The program has quit")
+    ));
+}
+
 #[gpui_kit::test]
 fn a_folder_in_an_archive_is_copied_out_with_what_is_in_it(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -746,7 +860,7 @@ fn copying_out_of_an_archive_that_cannot_be_extracted_copies_nothing_and_says_wh
         Explorer::run_archive_job(
             ArchiveJob::CopyTo {
                 paths: vec![path],
-                target_tab: TabId(2),
+                target_tab: Some(TabId(2)),
                 target: "C:\\b".into(),
             },
             cx,
@@ -772,7 +886,7 @@ fn a_copy_that_fails_still_removes_the_staged_copies(cx: &mut TestAppContext) {
         Explorer::run_archive_job(
             ArchiveJob::CopyTo {
                 paths: vec![path],
-                target_tab: TabId(2),
+                target_tab: Some(TabId(2)),
                 target: "C:\\b".into(),
             },
             cx,
@@ -859,6 +973,22 @@ fn a_drag_that_never_started_leaves_the_copies_ready_for_the_next_drag_of_the_sa
         .expect("extracted");
     assert_eq!(h.disk.stages().len(), 2);
     assert_ne!(third, copies);
+}
+
+#[gpui_kit::test]
+fn copies_kept_for_a_drag_are_made_again_once_something_was_unblocked(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, ARCHIVE_DIR));
+    let paths = vec![format!("{ARCHIVE_DIR}\\inner.txt")];
+    let copies = h
+        .task(cx, |e, cx| e.drag_from_archive(paths.clone(), cx))
+        .expect("extracted");
+    h.run(cx, |e, cx| e.drag_released(&paths, copies, cx));
+    h.run(cx, |e, _| e.forget_ready_drag());
+    h.task(cx, |e, cx| e.drag_from_archive(paths.clone(), cx))
+        .expect("extracted");
+    assert_eq!(h.disk.stages().len(), 2, "the copies with the old mark aren't used");
 }
 
 #[gpui_kit::test]
@@ -1165,4 +1295,22 @@ fn the_busy_count_includes_archive_work_so_an_update_waits_for_it(cx: &mut TestA
     cx.foreground_executor().block_test(job);
     cx.run_until_parked();
     assert_eq!(h.read(cx, Explorer::busy_count), 0);
+}
+
+#[gpui_kit::test]
+fn what_is_sent_out_of_an_archive_is_extracted_and_copied_while_the_tab_stays(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, ARCHIVE_DIR));
+    let paths = vec![PathBuf::from(format!("{ARCHIVE_DIR}\\inner.txt"))];
+    let to = Destination::Folder("C:\\b".into());
+    h.task(cx, |e, cx| e.send_to(paths, to, JobKind::Move, cx));
+    assert_eq!(h.disk.stages()[0].purpose, StagePurpose::Copy);
+    let ops = h.disk.ops();
+    assert!(
+        matches!(&ops[..], [FileOp::Copy { dest, .. }] if dest == Path::new("C:\\b")),
+        "{ops:?}"
+    );
+    assert_eq!(h.disk.unstaged().len(), 1);
+    assert_eq!(h.read(cx, |e| e.current_location().text().into_owned()), ARCHIVE_DIR);
 }

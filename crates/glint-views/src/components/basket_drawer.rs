@@ -6,23 +6,27 @@
 //! so the menu, the palette and the drawer can never drift apart. Dragging a row drags the whole basket out of the
 //! window as a group, through the same drag-out the file list uses.
 
-use crate::components::file_grid::thumbnail::{self, Look, Thumbnails, Want};
+use crate::components::file_grid::thumbnail::{self, Face, Look, Thumbnails, Want};
+use crate::components::file_grid::{SmallFolders, labeled_folder};
 use crate::components::file_list::pointer::start_drag;
 use crate::components::menus::MenuEvent;
 use crate::components::panel_header::tool_button;
 use crate::components::preview::Cover;
+use crate::components::row_facts;
 use crate::explorer::{self, Explorer};
+use crate::kit::one_line;
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{self, Offer};
 use crate::{i18n, t, theme};
-use glint_model::entries::FileEntry;
-use glint_model::file_types::{has_row_picture, kind_of};
+use glint_model::entries::{FileEntry, older_first};
+use glint_model::file_types::has_row_picture;
 use glint_model::format::{format_count, format_size, plural};
+use glint_model::location::Location;
 use glint_model::num::nearest_f32;
-use glint_model::paths::{base_name, parent_path};
+use glint_model::paths::{base_name, into_text, parent_path};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(
     glint_basket,
@@ -35,6 +39,8 @@ actions!(
         FirstItem,
         /// End: the last item.
         LastItem,
+        /// Enter: show the item the keyboard is on in its folder.
+        ShowItem,
         /// Delete: take the item the keyboard is on out of the basket.
         TakeOut,
         /// Escape: close the drawer.
@@ -59,8 +65,8 @@ struct Bound;
 impl Global for Bound {}
 
 /// Binds the drawer's keys, once per app (they are not commands: the shortcut sheet has no use for them). While the
-/// drawer has the keyboard, Up, Down, Home and End move through the items, Delete or Backspace takes the one the
-/// keyboard is on out, and Escape closes the drawer and gives the keyboard back.
+/// drawer has the keyboard, Up, Down, Home and End move through the items, Enter shows the one the keyboard is on in its
+/// folder, Delete or Backspace takes it out, and Escape closes the drawer and gives the keyboard back.
 fn ensure_bound(cx: &mut App) {
     if cx.has_global::<Bound>() {
         return;
@@ -71,6 +77,7 @@ fn ensure_bound(cx: &mut App) {
         KeyBinding::new("down", NextItem, Some(CONTEXT)),
         KeyBinding::new("home", FirstItem, Some(CONTEXT)),
         KeyBinding::new("end", LastItem, Some(CONTEXT)),
+        KeyBinding::new("enter", ShowItem, Some(CONTEXT)),
         KeyBinding::new("delete", TakeOut, Some(CONTEXT)),
         KeyBinding::new("backspace", TakeOut, Some(CONTEXT)),
         KeyBinding::new("escape", CloseDrawer, Some(CONTEXT)),
@@ -101,6 +108,8 @@ pub struct BasketDrawer {
     paths: Vec<String>,
     /// What is known of each item: its size, date and kind.
     entries: HashMap<String, FileEntry>,
+    /// The colors of the folders in it that have a label.
+    folders: SmallFolders,
     /// Items being read now, so none is asked for twice.
     reading: HashSet<String>,
     /// Whether the folder shown can take Move here and Copy here.
@@ -125,8 +134,14 @@ impl BasketDrawer {
         ensure_bound(cx);
         let explorer = explorer::explorer(cx);
         let thumbs = thumbnail::thumbnails(cx);
+        let facts = row_facts::shared(cx);
         let subscriptions = vec![
             cx.observe(&explorer, |this: &mut Self, _, cx| this.sync(cx)),
+            cx.observe(&facts, |this: &mut Self, _, cx| {
+                if this.is_open() && this.folders.changed(cx) {
+                    cx.notify();
+                }
+            }),
             cx.observe(&thumbs, |this: &mut Self, _, cx| {
                 if this.is_open() {
                     cx.notify();
@@ -140,6 +155,7 @@ impl BasketDrawer {
             open: None,
             paths: Vec::new(),
             entries: HashMap::new(),
+            folders: SmallFolders::default(),
             reading: HashSet::new(),
             here: false,
             cursor: 0,
@@ -205,14 +221,15 @@ impl BasketDrawer {
         }
     }
 
-    /// The two files Compare would take: exactly two items, neither a folder.
+    /// The two files Compare would take, the older one first: exactly two items, neither a folder.
     #[must_use]
     pub fn compare_pair(&self) -> Option<(String, String)> {
-        let [left, right] = self.paths.as_slice() else {
+        let [one, other] = self.paths.as_slice() else {
             return None;
         };
-        let file = |path: &String| self.entries.get(path).is_some_and(|entry| !entry.dir);
-        (file(left) && file(right)).then(|| (left.clone(), right.clone()))
+        let file = |path: &String| self.entries.get(path).filter(|entry| !entry.dir);
+        let (older, newer) = older_first(file(one)?, file(other)?);
+        Some((into_text(&older.path), into_text(&newer.path)))
     }
 
     /// Opens the drawer.
@@ -225,8 +242,10 @@ impl BasketDrawer {
         self.cursor = self.cursor.min(self.paths.len() - 1);
         self.asked = 0;
         self.focus.focus(window, cx);
-        // What was moved or deleted since it was added is dropped, so the drawer says what is true.
+        // What was moved or deleted since it was added is dropped, and what was written to has another size and date, so
+        // the drawer says what is true.
         self.explorer.update(cx, Explorer::prune_basket).detach();
+        self.read(true, cx);
         cx.notify();
     }
 
@@ -247,8 +266,7 @@ impl BasketDrawer {
         self.press = None;
     }
 
-    /// Takes in what the basket holds now: reads the new items' sizes and dates once, in the background
-    /// (`Explorer::basket_rows`), and forgets the gone ones.
+    /// Takes in what the basket holds now: reads what the new items are, and forgets the gone ones.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let held = self.explorer.read(cx).basket();
         if held == self.paths.as_slice() {
@@ -258,39 +276,44 @@ impl BasketDrawer {
         self.entries.retain(|path, _| self.paths.contains(path));
         self.reading.retain(|path| self.paths.contains(path));
         self.cursor = self.cursor.min(self.paths.len().saturating_sub(1));
-        let unknown: Vec<String> = self
-            .paths
-            .iter()
-            .filter(|path| !self.entries.contains_key(*path) && !self.reading.contains(*path))
-            .cloned()
-            .collect();
-        if !unknown.is_empty() {
-            self.reading.extend(unknown.iter().cloned());
-            let looking = self.explorer.read(cx).basket_rows(unknown);
-            cx.spawn(async move |this, cx| {
-                let rows = looking.await;
-                this.update(cx, |this, cx| {
-                    for row in rows {
-                        // The basket names its items by text.
-                        let Some(path) = row.path.to_str().map(str::to_string) else {
-                            continue;
-                        };
-                        this.reading.remove(&path);
-                        if this.paths.contains(&path) {
-                            this.entries.insert(path, row);
-                        }
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        }
+        self.read(false, cx);
         if self.paths.is_empty() && self.open.take().is_some() {
             self.release(cx);
             cx.emit(BasketDrawerEvent::Closed);
         }
         cx.notify();
+    }
+
+    /// Reads the items' sizes and dates in the background (`Explorer::rows_of`): of those known already only when `again`.
+    fn read(&mut self, again: bool, cx: &mut Context<Self>) {
+        let is_read = |path: &String| self.reading.contains(path) || (!again && self.entries.contains_key(path));
+        let asked: Vec<String> = self.paths.iter().filter(|path| !is_read(path)).cloned().collect();
+        if asked.is_empty() {
+            return;
+        }
+        self.reading.extend(asked.iter().cloned());
+        let paths = asked.into_iter().map(PathBuf::from).collect();
+        let looking = self.explorer.read(cx).rows_of(paths);
+        cx.spawn(async move |this, cx| {
+            let rows = looking.await;
+            this.update(cx, |this, cx| {
+                for row in rows {
+                    // The basket names its items by text.
+                    let Some(path) = row.path.to_str().map(str::to_string) else {
+                        continue;
+                    };
+                    this.reading.remove(&path);
+                    // Without a date it couldn't be read just now, and what was known of it is more.
+                    let is_news = row.modified != 0 || !this.entries.contains_key(&path);
+                    if is_news && this.paths.contains(&path) {
+                        this.entries.insert(path, row);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes one item out (the row's button, Delete).
@@ -370,6 +393,16 @@ impl BasketDrawer {
         cx.notify();
     }
 
+    /// Shows item `ix` in its folder, selected. The drawer closes, as it would be over it.
+    fn show(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.paths.get(ix).cloned() else {
+            return;
+        };
+        self.close(window, cx);
+        self.explorer
+            .update(cx, |e, cx| e.reveal_in_app(Path::new(&path), cx).detach());
+    }
+
     /// Delete: the item the keyboard is on leaves; the keyboard stays at the same place in the list.
     fn take_out_cursor(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.paths.get(self.cursor).cloned() {
@@ -422,32 +455,36 @@ impl BasketDrawer {
     }
 
     /// A row's picture: the thumbnail when there is one, else the kind's own.
-    fn picture(&self, path: &str, window: &Window, cx: &App) -> AnyElement {
+    fn picture(&self, path: &str, window: &Window, cx: &mut App) -> AnyElement {
         let across = px(PICTURE);
         let Some(entry) = self.entries.get(path) else {
             return div().size(across).flex_none().into_any_element();
         };
-        let kind = kind_of(entry);
+        let face = Face::of(entry, across, cx);
         if has_row_picture(entry) {
             let look = self.thumbs.read(cx).look(entry, PICTURE, window.scale_factor());
             if !matches!(look, Look::Icon) {
-                return thumbnail::thumbnail_square(&look, kind, PICTURE, PICTURE * 0.8, false, cx).into_any_element();
+                return thumbnail::thumbnail_square(&look, &face, PICTURE, PICTURE * 0.8, false, cx).into_any_element();
             }
         }
+        let of_label = entry.dir.then(|| self.folders.label_of(&Location::from_path(path), cx));
+        let art = match of_label.flatten() {
+            Some(color) => labeled_folder(Some(color), &[], across * 0.9, cx),
+            None => face.drawn(across * 0.9, false, cx),
+        };
         div()
             .size(across)
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .child(crate::art::kind(kind, across * 0.9, cx))
+            .child(art)
             .into_any_element()
     }
 
     fn rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.show_thumbnails(&range, window, cx);
         let t = theme::tokens(cx).clone();
-        let total = self.paths.len();
         range
             .filter_map(|i| self.paths.get(i).cloned().map(|path| (i, path)))
             .map(|(i, path)| {
@@ -468,8 +505,8 @@ impl BasketDrawer {
                     .role(Role::ListBoxOption)
                     .aria_label(name)
                     .aria_selected(on_it)
-                    .aria_position_in_set(i + 1)
-                    .aria_size_of_set(total)
+                    .aria_position_in_set(i)
+                    .when(on_it, StatefulInteractiveElement::aria_active_descendant)
                     .test_support()
                     .h(space(ROW))
                     .w_full()
@@ -480,8 +517,11 @@ impl BasketDrawer {
                     .cursor_pointer()
                     .hover(|s| s.bg(t.accent))
                     .when(lit, |row| row.bg(t.selected))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.cursor = i;
+                        if event.click_count() == 2 {
+                            this.show(i, window, cx);
+                        }
                         cx.notify();
                     }))
                     .on_mouse_down(
@@ -497,17 +537,15 @@ impl BasketDrawer {
                             .min_w_0()
                             .child(
                                 div()
-                                    .truncate()
                                     .text_size(theme::size::SM)
                                     .text_color(t.foreground)
-                                    .child(isolate(shown)),
+                                    .child(one_line(("basket-name", i), isolate(shown))),
                             )
                             .child(
                                 div()
-                                    .truncate()
                                     .text_size(theme::size::XS)
                                     .text_color(t.muted_foreground)
-                                    .child(isolate(facts)),
+                                    .child(one_line(("basket-place", i), isolate(facts))),
                             ),
                     )
                     .child(
@@ -601,14 +639,8 @@ impl BasketDrawer {
         } else {
             t!("Compare needs exactly two files in the basket")
         };
-        row_start()
-            .items_center()
-            .gap(space(1.5))
-            .ps(3.)
-            .pe(1.)
-            .pt(space(2.))
-            .border_t_1()
-            .border_color(t.border)
+        let in_words = align_row(1.5)
+            .flex_wrap()
             .child(
                 here("basket-move", IconName::FolderInput, t!("Move here"))
                     .on_click(cx.listener(|this, _, _, cx| this.move_here(cx))),
@@ -616,8 +648,9 @@ impl BasketDrawer {
             .child(
                 here("basket-copy", IconName::Copy, t!("Copy here"))
                     .on_click(cx.listener(|this, _, _, cx| this.copy_here(cx))),
-            )
-            .child(div().flex_1())
+            );
+        let as_pictures = align_row(1.5)
+            .flex_none()
             .child(tool_button(
                 "basket-rename",
                 IconName::PenLine,
@@ -641,7 +674,18 @@ impl BasketDrawer {
                 t!("Zip"),
                 t!("Zip"),
                 cx.listener(|_, _, _, cx| Self::zip(cx)),
-            ))
+            ));
+        // The pictures go on a line of their own where the words are long, as in German.
+        align_row(1.5)
+            .flex_wrap()
+            .justify_between()
+            .ps(3.)
+            .pe(1.)
+            .pt(space(2.))
+            .border_t_1()
+            .border_color(t.border)
+            .child(in_words)
+            .child(as_pictures)
     }
 }
 
@@ -650,6 +694,7 @@ impl Render for BasketDrawer {
         if !self.is_open() || self.paths.is_empty() {
             return div().into_any_element();
         }
+        self.folders.begin();
         let t = theme::tokens(cx).clone();
         let count = self.paths.len();
         // More than there is room for: half of the next one shows that the list goes on.
@@ -687,13 +732,9 @@ impl Render for BasketDrawer {
             .max_h(menu_max_height(window))
             .gap(space(1.5))
             .py(space(2.))
-            .rounded(theme::size::RADIUS_SHEET)
-            .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .text_color(t.popover_foreground)
-            .shadow(theme::elevation::floating(cx))
+            .rounded(theme::size::RADIUS_FLOAT)
             .text_start()
+            .floats(cx)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.open.take().is_some() {
                     this.dismissed_at = Some(cx.background_executor().now());
@@ -706,6 +747,14 @@ impl Render for BasketDrawer {
             .on_action(cx.listener(|this, _: &NextItem, _, cx| this.step(this.cursor + 1, cx)))
             .on_action(cx.listener(|this, _: &FirstItem, _, cx| this.step(0, cx)))
             .on_action(cx.listener(|this, _: &LastItem, _, cx| this.step(usize::MAX, cx)))
+            .on_action(cx.listener(|this, _: &ShowItem, window, cx| {
+                // On one of the drawer's buttons Enter presses it.
+                if this.focus.is_focused(window) {
+                    this.show(this.cursor, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &TakeOut, _, cx| this.take_out_cursor(cx)))
             .on_action(cx.listener(|this, _: &CloseDrawer, window, cx| this.close(window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -735,6 +784,7 @@ impl Render for BasketDrawer {
                     .id("basket-list")
                     .role(Role::ListBox)
                     .aria_label(t!("In the basket ({n})", n = format_count(count)))
+                    .aria_size_of_set(count)
                     .test_support()
                     .px(space(1.))
                     .child(list)

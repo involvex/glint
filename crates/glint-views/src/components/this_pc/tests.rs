@@ -12,7 +12,7 @@ use crate::testing::{self, has, index, role_of};
 use glint_model::format::format_size;
 use glint_model::location::Location;
 use glint_model::paths::THIS_PC;
-use glint_model::store::StartFolder;
+use glint_model::store::{AppState, StartFolder};
 use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{ElementId, Entity, MouseButton, TestAppContext, VisualTestContext};
 use std::cell::RefCell;
@@ -58,6 +58,29 @@ fn setup_with_index(
     rtl: bool,
     index: Option<Source>,
 ) -> (VisualTestContext, Entity<ThisPc>, Entity<Explorer>, FakeDisk) {
+    let known = vec![
+        known_folder(KnownId::Home, "Home", HOME),
+        known_folder(KnownId::Downloads, "Downloads", DOWNLOADS),
+    ];
+    setup_with_folders(cx, known, drives, rtl, index)
+}
+
+fn known_folder(id: KnownId, name: &'static str, path: &str) -> KnownFolder {
+    KnownFolder {
+        id,
+        name,
+        path: path.into(),
+    }
+}
+
+/// [`setup_with_index`] with these known folders.
+fn setup_with_folders(
+    cx: &mut TestAppContext,
+    known: Vec<KnownFolder>,
+    drives: Vec<Drive>,
+    rtl: bool,
+    index: Option<Source>,
+) -> (VisualTestContext, Entity<ThisPc>, Entity<Explorer>, FakeDisk) {
     cx.update(testing::init);
     if let Some(source) = index {
         cx.update(|cx| index::init_with(cx, source));
@@ -70,18 +93,7 @@ fn setup_with_index(
     disk.folder(DOWNLOADS, vec![file(DOWNLOADS, "report.pdf", 10, 1)]);
     disk.folder("C:\\", vec![]);
     disk.folder("E:\\", vec![]);
-    disk.set_known(vec![
-        KnownFolder {
-            id: KnownId::Home,
-            name: "Home",
-            path: HOME.into(),
-        },
-        KnownFolder {
-            id: KnownId::Downloads,
-            name: "Downloads",
-            path: DOWNLOADS.into(),
-        },
-    ]);
+    disk.set_known(known);
     disk.set_drives(drives);
     cx.update(|cx| crate::explorer::init_with(cx, disk.source()));
     let explorer = cx.update(|cx| crate::explorer::explorer(cx));
@@ -236,6 +248,30 @@ fn a_right_click_asks_for_the_menu_of_the_tile(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_menu_key_asks_for_the_menu_of_the_tile_the_keyboard_is_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, view, explorer, _disk) = setup(cx, standard_drives(), false);
+    let events = record(&mut visual, &view);
+    focus_first_tile(&mut visual);
+    press(&mut visual, "shift-f10");
+    press(&mut visual, "end");
+    press(&mut visual, "menu");
+    let tile = visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(("this-pc-folder", 0usize)).bounds()
+    });
+    let raised = events.borrow();
+    let menus = raised.iter().map(|event| match event {
+        ThisPcEvent::ContextMenu { path, position } => (path.text().into_owned(), *position),
+        other => panic!("{other:?}"),
+    });
+    let (paths, places): (Vec<String>, Vec<Point<Pixels>>) = menus.unzip();
+    assert_eq!(paths, [HOME, "E:\\"]);
+    assert_eq!(places[0], tile.bottom_left(), "under the tile");
+    assert_eq!(path(&mut visual, &explorer), THIS_PC);
+}
+
+#[gpui_kit::test]
 fn the_drive_actions_say_which_drive_they_are_for_and_leave_it_closed(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut visual, view, explorer, _disk) = setup(cx, standard_drives(), false);
@@ -284,6 +320,25 @@ fn the_first_tab_stop_is_the_first_folder_and_arrows_move_between_tiles(cx: &mut
 }
 
 #[gpui_kit::test]
+fn with_the_keyboard_on_no_tile_an_arrow_goes_to_the_first_and_end_to_the_last(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, view, explorer, _disk) = setup(cx, standard_drives(), false);
+    let page =
+        |visual: &mut VisualTestContext| visual.update(|window, cx| view.update(cx, |page, cx| page.focus(window, cx)));
+    let tile = |visual: &mut VisualTestContext| visual.update(|window, cx| view.read(cx).focused_tile(window));
+    page(&mut visual);
+    press(&mut visual, "enter");
+    assert_eq!((path(&mut visual, &explorer).as_str(), tile(&mut visual)), ("", None));
+    press(&mut visual, "end");
+    assert_eq!(tile(&mut visual), Some(4));
+    page(&mut visual);
+    press(&mut visual, "down");
+    assert_eq!(tile(&mut visual), Some(0));
+    press(&mut visual, "enter");
+    assert_eq!(path(&mut visual, &explorer), HOME);
+}
+
+#[gpui_kit::test]
 fn down_from_the_folders_lands_in_the_drives_and_space_opens_them(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut visual, _view, explorer, _disk) = setup(cx, standard_drives(), false);
@@ -291,6 +346,54 @@ fn down_from_the_folders_lands_in_the_drives_and_space_opens_them(cx: &mut TestA
     // Both folders fit in one row, so Down from Home goes to the first drive, C:.
     press(&mut visual, "down");
     press(&mut visual, "space");
+    assert_eq!(path(&mut visual, &explorer), "C:\\");
+}
+
+/// Issue #94.
+#[gpui_kit::test]
+fn the_names_go_under_the_pictures_where_that_puts_all_folders_on_one_line(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let known: Vec<KnownFolder> = [
+        (KnownId::Home, "Home"),
+        (KnownId::Desktop, "Desktop"),
+        (KnownId::Documents, "Documents"),
+        (KnownId::Downloads, "Downloads"),
+        (KnownId::Pictures, "Pictures"),
+        (KnownId::Music, "Music"),
+        (KnownId::Videos, "Videos"),
+    ]
+    .map(|(id, name)| known_folder(id, name, &format!("{HOME}\\{name}")))
+    .into();
+    let folders = known.len();
+    let (mut visual, view, explorer, _disk) = setup_with_folders(cx, known, standard_drives(), false, None);
+    // The cards' lines, and the height of a card, in a window of this width.
+    let mut laid_out = |width: f32| {
+        visual.simulate_resize(size(px(width), px(800.)));
+        // The first frame measures the row, and the next is drawn for it.
+        frame(&mut visual);
+        settle(&mut visual);
+        frame(&mut visual);
+        let cards = view.read_with(&visual, |view, _| view.folder_bounds.borrow().clone());
+        let mut lines: Vec<Pixels> = cards.iter().map(Bounds::top).collect();
+        lines.dedup();
+        assert_eq!(cards.len(), folders);
+        (lines.len(), cards[0].size.height)
+    };
+    let (lines, beside) = laid_out(1400.);
+    assert_eq!(lines, 1);
+    let (lines, under) = laid_out(900.);
+    assert_eq!(lines, 1);
+    assert!(under > beside, "the name is under the picture: {under} and {beside}");
+    assert_eq!(
+        laid_out(600.),
+        (3, beside),
+        "too narrow for one line, they stand as ever"
+    );
+    // The arrows go by the lines as they are drawn: down from the first folder of the one line is the first drive.
+    laid_out(900.);
+    focus_first_tile(&mut visual);
+    press(&mut visual, "down");
+    press(&mut visual, "enter");
     assert_eq!(path(&mut visual, &explorer), "C:\\");
 }
 
@@ -342,6 +445,25 @@ fn this_pc_draws_nothing_while_the_pane_shows_a_folder(cx: &mut TestAppContext) 
     navigate(&mut visual, &explorer, DOWNLOADS);
     assert!(!has(&mut visual, "Folders"));
     assert!(!has(&mut visual, "Windows (C:)"));
+}
+
+/// Issue #113.
+#[gpui_kit::test]
+fn without_the_folders_there_are_the_drives_and_the_keys_go_by_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _view, explorer, _disk) = setup(cx, standard_drives(), false);
+    let show = |visual: &mut VisualTestContext, folders: bool| {
+        visual.update(|_, cx| state::update(cx, |s| s.this_pc.folders = folders));
+        settle(visual);
+    };
+    show(&mut visual, false);
+    assert!(!has(&mut visual, "Folders") && !has(&mut visual, "Home"));
+    focus_first_tile(&mut visual);
+    press(&mut visual, "enter");
+    assert_eq!(path(&mut visual, &explorer), "C:\\");
+    navigate(&mut visual, &explorer, THIS_PC);
+    show(&mut visual, true);
+    assert!(has(&mut visual, "Folders") && has(&mut visual, "Home"));
 }
 
 #[gpui_kit::test]
@@ -669,6 +791,48 @@ fn the_card_offers_turning_on_when_the_service_is_off_and_turning_on_calls_the_s
     assert_eq!(enables.load(Ordering::SeqCst), 1);
     // The service's answer says every drive is read: the card goes.
     wait_until(&mut visual, |cx| !has(cx, OFFER));
+    assert!(!has(&mut visual, OFFER));
+}
+
+/// Issue #94. What instant search does once it is on is still said here.
+#[gpui_kit::test]
+fn the_offer_is_closed_for_good_and_nothing_else_is(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (source, shared, _enables) = fake_index(index(IndexState::Off, vec![]), Err(IndexError::Cancelled));
+    let (mut visual, view, _explorer, _disk) = setup_with_index(cx, standard_drives(), false, Some(source));
+    visual.update(|_, cx| crate::persistence::init_with(cx, AppState::default()));
+    wait_until(&mut visual, |cx| has(cx, OFFER));
+    click(&mut visual, "this-pc-instant-search-close");
+    assert!(!has(&mut visual, OFFER));
+    let kept = visual.update(|_, cx| crate::persistence::app(cx).expect("the saved state").notices.clone());
+    assert_eq!(kept.get(OFFER_CLOSED).map(String::as_str), Some("1"), "{kept:?}");
+    *shared.lock().unwrap_or_else(PoisonError::into_inner) = index(IndexState::On, vec![]);
+    view.update(&mut visual, |view, cx| view.index.update(cx, IndexModel::refresh));
+    wait_until(&mut visual, |cx| has(cx, "Instant search is starting…"));
+    assert!(!has(&mut visual, "Don't offer this again"));
+}
+
+#[gpui_kit::test]
+fn an_offer_closed_in_an_earlier_run_stays_away(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (source, _shared, _enables) = fake_index(index(IndexState::Off, vec![]), Err(IndexError::Cancelled));
+    let (mut visual, view, _explorer, _disk) = setup_with_index(cx, standard_drives(), false, Some(source));
+    let mut saved = AppState::default();
+    saved.first_notice(OFFER_CLOSED, "1");
+    visual.update(|_, cx| crate::persistence::init_with(cx, saved));
+    wait_until(&mut visual, |cx| {
+        cx.update(|_, cx| view.read(cx).index.read(cx).info().is_some())
+    });
+    assert!(!has(&mut visual, OFFER));
+}
+
+/// As in a secondary window, which can't change what the saved state keeps.
+#[gpui_kit::test]
+fn an_offer_closed_where_nothing_is_saved_stays_away_as_long_as_the_window_is_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _shared, _enables) = card_setup(cx, index(IndexState::Off, vec![]), Err(IndexError::Cancelled));
+    wait_until(&mut visual, |cx| has(cx, OFFER));
+    click(&mut visual, "this-pc-instant-search-close");
     assert!(!has(&mut visual, OFFER));
 }
 

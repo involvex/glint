@@ -67,14 +67,28 @@ pub enum Error {
     /// The error is jaq's, which has a type for each format.
     #[error(
         "{}",
-        said(english!("This file can't be read as {format}: {error}"), &[("format", .format.as_str()), ("error", .error.as_str())])
+        said(
+            english!("This file can't be read as {format}: {error}"),
+            &[("format", .format.as_str()), ("error", &on_line(*.line, .error))]
+        )
     )]
     Unreadable {
         /// The format the file was read as.
         format: String,
+        /// The line it is about, where the message doesn't name it.
+        line: Option<usize>,
         /// The reader's message.
         error: String,
     },
+    /// A JSON file with a comment in it, in this line, as the settings of many programs have them.
+    #[error(
+        "{}",
+        said(
+            english!("This file has a comment in line {n}, which JSON doesn't allow."),
+            &[("n", &.0.to_string())]
+        )
+    )]
+    Commented(usize),
     /// Reading the file went over the memory limit.
     #[error(
         "{}",
@@ -105,9 +119,52 @@ pub enum Error {
     /// The file couldn't be read.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// The process that reads the file or runs the filter couldn't be started or waited for: Windows' own words.
+    #[error(transparent)]
+    Process(io::Error),
     /// The blocking task panicked or ended without an answer.
     #[error(transparent)]
     Task(#[from] JoinError),
+}
+
+impl Error {
+    /// The line of the file that is wrong, where that is known. A comment isn't, for the program that the file is of.
+    fn line(&self) -> Option<usize> {
+        match self {
+            Error::Unreadable { line, .. } => *line,
+            _ => None,
+        }
+    }
+}
+
+/// What the worker says of a file that it can't read: why, and under it the number of the line that is about.
+fn told(why: &Error) -> String {
+    let words: String = why.to_string().chars().take(4000).collect();
+    match why.line() {
+        Some(line) => format!("{words}\n{line}"),
+        None => words,
+    }
+}
+
+/// What [`told`] put together.
+fn heard(message: &str) -> (&str, Option<usize>) {
+    let apart = message.rsplit_once('\n');
+    apart
+        .and_then(|(words, line)| Some((words, Some(line.parse().ok()?))))
+        .unwrap_or((message, None))
+}
+
+/// A reader's message, after the line that it is about.
+fn on_line(line: Option<usize>, error: &str) -> String {
+    match line {
+        // For translators: in "This file can't be read as JSON: {error}", where the reader stopped and its own words, which
+        // are English: "line 2: value expected".
+        Some(n) => said(
+            english!("line {n}: {error}"),
+            &[("n", &n.to_string()), ("error", error)],
+        ),
+        None => error.to_owned(),
+    }
 }
 
 /// What the worker is asked: a file, its format, and the language to say why it can't be read in.
@@ -157,6 +214,8 @@ pub struct Queried {
     /// The file couldn't be read as its format, the filter didn't compile, or it stopped with an
     /// error (after the values before it).
     pub error: Option<String>,
+    /// The line of the file that the error is about, where that is known.
+    pub line: Option<usize>,
     /// How long the query took, in milliseconds.
     pub elapsed: f64,
     /// The values as a JSON array, in UTF-8.
@@ -177,7 +236,7 @@ pub fn worker() -> Option<i32> {
     Some(match answered {
         Ok(()) => 0,
         Err(why) => {
-            eprint!("{}", why.chars().take(4000).collect::<String>());
+            eprint!("{why}");
             2
         }
     })
@@ -187,7 +246,8 @@ pub fn worker() -> Option<i32> {
 ///
 /// # Errors
 ///
-/// Why the file couldn't be read, in the language the question names (English when the question can't be read).
+/// Why the file couldn't be read, as [`told`] in the language the question names (English when the question can't be
+/// read).
 fn answer(input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
     let mut line = String::new();
     let ask = input
@@ -200,7 +260,7 @@ fn answer(input: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> 
         .and_then(|ask| i18n::Language::from_code(&ask.language))
         .unwrap_or(i18n::Language::En);
     ask.and_then(|ask| read_values(&ask, out))
-        .map_err(|e| i18n::speaking(language, || e.to_string()))
+        .map_err(|e| i18n::speaking(language, || told(&e)))
 }
 
 /// A file's text: UTF-8 without its byte order mark, or UTF-16 by its mark.
@@ -254,25 +314,53 @@ fn read_text(path: &Path) -> Result<String, Error> {
 ///
 /// When the file can't be read as its format ([`Error::Unreadable`]) or `out` can't be written to.
 fn read_values(ask: &Ask, out: &mut impl Write) -> Result<(), Error> {
+    use jaq_fmts::read::yaml::{self, Error as Unread};
     use jaq_json::Val;
     let text = read_text(&ask.path())?;
     let pp = jaq_json::write::Pp::default();
-    let unreadable = |e: &dyn std::fmt::Display| Error::Unreadable {
+    let unreadable = |line: Option<usize>, error: &str| Error::Unreadable {
         format: ask.format.to_uppercase(),
-        error: e.to_string(),
+        line,
+        error: error.to_owned(),
+    };
+    // The preview breaks a text into lines the same way. What is missing at the end is missing behind the last thing
+    // written, not in the empty line under it.
+    let (end, written) = (if text.contains('\n') { b'\n' } else { b'\r' }, text.trim_ascii_end());
+    let line_at = |at| written.bytes().take(at).filter(|byte| *byte == end).count() + 1;
+    // The reader of JSON counts the bytes, as "byte offset 4: value expected".
+    let not_json = |e: String| {
+        let place = e.strip_prefix("byte offset ").and_then(|rest| rest.split_once(": "));
+        let place = place.and_then(|(at, what)| Some((at.parse::<usize>().ok()?, what)));
+        // In a string such letters are no comment.
+        if let Some((at, what)) = place
+            && what.ends_with(" expected")
+            && text
+                .get(at..)
+                .is_some_and(|rest| rest.starts_with("//") || rest.starts_with("/*"))
+        {
+            return Error::Commented(line_at(at));
+        }
+        // It has read what a string can't hold, which may be the end of the line.
+        let line = place.map(|(at, what)| line_at(at.saturating_sub(usize::from(what.starts_with("invalid ")))));
+        unreadable(line, place.map_or(&e, |(_, what)| what))
+    };
+    let not_yaml = |e: Unread| match &e {
+        // At the end of a text the reader is on the line after its last.
+        Unread::Lex(e) => unreadable(Some(e.marker().line().min(line_at(text.len()))), e.info()),
+        Unread::Scalar(..) => unreadable(None, &e.to_string()),
     };
     let mut write = |value: Val| -> Result<(), Error> {
         jaq_json::write::write(out, &pp, 0, &value)?;
         Ok(out.write_all(b"\n")?)
     };
     match ask.format.as_str() {
-        "json" => {
-            jaq_json::read::parse_many(text.as_bytes()).try_for_each(|value| write(value.map_err(|e| unreadable(&e))?))
+        "json" => jaq_json::read::parse_many(text.as_bytes())
+            .try_for_each(|value| write(value.map_err(|e| not_json(e.to_string()))?)),
+        "yaml" => yaml::parse_many(&text).try_for_each(|value| write(value.map_err(not_yaml)?)),
+        "toml" => {
+            let value = jaq_fmts::read::toml::parse(&text);
+            write(value.map_err(|e| unreadable(Some(line_at(e.span.start)), &e.to_string()))?)
         }
-        "yaml" => {
-            jaq_fmts::read::yaml::parse_many(&text).try_for_each(|value| write(value.map_err(|e| unreadable(&e))?))
-        }
-        "toml" => write(jaq_fmts::read::toml::parse(&text).map_err(|e| unreadable(&e))?),
         other => Err(Error::UnknownFormat(other.to_string())),
     }
 }
@@ -424,15 +512,17 @@ fn query(path: PathBuf, format: String, filter: &str, slot: &Slot) -> Result<Que
     if !matches!(format.as_str(), "json" | "yaml" | "toml") {
         return Err(Error::UnknownFormat(format));
     }
-    if std::fs::metadata(&path)?.len() > MAX_INPUT {
+    // Opened here, so a file that can't be read is this query's error rather than an empty input, or words of the
+    // worker's.
+    let file = std::fs::File::open(&path)?;
+    if file.metadata()?.len() > MAX_INPUT {
         return Err(Error::TooBig);
     }
     // The file as it is: Glint's worker reads it. A filter: jaq runs it over the file, given on its
     // standard input, so neither starts on anything before it's in its job.
     let filter = filter.trim();
     let as_is = filter.is_empty() || filter == ".";
-    // Opened here, so a file that can't be read is this query's error rather than an empty input.
-    let input = if as_is { None } else { Some(std::fs::File::open(&path)?) };
+    let input = (!as_is).then_some(file);
     // Asked here, so it's in the language of the thread that asks.
     let ask = Ask::new(path, format.clone());
     let mut child = answerer(as_is, &ask.format, filter)?
@@ -440,7 +530,8 @@ fn query(path: PathBuf, format: String, filter: &str, slot: &Slot) -> Result<Que
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-        .spawn()?;
+        .spawn()
+        .map_err(Error::Process)?;
     let job = match Job::limited(MEMORY).and_then(|job| job.assign(&child).map(|()| job)) {
         Ok(job) => job,
         Err(e) => {
@@ -469,7 +560,7 @@ fn query(path: PathBuf, format: String, filter: &str, slot: &Slot) -> Result<Que
     let printed = values.recv_timeout(DEADLINE.saturating_sub(started.elapsed()));
     // Done, cut or out of time, the query's job closes now, which ends the run if it's still going.
     let stopped = !slot.release(me);
-    let status = child.wait()?;
+    let status = child.wait().map_err(Error::Process)?;
     let message = message.recv().unwrap_or_default();
     if stopped {
         return Err(Error::Stopped);
@@ -477,11 +568,16 @@ fn query(path: PathBuf, format: String, filter: &str, slot: &Slot) -> Result<Que
     let Ok(printed) = printed else {
         return Err(Error::TooSlow);
     };
+    let (words, line) = if as_is {
+        heard(&message)
+    } else {
+        (message.as_str(), None)
+    };
     let error = match status.code() {
         _ if printed.truncated => None,
         Some(0) => None,
         // An exit code of its own, with why on its standard error ("Error: cannot index…").
-        Some(code) if (1..256).contains(&code) => Some(message.strip_prefix("Error: ").unwrap_or(&message).to_string()),
+        Some(code) if (1..256).contains(&code) => Some(words.strip_prefix("Error: ").unwrap_or(words).to_string()),
         // Ended by its job (out of memory), or a stack overflow.
         _ if as_is => return Err(Error::FileMemory),
         _ => return Err(Error::FilterMemory),
@@ -489,6 +585,7 @@ fn query(path: PathBuf, format: String, filter: &str, slot: &Slot) -> Result<Que
     Ok(Queried {
         truncated: printed.truncated,
         error,
+        line,
         elapsed: started.elapsed().as_secs_f64() * 1000.0,
         values: printed.values,
     })
@@ -501,7 +598,7 @@ fn query(path: PathBuf, format: String, filter: &str, slot: &Slot) -> Result<Que
 /// When this exe's path can't be read, or jaq isn't installed.
 fn answerer(as_is: bool, format: &str, filter: &str) -> Result<Command, Error> {
     if as_is {
-        let mut worker = Command::new(std::env::current_exe()?);
+        let mut worker = Command::new(std::env::current_exe().map_err(Error::Process)?);
         worker.arg(WORKER_ARG);
         return Ok(worker);
     }
@@ -591,8 +688,49 @@ mod tests {
         let (out, e) = read(b"[1] {", "json").unwrap_err();
         assert_eq!(out, "[1]\n", "the documents before stay");
         assert!(e.starts_with("This file can't be read as JSON"), "{e}");
-        assert!(read(b"a: [", "yaml").unwrap_err().1.contains("YAML"));
-        assert!(read(b"a = ", "toml").unwrap_err().1.contains("TOML"));
+        let (_, e) = read("{\n  \"é\": 1,\n  window\n}".as_bytes(), "json").unwrap_err();
+        assert_eq!(e, "This file can't be read as JSON: line 3: value expected");
+        // As many settings files are written: with a comment in them, before a value or behind one.
+        for text in [
+            "{\n  \"é\": 1,\n  // The window\n}",
+            "{\n  \"é\": 1,\n  /* The window */ \"b\": 2\n}",
+            "{\n  \"é\":\n  1 // The window\n}",
+        ] {
+            let (_, e) = read(text.as_bytes(), "json").unwrap_err();
+            assert_eq!(e, "This file has a comment in line 3, which JSON doesn't allow.");
+        }
+        let (_, e) = read(br#"{"a": "\q//"}"#, "json").unwrap_err();
+        assert_eq!(e, "This file can't be read as JSON: line 1: invalid escape character q");
+        // A string without its last quotation mark, with either end of a line.
+        for text in [
+            "{\n  \"a\": \"b,\n  \"c\": 1\n}",
+            "{\r\n  \"a\": \"b,\r\n  \"c\": 1\r\n}",
+        ] {
+            let (_, e) = read(text.as_bytes(), "json").unwrap_err();
+            assert_eq!(
+                e,
+                "This file can't be read as JSON: line 2: invalid string control character"
+            );
+        }
+        let (_, e) = read(b"window:\n  width: 1280\n start: [a, b]\n", "yaml").unwrap_err();
+        assert!(e.starts_with("This file can't be read as YAML: line 3: "), "{e}");
+        assert!(!e.contains("byte"), "{e}");
+        let (_, e) = read(b"a: [1, 2", "yaml").unwrap_err();
+        assert!(e.starts_with("This file can't be read as YAML: line 1: "), "{e}");
+        assert!(read(b"a: !!int b", "yaml").unwrap_err().1.contains("YAML: scalar"));
+        // What is missing at the end belongs to the last line with something in it.
+        for (text, format, line) in [
+            ("{\n  \"a\": 1,\n  \"b\": 2\n", "json", 3),
+            ("x: 1\na: [1, 2\n\n", "yaml", 2),
+            ("a = [1,\n2\n", "toml", 2),
+            // As old Macs ended their lines.
+            ("{\r  \"a\": 1,\r  window\r}", "json", 3),
+        ] {
+            let (_, e) = read(text.as_bytes(), format).unwrap_err();
+            assert!(e.contains(&format!(": line {line}: ")), "{format}: {e}");
+        }
+        let (_, e) = read(b"[window]\nwidth = 1280\nstart = [1 2]\n", "toml").unwrap_err();
+        assert!(e.starts_with("This file can't be read as TOML: line 3: "), "{e}");
         assert!(read(b"\xFF\xFF", "json").is_err());
     }
 
@@ -609,8 +747,10 @@ mod tests {
                 Error::NotUtf16,
                 Error::Unreadable {
                     format: "JSON".into(),
-                    error: "expected value at line 1 column 2".into(),
+                    line: Some(2),
+                    error: "value expected".into(),
                 },
+                Error::Commented(3),
                 Error::FileMemory,
                 Error::FilterMemory,
                 Error::TooSlow,
@@ -620,7 +760,7 @@ mod tests {
         for text in &said {
             assert!(text.starts_with('[') && text.ends_with(']'), "{text}");
         }
-        assert!(said[4].contains("expected value at line 1 column 2"), "{}", said[4]);
+        assert!(said[4].contains("2: value expected"), "{}", said[4]);
         assert_eq!(speaking(Language::Pseudo, || Error::Stopped.to_string()), "cancelled");
     }
 
@@ -652,8 +792,28 @@ mod tests {
         let mut out = Vec::new();
         let why = answer(&mut question.as_bytes(), &mut out).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(why.starts_with('[') && why.ends_with(']'), "{why}");
+        let (words, line) = heard(&why);
+        assert!(words.starts_with('[') && words.ends_with(']'), "{words}");
+        assert_eq!(line, Some(1));
         assert_eq!(out, b"[1]\n", "the documents before it stay");
+    }
+
+    /// The tree's view goes to the line that is wrong, so its number comes beside the words.
+    #[test]
+    fn the_worker_tells_the_line_that_its_words_are_about() {
+        let why = |line| Error::Unreadable {
+            format: "JSON".into(),
+            line,
+            error: "value expected".into(),
+        };
+        let words = "This file can't be read as JSON: line 12: value expected";
+        assert_eq!(heard(&told(&why(Some(12)))), (words, Some(12)));
+        let words = "This file can't be read as JSON: value expected";
+        assert_eq!(heard(&told(&why(None))), (words, None));
+        // Nothing is wrong with a comment, and the text is seen from its start.
+        assert_eq!(heard(&told(&Error::Commented(3))).1, None);
+        // Words of more than one line are words.
+        assert_eq!(heard("one\ntwo"), ("one\ntwo", None));
     }
 
     /// A file whose name has an unpaired surrogate is asked for as it is: the ask's text can't hold it, its
@@ -682,6 +842,23 @@ mod tests {
         );
         assert_eq!(json_safe(r#""a\\""#), r#""a\\""#);
         assert_eq!(json_safe("123"), "123");
+    }
+
+    /// A file that another program holds is the query's own error, with the system's code in it, which the preview has
+    /// words for.
+    #[test]
+    fn a_locked_file_is_an_error_of_reading_and_not_the_workers_words() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("glint-jq-locked-{}.json", std::process::id()));
+        std::fs::write(&path, b"{}").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path);
+        let asked = query(path.clone(), "json".into(), ".", &Slot::default());
+        drop(held);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            matches!(&asked, Err(Error::Io(error)) if error.raw_os_error() == Some(32)),
+            "{asked:?}"
+        );
     }
 
     /// A process that waits for a line on its standard input, in a job with a query's limits, as a query's worker

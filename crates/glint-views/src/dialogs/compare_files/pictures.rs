@@ -1,6 +1,6 @@
 //! The pictures view.
 
-use super::backend::Side;
+use super::backend::{Side, entry_of};
 use super::text::TextPane;
 use crate::components::preview::picture;
 use crate::components::segments::{Segment, segmented_small};
@@ -8,12 +8,16 @@ use crate::core_bridge::pixels_of;
 use crate::kit::label_and_value;
 use crate::kit::prelude::*;
 use crate::{i18n, t, theme};
-use glint_model::format::format_count;
+use glint_core::shell;
+use glint_model::file_types::is_codec_picture;
+use glint_model::format::{format_count, format_decimal, format_dimensions};
 use glint_model::num::usize_from_u64;
 use glint_model::paths::base_name;
 use gpui_kit::{Image, ImageFormat, MouseButton, MouseDownEvent, ObjectFit, RenderImage, img, point};
+use image::{Frame, RgbaImage};
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,6 +42,8 @@ struct PixelDiff {
     image: Picture,
     changed: u64,
     total: u64,
+    /// Whether every pixel of the two is the same, whatever the tolerance.
+    identical: bool,
 }
 
 /// The biggest side the pixel difference is worked out at (`2048`).
@@ -73,6 +79,13 @@ pub(super) fn bmp_of(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
     out.extend([0u8; 48]);
     out.extend(bgra);
     out
+}
+
+/// Whether every pixel of the two pictures is the same, in every frame of an animation.
+pub(super) fn same_pixels(a: &RenderImage, b: &RenderImage) -> bool {
+    pixels_of(a) == pixels_of(b)
+        && a.frame_count() == b.frame_count()
+        && (0..a.frame_count()).all(|frame| a.as_bytes(frame) == b.as_bytes(frame))
 }
 
 /// Compares two pictures' pixels: pixels that differ by more than `tolerance` percent in any channel are red, the rest
@@ -141,17 +154,22 @@ pub(super) struct PicturesPane {
     pictures: [Loaded; 2],
     mode: PictureMode,
     /// The swipe's place or the second picture's opacity, in percent (`amount`).
-    amount: u32,
+    amount: f32,
+    /// The swipe's line is being dragged.
+    swiping: bool,
     /// How much a pixel may differ and still be the same, in percent (`tolerance`).
     tolerance: u32,
+    /// How big they are drawn: 1 fits them in their frames.
     pub(super) zoom: f32,
-    pan: Point<Pixels>,
+    pub(super) pan: Point<Pixels>,
     /// Where the pointer went down and where the pan was then.
     drag: Option<(Point<Pixels>, Point<Pixels>)>,
     diff: Option<PixelDiff>,
     diff_generation: u64,
     /// The space the pictures may take, measured while drawing (a frame later it is used).
     area: Rc<Cell<Bounds<Pixels>>>,
+    /// The screen's pixels to one of the window's, as it was drawn last.
+    density: f32,
     focus: FocusHandle,
 }
 
@@ -162,7 +180,8 @@ impl PicturesPane {
             sides: [left.clone(), right.clone()],
             pictures: [Loaded::Loading, Loaded::Loading],
             mode: PictureMode::Side,
-            amount: 50,
+            amount: 50.,
+            swiping: false,
             tolerance: 5,
             zoom: 1.,
             pan: Point::default(),
@@ -170,6 +189,7 @@ impl PicturesPane {
             diff: None,
             diff_generation: 0,
             area: Rc::default(),
+            density: 1.,
             focus,
         };
         for n in 0..2 {
@@ -244,17 +264,20 @@ impl PicturesPane {
         self.diff_generation += 1;
         let generation = self.diff_generation;
         let (a, b, tolerance) = (a, b, self.tolerance);
+        let paths = [0, 1].map(|n| self.sides[n].path.clone());
         let renderer = cx.svg_renderer();
         cx.spawn(async move |this, cx| {
             let worked = cx
                 .background_executor()
                 .spawn(async move {
                     let (bmp, _, _, changed, total) = pixel_diff(&a, &b, tolerance)?;
+                    let identical = changed == 0 && same_pixels(&a, &b) && !paths.iter().any(|path| is_sequence(path));
                     let image = Image::from_bytes(ImageFormat::Bmp, bmp).to_image_data(renderer).ok()?;
                     Some(PixelDiff {
                         image: Picture::new(image),
                         changed,
                         total,
+                        identical,
                     })
                 })
                 .await;
@@ -276,15 +299,70 @@ impl PicturesPane {
         cx.notify();
     }
 
+    /// How many of the screen's pixels one of the first picture's own takes while the pictures fit; none until a picture
+    /// is here and its place was measured. The pixel difference is as big as the bigger of the two each way.
+    pub(super) fn fitted(&self) -> Option<f32> {
+        let [first, second] = self.dimensions();
+        let (width, height) = match (self.mode, first, second) {
+            (PictureMode::Diff, Some(a), Some(b)) => (a.0.max(b.0), a.1.max(b.1)),
+            _ => first.or(second)?,
+        };
+        let area = self.area.get().size;
+        let across = if self.mode == PictureMode::Side { 0.5 } else { 1. };
+        let of = |side: Pixels, pixels: u32| f32::from(side) * self.density / glint_model::num::nearest_f32(pixels);
+        let factor = of(area.width * across, width).min(of(area.height, height));
+        (factor.is_finite() && factor > 0.).then_some(factor)
+    }
+
+    /// The zoom at which one pixel of the picture is one of the screen's.
+    fn actual(&self) -> Option<f32> {
+        self.fitted().map(f32::recip)
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = ((zoom * 100.).round() / 100.).clamp(0.25, 8.);
+        // Actual size is always within reach, of a big photo and of an icon.
+        let actual = self.actual().unwrap_or(1.);
+        self.zoom = ((zoom * 100.).round() / 100.).clamp(actual.min(0.25), actual.max(8.));
         cx.notify();
+    }
+
+    /// The pictures are as they were opened: fitted and not moved.
+    fn is_reset(&self) -> bool {
+        self.zoom.to_bits() == 1_f32.to_bits() && self.pan == Point::default()
+    }
+
+    /// The press on the percentage: from the fitted pictures to actual size, and from anything else back.
+    fn fit_or_actual(&mut self, cx: &mut Context<Self>) {
+        match self.actual().filter(|_| self.is_reset()) {
+            Some(actual) => {
+                self.zoom = actual;
+                cx.notify();
+            }
+            None => self.reset_view(cx),
+        }
     }
 
     fn reset_view(&mut self, cx: &mut Context<Self>) {
         self.zoom = 1.;
         self.pan = Point::default();
         cx.notify();
+    }
+
+    /// Whether a press at `x` takes the swipe's line: anywhere while the pictures fit, and near the line once they are
+    /// zoomed in, as a drag moves them then.
+    fn takes_line(&self, x: Pixels) -> bool {
+        let area = self.area.get();
+        let line = area.origin.x + area.size.width * (self.amount / 100.);
+        self.mode == PictureMode::Swipe && (self.zoom <= 1. || (x - line).abs() <= px(8.))
+    }
+
+    /// Puts the swipe's line where the pointer is.
+    fn swipe_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let area = self.area.get();
+        if area.size.width > px(0.) {
+            self.amount = ((x - area.origin.x) / area.size.width * 100.).clamp(0., 100.);
+            cx.notify();
+        }
     }
 
     /// One picture, fitted and zoomed about the middle of `frame` and panned.
@@ -298,10 +376,14 @@ impl PicturesPane {
             .items_center()
             .justify_center()
             .child(
-                img(image.clone())
-                    .object_fit(ObjectFit::Contain)
+                div()
+                    .id("compare-picture-drawn")
+                    .test_support()
+                    // Zoomed in, it is larger than the frame.
+                    .flex_none()
                     .w(relative(self.zoom))
-                    .h(relative(self.zoom)),
+                    .h(relative(self.zoom))
+                    .child(img(image.clone()).object_fit(ObjectFit::Contain).size_full()),
             )
     }
 
@@ -330,7 +412,7 @@ impl PicturesPane {
     }
 
     /// A step button for a percentage: the kit has no slider, so the swipe or blend place and the tolerance move by
-    /// 10% a press.
+    /// 10% a press. The swipe's line can be dragged as well.
     fn stepper(
         id: &'static str,
         label: &SharedString,
@@ -370,14 +452,17 @@ impl PicturesPane {
     }
 }
 
-/// Reads and decodes a picture (on a background thread), with GPUI's own decoders.
+/// Reads and decodes a picture (on a background thread), with GPUI's own decoders or, where they can't, with Windows'.
 ///
 /// # Errors
-/// When the file can't be read, is too big to be read for its picture, or isn't a picture GPUI can decode.
+/// When the file can't be read, is too big to be read for its picture, or isn't a picture that either can decode.
 pub(super) fn decode(path: &str, renderer: SvgRenderer) -> Result<Arc<RenderImage>, PictureError> {
+    let entry = entry_of(path);
+    if is_codec_picture(&entry) && picture::is_for_codecs(Path::new(path), entry.ext()) {
+        return by_codecs(Path::new(path));
+    }
     let bytes = read_bounded(path)?;
-    let ext = base_name(path).rsplit('.').next().unwrap_or("").to_lowercase();
-    let format = picture::sniff(&bytes, &ext).ok_or(PictureError::Unsupported)?;
+    let format = picture::sniff(&bytes, entry.ext()).ok_or(PictureError::Unsupported)?;
     // GPUI takes a drawing as its text. A packed one is unpacked here, up to what the preview reads of one.
     let unpacked = match format {
         ImageFormat::Svg => picture::svg_text(&bytes, picture::MAX_BYTES).ok_or(PictureError::Unsupported)?,
@@ -390,6 +475,32 @@ pub(super) fn decode(path: &str, renderer: SvgRenderer) -> Result<Arc<RenderImag
     Image::from_bytes(format, bytes)
         .to_image_data(renderer)
         .map_err(|_| PictureError::Unsupported)
+}
+
+/// The picture at `path` by Windows' codecs: HEIC, AVIF, a camera's RAW.
+///
+/// # Errors
+/// When they can't read it, or it has more pixels than are read of one.
+fn by_codecs(path: &Path) -> Result<Arc<RenderImage>, PictureError> {
+    let shell::Decoded { own, pixels } = shell::decoded(path).map_err(|_| PictureError::Unsupported)?;
+    if own != (pixels.width, pixels.height) {
+        return Err(PictureError::TooBig);
+    }
+    let pixels = RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra).ok_or(PictureError::Unsupported)?;
+    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+}
+
+/// Whether the file at `path` is an AVIF or HEIC that moves, of which Windows' codecs read the first picture. It says so at
+/// its start.
+pub(super) fn is_sequence(path: &str) -> bool {
+    use std::io::Read as _;
+    let mut start = [0; 12];
+    let is_read = std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut start).is_ok());
+    is_read
+        && start[4..8] == *b"ftyp"
+        && [b"avis", b"msf1", b"hevc", b"hevx"]
+            .iter()
+            .any(|kind| start[8..] == **kind)
 }
 
 /// The bytes of the file at `path`, up to [`picture::MAX_BYTES`], which is as much of a picture as the preview reads.
@@ -416,7 +527,7 @@ pub(super) enum PictureError {
     /// Bigger than what is read of a picture ([`picture::MAX_BYTES`]).
     #[error("{}", t!("Too big to preview here: open it to read it."))]
     TooBig,
-    /// Not a picture GPUI can decode.
+    /// Not a picture that GPUI or Windows can decode.
     #[error("{}", t!("This image can't be shown here"))]
     Unsupported,
 }
@@ -444,16 +555,17 @@ impl PicturesPane {
 
     /// The stepper that sets the swipe line or the onion skin, in those two modes.
     fn mode_stepper(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let amount = glint_model::num::saturating_u32(f64::from(self.amount).round());
         match self.mode {
             PictureMode::Swipe => Some(
                 Self::stepper(
                     "compare-swipe",
                     &t!("Where the swipe is"),
-                    self.amount,
+                    amount,
                     100,
                     cx,
                     |this, v, cx| {
-                        this.amount = v;
+                        this.amount = glint_model::num::nearest_f32(v);
                         cx.notify();
                     },
                 )
@@ -463,11 +575,11 @@ impl PicturesPane {
                 Self::stepper(
                     "compare-onion",
                     &t!("How much of the second shows"),
-                    self.amount,
+                    amount,
                     100,
                     cx,
                     |this, v, cx| {
-                        this.amount = v;
+                        this.amount = glint_model::num::nearest_f32(v);
                         cx.notify();
                     },
                 )
@@ -481,20 +593,30 @@ impl PicturesPane {
     fn diff_controls(&self, t: &theme::Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
         (self.mode == PictureMode::Diff).then(|| {
             let stats = self.diff.as_ref().map(|d| {
-                let text = if d.changed == 0 {
+                let text = if d.identical {
                     t!("Identical pixels")
+                } else if d.changed == 0 {
+                    // For translators: said of two pictures compared pixel by pixel. "The tolerance" is how much a
+                    // pixel may differ and still count as the same, which is set right beside this.
+                    t!("No difference found above the tolerance")
                 } else {
                     t!(
                         "{percent}% ({count} px) differ",
-                        percent = format!(
-                            "{:.2}",
+                        percent = format_decimal(
                             glint_model::num::nearest_f64(d.changed) / glint_model::num::nearest_f64(d.total.max(1))
-                                * 100.
+                                * 100.,
+                            2
                         ),
                         count = format_count(usize::try_from(d.changed).unwrap_or(usize::MAX))
                     )
                 };
-                let tone = if d.changed == 0 { t.success } else { t.destructive };
+                let tone = if d.identical {
+                    t.success
+                } else if d.changed == 0 {
+                    t.muted_foreground
+                } else {
+                    t.destructive
+                };
                 div()
                     .id("compare-picture-stats")
                     .role(Role::Status)
@@ -527,8 +649,18 @@ impl PicturesPane {
     fn toolbar(&self, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dims = {
             let [a, b] = self.dimensions();
-            let show = |d: Option<(u32, u32)>| d.map_or_else(|| "…".to_string(), |(w, h)| format!("{w} × {h}"));
+            let show = |d: Option<(u32, u32)>| d.map_or_else(|| "…".to_string(), |(w, h)| format_dimensions(w, h));
             i18n::join(&[show(a), show(b)], i18n::Separator::Dot)
+        };
+        // Of the picture's own pixels, as the preview counts it.
+        let percent = self.fitted().map_or_else(
+            || "…".into(),
+            |fitted| t!("{n}%", n = (self.zoom * fitted * 100.).round()),
+        );
+        let press = if self.is_reset() {
+            t!("Actual size")
+        } else {
+            t!("Reset zoom and pan")
         };
         row_start()
             .id("compare-pictures-toolbar")
@@ -561,10 +693,10 @@ impl PicturesPane {
                 Button::new("compare-zoom-reset")
                     .ghost()
                     .xsmall()
-                    .label(t!("{n}%", n = (self.zoom * 100.).round()))
-                    .tooltip(t!("Reset zoom and pan"))
-                    .accessibility_label(t!("Reset zoom and pan"))
-                    .on_click(cx.listener(|this, _, _, cx| this.reset_view(cx))),
+                    .label(percent)
+                    .tooltip(press.clone())
+                    .accessibility_label(press)
+                    .on_click(cx.listener(|this, _, _, cx| this.fit_or_actual(cx))),
             )
             .child(
                 Button::new("compare-zoom-in")
@@ -595,18 +727,19 @@ impl PicturesPane {
             (PictureMode::Side, a, b) => row()
                 .size_full()
                 .children([(0, a), (1, b)].map(|(n, image)| {
-                    let frame = Self::frame(t).when(n == 1, |this| this.border_l_1().border_color(t.border));
                     match image {
-                        Some(image) => frame
+                        Some(image) => Self::frame(t)
                             .id(("compare-picture", n))
                             .role(Role::Image)
                             .aria_label(base_name(&self.sides[n].path).to_string())
                             .test_support()
                             .child(self.picture(&image))
                             .into_any_element(),
-                        None => frame.child(self.missing(n, t)).into_any_element(),
+                        None => Self::frame(t).child(self.missing(n, t)).into_any_element(),
                     }
                 }))
+                // Over the two, as a border would make the second one's frame smaller, and its picture with it.
+                .child(div().absolute().inset_0().left(relative(0.5)).w(px(1.)).bg(t.border))
                 .into_any_element(),
             (PictureMode::Diff, _, _) => {
                 let frame = Self::frame(t);
@@ -632,7 +765,7 @@ impl PicturesPane {
             }
             (mode, Some(a), Some(b)) => {
                 let area = self.area.get().size;
-                let fraction = glint_model::num::nearest_f32(self.amount) / 100.;
+                let fraction = self.amount / 100.;
                 let second: AnyElement = if mode == PictureMode::Swipe {
                     // Only the part of the second picture right of the line shows; it stays where it would be whole.
                     let (full_w, full_h) = (area.width, area.height);
@@ -687,6 +820,7 @@ impl PicturesPane {
 impl Render for PicturesPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         release_returned(window);
+        self.density = window.scale_factor();
         let t = theme::tokens(cx).clone();
         let toolbar = self.toolbar(&t, cx);
         // Measures the space, so the swipe knows how wide the whole picture is.
@@ -697,6 +831,10 @@ impl Render for PicturesPane {
             div().relative().flex_1().min_h_0().w_full().child(measure).child(
                 div()
                     .size_full()
+                    .when(
+                        self.mode == PictureMode::Swipe && self.zoom <= 1.,
+                        Styled::cursor_col_resize,
+                    )
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         // Ctrl and the wheel zoom; so does the wheel once zoomed in.
                         if (event.modifiers.control || this.zoom > 1.)
@@ -709,11 +847,18 @@ impl Render for PicturesPane {
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             window.focus(&this.focus, cx);
-                            this.drag = Some((event.position, this.pan));
+                            this.swiping = this.takes_line(event.position.x);
+                            if this.swiping {
+                                this.swipe_to(event.position.x, cx);
+                            } else {
+                                this.drag = Some((event.position, this.pan));
+                            }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        if let (Some((start, pan)), true) = (this.drag, event.dragging()) {
+                        if this.swiping && event.dragging() {
+                            this.swipe_to(event.position.x, cx);
+                        } else if let (Some((start, pan)), true) = (this.drag, event.dragging()) {
                             this.pan = point(
                                 pan.x + (event.position.x - start.x),
                                 pan.y + (event.position.y - start.y),
@@ -725,6 +870,7 @@ impl Render for PicturesPane {
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| {
                             this.drag = None;
+                            this.swiping = false;
                         }),
                     )
                     .child(stage),

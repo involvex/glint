@@ -7,8 +7,10 @@ use super::*;
 use crate::explorer::fake::path_with_unit;
 use crate::platform::dragdrop::{DragEnd, DragError, DropEffect};
 use crate::testing;
+use glint_core::find::Engine;
 use glint_model::entries::{RawEntry, with_details};
 use glint_model::store::AppState;
+use gpui_kit::accesskit::Live;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::cell::RefCell;
@@ -30,12 +32,21 @@ enum Fail {
     Partway(String),
     /// Before finding anything, as the index failing does: nothing follows.
     AtOnce(String),
+    /// As core going away: it ends without a word.
+    Unsaid,
 }
 
 /// A source with a few drives and a corpus of names, answering at once.
 struct FakeSource {
     drives: Vec<String>,
     corpus: Vec<FileEntry>,
+    /// Close matches, each with the query it is one of: they are found when no name in the corpus has that.
+    close: Vec<(&'static str, FileEntry)>,
+    /// Who answers.
+    engine: Engine,
+    /// The searches answer once this is closed.
+    gate: Option<async_channel::Receiver<()>>,
+    keyboards: fn() -> Vec<Vec<String>>,
     open_answer: Result<Option<PathBuf>, SourceError>,
     dialog: bool,
     jump_answer: Result<bool, SourceError>,
@@ -57,6 +68,10 @@ impl FakeSource {
                 folder(r"D:\Work\Reports"),
                 file(r"C:\Users\me\notes.txt", 12),
             ],
+            close: Vec::new(),
+            engine: Engine::Index,
+            gate: None,
+            keyboards: Vec::new,
             open_answer: Ok(None),
             dialog: false,
             jump_answer: Ok(true),
@@ -64,6 +79,14 @@ impl FakeSource {
             fail: Rc::default(),
             drag_fails: false,
             log: Rc::default(),
+        }
+    }
+
+    /// For a person with an English and an Arabic keyboard.
+    fn with_two_keyboards() -> Self {
+        Self {
+            keyboards: testing::english_and_arabic,
+            ..Self::new()
         }
     }
 }
@@ -85,22 +108,26 @@ impl Source for FakeSource {
             return Box::pin(async move { Err(SourceError::Refused(refused)) });
         }
         let words = words_of(&query);
-        let matching: Vec<FileEntry> = self
+        let mut matching: Vec<FileEntry> = self
             .corpus
             .iter()
             .filter(|e| words.iter().all(|w| e.lower.contains(w.as_str())))
             .cloned()
             .collect();
+        let as_typed = matching.len();
+        if as_typed == 0 {
+            let close = self.close.iter().filter(|(of, _)| *of == query);
+            matching.extend(close.map(|(_, entry)| entry.clone()));
+        }
         let count = matching.len();
         let (sender, receiver) = async_channel::unbounded();
-        sender
-            .try_send(Found::Started {
-                engine: glint_core::find::Engine::Index,
-            })
-            .ok();
+        sender.try_send(Found::Started { engine: self.engine }).ok();
         let fail = self.fail.borrow().clone();
         if let Some(Fail::AtOnce(reason)) = fail {
             sender.try_send(Found::Error(reason)).ok();
+            return Box::pin(async move { Ok(receiver) });
+        }
+        if matches!(fail, Some(Fail::Unsaid)) {
             return Box::pin(async move { Ok(receiver) });
         }
         // As core: a search that found nothing sends no results, only its end.
@@ -117,14 +144,24 @@ impl Source for FakeSource {
                 count,
                 elapsed: 4.0,
                 limited: false,
-                fuzzy: false,
+                fuzzy: count > as_typed,
             })
             .ok();
-        Box::pin(async move { Ok(receiver) })
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.recv().await.ok();
+            }
+            Ok(receiver)
+        })
     }
 
     fn cancel(&self) {
         self.log.borrow_mut().cancelled += 1;
+    }
+
+    fn keyboards(&self) -> Vec<Vec<String>> {
+        (self.keyboards)()
     }
 
     fn open(&self, path: PathBuf) -> Fut<Result<Option<PathBuf>, SourceError>> {
@@ -286,6 +323,12 @@ impl Rig {
         })
     }
 
+    /// What has been searched for since this was last asked.
+    fn asked(&self) -> Vec<String> {
+        let asked = std::mem::take(&mut self.log.borrow_mut().asked);
+        asked.into_iter().map(|(_, query, _)| query).collect()
+    }
+
     fn events(&self) -> Vec<QuickSearchEvent> {
         self.events.borrow().clone()
     }
@@ -378,6 +421,123 @@ fn a_query_with_nothing_found_says_so_and_a_refused_one_says_why(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_name_is_found_with_the_arabic_keyboard_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, FakeSource::with_two_keyboards());
+    // The keys of "report", and then of " pdf". What was typed is looked for first.
+    rig.search("قثحخقف");
+    assert_eq!(rig.asked(), ["قثحخقف", "report"]);
+    assert_eq!(rig.rows(), ["report.pdf", "Reports", "annual report.docx"]);
+    assert_eq!(rig.role("Read as “report”"), Some(Role::Status));
+    assert_eq!(rig.role("index · 3 found in 4.0 ms"), Some(Role::Status));
+    // Its letters are the ones marked in the names.
+    assert_eq!(rig.view.read_with(&rig.visual, |quick, _| quick.words()), ["report"]);
+    rig.search(" حيب");
+    assert_eq!(rig.asked(), ["قثحخقف حيب", "report pdf"]);
+    assert_eq!(rig.rows(), ["report.pdf"]);
+    assert_eq!(rig.role("Read as “report pdf”"), Some(Role::Status));
+}
+
+#[gpui_kit::test]
+fn how_a_text_was_read_is_said_only_over_what_was_found_for_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let source = FakeSource::with_two_keyboards();
+    let fail = source.fail.clone();
+    let mut rig = rig(cx, false, source);
+    let line = "Read as “report”";
+    // Finds "report" by its Arabic keys, and leaves them selected to type over.
+    let read = |rig: &mut Rig| {
+        rig.press("ctrl-a");
+        rig.search("قثحخقف");
+        assert_eq!(rig.role(line), Some(Role::Status));
+        rig.asked();
+        rig.press("ctrl-a");
+    };
+    // The next text finds something as it is.
+    read(&mut rig);
+    rig.search("notes");
+    assert_eq!(rig.asked(), ["notes"]);
+    assert_eq!(rig.rows(), ["notes.txt"]);
+    assert!(!rig.has(line));
+    // It finds nothing, and neither does its other reading.
+    read(&mut rig);
+    rig.search("سسس");
+    assert_eq!(rig.asked(), ["سسس", "sss"]);
+    assert_eq!(rig.rows(), Vec::<String>::new());
+    assert_eq!(rig.role("index · 0 found in 4.0 ms"), Some(Role::Status));
+    assert!(!rig.has(line) && !rig.has("Read as “sss”"));
+    // The box is emptied.
+    read(&mut rig);
+    rig.press("backspace");
+    assert!(!rig.has(line));
+    // The search fails, which it says, and nothing else is looked for.
+    read(&mut rig);
+    *fail.borrow_mut() = Some(Fail::AtOnce("The index stopped answering".into()));
+    rig.search("سسس");
+    assert_eq!(rig.asked(), ["سسس"]);
+    assert_eq!(rig.role("The search failed"), Some(Role::Alert));
+    assert!(!rig.has(line));
+}
+
+#[gpui_kit::test]
+fn of_two_readings_the_one_that_fits_better_is_listed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut source = FakeSource::with_two_keyboards();
+    let names = [
+        "libtommath.dll",
+        "light.jpg",
+        "hibernate.txt",
+        "high tide.jpg",
+        "highway.jpg",
+        "my ghost.png",
+    ];
+    source.corpus = names.map(|name| file(&format!(r"C:\Pictures\{name}"), 1)).to_vec();
+    source.close = vec![("bost", file(r"C:\Pictures\boot.png", 1))];
+    let mut rig = rig(cx, false, source);
+    // The Arabic لا is one key, B, or two, G and H. One name is "light", and "libt" only starts one. As many as two
+    // start with "high", and one with "hib". None has "bost" in it, though one is close.
+    for (typed, readings, rows) in [
+        ("مهلاف", ["libt", "light"], ["light.jpg"].as_slice()),
+        ("اهلا", ["hib", "high"], &["highway.jpg", "high tide.jpg"]),
+        ("لاخسف", ["bost", "ghost"], &["my ghost.png"]),
+    ] {
+        rig.press("ctrl-a");
+        rig.search(typed);
+        assert_eq!(rig.asked(), [typed, readings[0], readings[1]]);
+        assert_eq!(rig.rows(), rows);
+        assert_eq!(rig.role(&format!("Read as “{}”", readings[1])), Some(Role::Status));
+    }
+}
+
+#[gpui_kit::test]
+fn a_window_that_is_put_away_looks_for_no_other_reading(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut source = FakeSource::with_two_keyboards();
+    let (closing, gate) = async_channel::bounded(1);
+    source.gate = Some(gate);
+    let mut rig = rig(cx, false, source);
+    rig.search("قثحخقف");
+    assert!(rig.has("Searching…"));
+    rig.press("escape");
+    // The search for what was typed ends now.
+    drop(closing);
+    rig.settle();
+    assert_eq!(rig.asked(), ["قثحخقف"]);
+    assert_eq!(rig.role("index · 0 found in 4.0 ms"), Some(Role::Status));
+}
+
+#[gpui_kit::test]
+fn fd_looks_for_what_was_typed_and_nothing_else(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut source = FakeSource::with_two_keyboards();
+    source.engine = Engine::Fd;
+    let mut rig = rig(cx, false, source);
+    rig.search("قثحخقف");
+    assert_eq!(rig.asked(), ["قثحخقف"]);
+    assert_eq!(rig.role("fd · 0 found in 4.0 ms"), Some(Role::Status));
+}
+
+#[gpui_kit::test]
 fn a_search_that_fails_partway_says_so_under_what_it_found(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let source = FakeSource::new();
@@ -426,6 +586,20 @@ fn a_search_that_fails_before_finding_anything_lists_nothing_of_the_last_one(cx:
         rig.description("The search failed").as_deref(),
         Some("The index stopped answering")
     );
+}
+
+#[gpui_kit::test]
+fn a_search_that_ends_without_a_word_lists_nothing_of_the_last_one(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let source = FakeSource::new();
+    let fail = source.fail.clone();
+    let mut rig = rig(cx, false, source);
+    rig.search("report");
+    fail.replace(Some(Fail::Unsaid));
+    rig.press("ctrl-a");
+    rig.search("notes");
+    assert_eq!(rig.rows(), Vec::<String>::new());
+    assert!(rig.has("Nothing found"));
 }
 
 #[gpui_kit::test]
@@ -479,6 +653,8 @@ fn the_arrows_move_the_highlight_and_stop_at_the_ends(cx: &mut TestAppContext) {
     rig.press("down");
     rig.press("down");
     assert_eq!(selected(&mut rig), Some(2), "Down stops at the last result");
+    let told = testing::by_id(&mut rig.visual, ("quick-search-row", 2_usize));
+    assert_eq!((told.selected(), told.live()), (Some(true), Some(Live::Polite)));
     rig.press("up");
     assert_eq!(selected(&mut rig), Some(1));
     rig.press("up");
@@ -499,6 +675,73 @@ fn enter_opens_a_file_with_its_app_and_puts_the_window_away(cx: &mut TestAppCont
         [PathBuf::from(r"C:\Users\me\Documents\report.pdf")]
     );
     assert_eq!(rig.events(), [QuickSearchEvent::Hide]);
+}
+
+/// The results of the text typed before are still listed then. Enter waits for those of the present one.
+#[gpui_kit::test]
+fn enter_right_after_typing_opens_what_was_typed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, FakeSource::new());
+    rig.search("report");
+    rig.press("ctrl-a");
+    rig.type_text("notes");
+    rig.press("enter");
+    assert_eq!(rig.log.borrow().opened, Vec::<PathBuf>::new());
+    rig.wait(150);
+    assert_eq!(rig.log.borrow().opened, [PathBuf::from(r"C:\Users\me\notes.txt")]);
+    assert_eq!(rig.events(), [QuickSearchEvent::Hide]);
+}
+
+/// Emptying the box takes the results away, so the same text typed again is not answered yet either.
+#[gpui_kit::test]
+fn enter_right_after_typing_the_same_text_again_opens_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, FakeSource::new());
+    rig.search("notes");
+    rig.press("ctrl-a");
+    rig.press("backspace");
+    rig.type_text("notes");
+    rig.press("enter");
+    rig.wait(150);
+    assert_eq!(rig.log.borrow().opened, [PathBuf::from(r"C:\Users\me\notes.txt")]);
+}
+
+/// A close match, or a name for another reading of the keys, may not be what was meant: it is shown first.
+#[gpui_kit::test]
+fn enter_before_the_answer_opens_no_guess_unseen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut source = FakeSource::with_two_keyboards();
+    let setup = r"C:\x\setup.exe";
+    source.close = vec![("setpu", file(setup, 1))];
+    let mut rig = rig(cx, false, source);
+    for typed in ["setpu", "ىخفثس"] {
+        rig.press("ctrl-a");
+        rig.type_text(typed);
+        rig.press("enter");
+        rig.wait(150);
+        assert_eq!(rig.rows().len(), 1, "{typed}");
+        assert_eq!(rig.log.borrow().opened, Vec::<PathBuf>::new(), "{typed}");
+    }
+    rig.press("enter");
+    assert_eq!(rig.log.borrow().opened, [PathBuf::from(r"C:\Users\me\notes.txt")]);
+}
+
+/// What fd comes to first needn't be the best: it is shown, and Enter opens it from then on.
+#[gpui_kit::test]
+fn enter_before_fd_has_answered_opens_nothing_unseen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut source = FakeSource::new();
+    source.engine = Engine::Fd;
+    let mut rig = rig(cx, false, source);
+    rig.search("report");
+    rig.press("ctrl-a");
+    rig.type_text("notes");
+    rig.press("enter");
+    rig.wait(150);
+    assert_eq!(rig.rows().len(), 1);
+    assert_eq!(rig.log.borrow().opened, Vec::<PathBuf>::new());
+    rig.press("enter");
+    assert_eq!(rig.log.borrow().opened, [PathBuf::from(r"C:\Users\me\notes.txt")]);
 }
 
 #[gpui_kit::test]
@@ -902,6 +1145,48 @@ fn summoning_again_selects_the_last_query_to_type_over(cx: &mut TestAppContext) 
     assert_eq!(rig.rows(), ["notes.txt"]);
 }
 
+/// It said what it had found the last time, hours later too.
+#[gpui_kit::test]
+fn summoning_again_looks_the_last_query_up_again_where_the_index_answers(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for (engine, asked, rows) in [
+        (Engine::Index, ["notes"].as_slice(), ["notes.pdf"]),
+        // fd would read every drive for it.
+        (Engine::Fd, &[], ["notes.txt"]),
+    ] {
+        let source = |corpus| FakeSource {
+            corpus,
+            engine,
+            ..FakeSource::new()
+        };
+        let mut rig = rig(cx, false, source(vec![file(r"C:\notes.txt", 12)]));
+        rig.search("notes");
+        assert_eq!(rig.rows(), ["notes.txt"]);
+        rig.press("escape");
+        rig.visual.deactivate_window();
+        // While it is away, one file goes and another comes.
+        let later = source(vec![file(r"C:\notes.pdf", 12)]);
+        rig.log = later.log.clone();
+        rig.visual.update(|window, cx| {
+            rig.view.update(cx, |quick, cx| {
+                quick.source = Rc::new(later);
+                quick.shown(window, cx);
+            });
+            window.activate_window();
+        });
+        rig.settle();
+        assert_eq!(
+            rig.rows(),
+            ["notes.txt"],
+            "what it showed stays until there is an answer"
+        );
+        rig.wait(150);
+        assert_eq!(rig.asked(), asked);
+        assert_eq!(rig.rows(), rows);
+        assert_eq!(rig.value(), "notes");
+    }
+}
+
 #[gpui_kit::test]
 fn a_long_list_draws_only_the_rows_in_view_and_the_arrows_scroll_to_the_highlight(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -925,6 +1210,16 @@ fn a_long_list_draws_only_the_rows_in_view_and_the_arrows_scroll_to_the_highligh
     assert!(!rig.rows().contains(&"note-000.txt".to_string()));
     let total = rig.view.read_with(&rig.visual, |quick, _| quick.found.len());
     assert_eq!(total, 100);
+    // Summoned again, it searches again and highlights the first row, which Enter opens: that one is in view.
+    rig.press("escape");
+    rig.visual.deactivate_window();
+    rig.visual.update(|window, cx| {
+        rig.view.update(cx, |quick, cx| quick.shown(window, cx));
+        window.activate_window();
+    });
+    rig.wait(150);
+    assert_eq!(rig.view.read_with(&rig.visual, |quick, _| quick.active_row()), 0);
+    assert_eq!(rig.rows()[0], "note-000.txt");
 }
 
 #[test]

@@ -1,13 +1,14 @@
 //! Text in whatever encoding it was saved in. UTF-8, UTF-16 and UTF-32 (by their byte order marks, or
-//! UTF-16's zero bytes) are read as they are; anything else is an older encoding, which Firefox's detector
-//! (chardetng) guesses, with this PC's own code page as the hint (Arabic Windows-1256 on an Arabic
-//! Windows, Cyrillic on a Russian one), and `encoding_rs` decodes. Convert to UTF-8 rewrites such files.
+//! UTF-16's zero bytes) are read as they are, UTF-8 also with a broken letter in it; anything else is an older
+//! encoding, which Firefox's detector (chardetng) guesses, with this PC's own code page as the hint (Arabic
+//! Windows-1256 on an Arabic Windows, Cyrillic on a Russian one), and `encoding_rs` decodes. Convert to UTF-8
+//! rewrites such files.
 
 use crate::actions::{self, Job, Output, Progress, Report};
 use crate::host::async_runtime::{JoinError, spawn_blocking};
 use crate::host::ipc::Channel;
 use crate::{fsx, said};
-use encoding_rs::{CoderResult, Encoding};
+use encoding_rs::{CoderResult, Decoder, Encoding};
 use glint_model::english;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -94,7 +95,8 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Decoded {
         return text(valid.to_owned(), "UTF-8", false);
     }
     let encoding = guess(bytes, truncated);
-    text(text_in(encoding, bytes, truncated), encoding.name(), true)
+    let is_older = encoding != encoding_rs::UTF_8;
+    text(text_in(encoding, bytes, truncated), encoding.name(), is_older)
 }
 
 /// Decodes `bytes` as `label` says (an encoding's name), for choosing another than the guess. None for a name that
@@ -118,13 +120,32 @@ pub fn decode_as(bytes: &[u8], label: &str, truncated: bool) -> Option<String> {
 fn text_in(encoding: &'static Encoding, bytes: &[u8], truncated: bool) -> String {
     let mut decoder = encoding.new_decoder_without_bom_handling();
     let mut text = String::with_capacity(bytes.len());
+    // A character that isn't all there is only written, as one that couldn't be read, at the text's own end.
+    read_on(&mut decoder, bytes, !truncated, &mut text);
+    text
+}
+
+/// Where `places` are in the text that `bytes` are in the encoding `label` ([`decode`]). They are counted in the bytes
+/// and in order, and one within a character is where that begins. None when one is past the end.
+pub(crate) fn places_in_text(bytes: &[u8], label: &str, places: impl Iterator<Item = usize>) -> Option<Vec<usize>> {
+    let mut decoder = Encoding::for_label(label.as_bytes())?.new_decoder_with_bom_removal();
+    let (mut text, mut from) = (String::new(), 0);
+    let in_text = places.map(|place| {
+        read_on(&mut decoder, bytes.get(from..place)?, false, &mut text);
+        from = place;
+        Some(text.len())
+    });
+    in_text.collect()
+}
+
+/// Adds to `text` what `decoder` reads `bytes` as, which are the text's `last` ones or not.
+fn read_on(decoder: &mut Decoder, bytes: &[u8], last: bool, text: &mut String) {
     let mut rest = bytes;
     loop {
-        // A character that isn't all there is only written, as one that couldn't be read, at the text's own end.
-        let (result, read, _) = decoder.decode_to_string(rest, &mut text, !truncated);
+        let (result, read, _) = decoder.decode_to_string(rest, text, last);
         rest = &rest[read..];
         match result {
-            CoderResult::InputEmpty => return text,
+            CoderResult::InputEmpty => return,
             // The worst case is None past what memory can hold.
             CoderResult::OutputFull => text.reserve(decoder.max_utf8_buffer_length(rest.len()).unwrap_or(usize::MAX)),
         }
@@ -172,7 +193,8 @@ fn utf16_without_bom(head: &[u8]) -> Option<&'static Encoding> {
     }
 }
 
-/// chardetng's guess for an older encoding, hinted by this PC's code page.
+/// The encoding of `bytes`, which aren't all UTF-8: that one if most of what they have beyond ASCII is, or else chardetng's
+/// guess for an older encoding, hinted by this PC's code page.
 fn guess(bytes: &[u8], truncated: bool) -> &'static Encoding {
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     // ASCII says nothing of it, and a long log may begin with more of that than is looked at. The character before the
@@ -180,8 +202,22 @@ fn guess(bytes: &[u8], truncated: bool) -> &'static Encoding {
     let from = Encoding::ascii_valid_up_to(bytes).saturating_sub(1);
     let rest = &bytes[from..];
     let look = &rest[..rest.len().min(LOOK)];
+    if is_nearly_utf8(look) {
+        return encoding_rs::UTF_8;
+    }
     detector.feed(look, !truncated && look.len() == rest.len());
     detector.guess(region_hint(), chardetng::Utf8Detection::Deny)
+}
+
+/// Whether more of the letters beyond ASCII in `bytes` can be read in UTF-8 than not. In an older encoding hardly any can;
+/// in UTF-8 one is broken where a text was cut within it, or two were put together.
+fn is_nearly_utf8(bytes: &[u8]) -> bool {
+    let (mut good, mut broken) = (0, 0);
+    for part in bytes.utf8_chunks() {
+        good += part.valid().chars().filter(|letter| !letter.is_ascii()).count();
+        broken += usize::from(!part.invalid().is_empty());
+    }
+    good > broken
 }
 
 /// A country domain chardetng takes as the region's hint, from Windows' code page for programs that
@@ -204,6 +240,39 @@ fn region_hint() -> Option<&'static [u8]> {
         1258 => b"vn",
         _ => return None,
     })
+}
+
+/// What is written in base64 in `text`. In XML its lines end in a line break, or in one written as `&#xA;`. None when
+/// anything else is in it.
+pub(crate) fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    // What was read and isn't a whole byte yet, and how many bits of it there are.
+    let (mut read, mut bits) = (0_u32, 0_u32);
+    let mut text = text.iter().copied();
+    while let Some(letter) = text.next() {
+        let value = match letter {
+            b'A'..=b'Z' => letter - b'A',
+            b'a'..=b'z' => letter - b'a' + 26,
+            b'0'..=b'9' => letter - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'&' => {
+                text.by_ref().find(|letter| *letter == b';')?;
+                continue;
+            }
+            _ if letter.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        read = (read << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            let [.., byte] = (read >> bits).to_be_bytes();
+            bytes.push(byte);
+        }
+    }
+    Some(bytes)
 }
 
 /// Why a conversion to UTF-8 couldn't start.
@@ -352,6 +421,15 @@ mod tests {
         assert!(decode_as(&bytes, "no-such-encoding", false).is_none());
     }
 
+    #[test]
+    fn places_in_the_bytes_are_found_in_the_text() {
+        // Two bytes for each of the two Chinese characters, which are three in UTF-8.
+        let (bytes, _, _) = encoding_rs::GBK.encode("中a文b");
+        let places = |places: &[usize]| places_in_text(&bytes, "GBK", places.iter().copied());
+        assert_eq!(places(&[0, 1, 2, 3, 3, 4, 5, 6]), Some(vec![0, 0, 3, 4, 4, 4, 7, 8]));
+        assert_eq!(places(&[2, 7]), None, "past the end");
+    }
+
     /// Characters of one to four bytes in UTF-8, the last one a pair of surrogates in UTF-16.
     const MIXED: &str = "a é 汉 𐐷 مرحبا";
 
@@ -405,6 +483,23 @@ mod tests {
         // With its mark a UTF-16 file is told by two bytes, and a third is half a character.
         let decoded = decode(&[0xFF, 0xFE, b'a'], true);
         assert_eq!((decoded.encoding, decoded.text.as_str()), ("UTF-16LE", ""));
+    }
+
+    /// Bug: all of it was read as an older encoding, in which each letter beyond ASCII is two wrong ones.
+    #[test]
+    fn a_broken_letter_leaves_the_rest_of_a_text_in_utf_8() {
+        let mut log = "Grüße aus München\n".repeat(3).into_bytes();
+        log.extend_from_slice(b"M\xc3, cut within a letter");
+        let read = decode(&log, false);
+        assert_eq!((read.encoding, read.guessed), ("UTF-8", false));
+        assert!(
+            read.text.ends_with("München\nM\u{fffd}, cut within a letter"),
+            "{}",
+            read.text
+        );
+        // Two bytes that are a letter of UTF-8 come by chance in an older encoding.
+        let (bytes, _, _) = encoding_rs::WINDOWS_1252.encode("Größe: Ã¤ für München");
+        assert_eq!(decode(&bytes, false).encoding, "windows-1252");
     }
 
     #[test]

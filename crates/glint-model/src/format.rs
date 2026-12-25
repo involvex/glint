@@ -1,11 +1,11 @@
 //! Sizes, dates, times and durations as people read them, in their own locale.
 //!
 //! Dates and times use Windows' own formatting (`GetDateFormatEx` and `GetTimeFormatEx`) for the user's locale.
-//! Whole numbers are grouped here with the separator and grouping Windows gives the locale, because they are drawn
-//! for every row of every frame and asking Windows each time cost eight calls. The public functions use the
+//! Numbers are written here with the grouping and the marks Windows gives the locale, because they are drawn for
+//! every row of every frame and asking Windows each time cost eight calls. The public functions use the
 //! user's locale. The `_in` functions take a locale name such as "en-US", or `None` for the user's locale, so tests
-//! don't depend on this PC's settings. Whole numbers are grouped as in English until the window calls
-//! [`use_windows_grouping`] at start, as the language is English until it calls `i18n::set_current`: a test that
+//! don't depend on this PC's settings. Numbers are written as in English until the window calls
+//! [`use_windows_numbers`] at start, as the language is English until it calls `i18n::set_current`: a test that
 //! reads "1,234" passes on a Windows that writes "1.234".
 //!
 //! Dates are local time. "Today" and "Yesterday" are judged against local midnight. Those two words, [`plural`]'s
@@ -13,14 +13,15 @@
 
 use crate::cut::Cut;
 use crate::num::{nearest_f64, saturating_u64};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::i18n::{Language, count_text, fill};
+use crate::i18n::{Language, count_text, fill, from_its_side};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use glint_win::locale::{DatePicture, Locale, Moment, Seconds, Setting};
 
@@ -30,23 +31,69 @@ const MINUTE: i64 = 60_000;
 /// How many formatted dates a cache holds before it is cleared.
 const MAX_CACHE_SIZE: usize = 4096;
 
-/// 1536 becomes "1.5 KB", and 12345678 becomes "12 MB". Plain bytes stay whole: "512 B".
+/// 1536 becomes "1.5 KB", or "1,5 KB" where Windows' region has a decimal comma, and 12345678 becomes "12 MB". Plain
+/// bytes stay whole: "512 B".
 // A value of 10 or more in its unit is rounded to a whole number: 12345678 gives "12 MB", not "11.8 MB".
 #[must_use]
 pub fn format_size(bytes: u64) -> String {
-    in_order(format_size_in(bytes, None), crate::i18n::current())
+    measured(format_size_in(bytes, None))
+}
+
+/// `text`, a number and its unit, as the interface's language writes one.
+fn measured(text: String) -> String {
+    let language = crate::i18n::current();
+    in_order(with_its_unit(text, language), language)
+}
+
+/// `text`, a number and its unit, with the unit in the letters of `language`: "1.5 KB" is "1.5 КБ" in Russian, as Windows
+/// writes it there and as the translated sentences around it do.
+fn with_its_unit(text: String, language: Language) -> String {
+    const RUSSIAN: [(&str, &str); 8] = [
+        (" B", " Б"),
+        (" KB", " КБ"),
+        (" MB", " МБ"),
+        (" GB", " ГБ"),
+        (" TB", " ТБ"),
+        (" PB", " ПБ"),
+        (" ms", " мс"),
+        (" s", " с"),
+    ];
+    if language != Language::Ru {
+        return text;
+    }
+    let own = RUSSIAN.iter().find_map(|(latin, own)| {
+        let number = text.strip_suffix(latin)?;
+        Some(format!("{number}{own}"))
+    });
+    own.unwrap_or(text)
 }
 
 /// `text`, a number and its unit or a time ("1.5 KB", "9:31 PM"), in that order in every language: in one that is written
 /// right to left it is a left-to-right part of its own (LRE … PDF), as beside Arabic words the bidirectional algorithm
 /// sets the number apart from the letters after it. A time in Arabic's own letters is left as it is. An accessible name
 /// has none of these controls: GPUI's `aria_label` leaves them out.
-fn in_order(text: String, language: Language) -> String {
-    if crate::i18n::is_rtl(language) && text.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+#[must_use]
+pub fn in_order(text: String, language: Language) -> String {
+    if text.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+        from_the_left(text, language)
+    } else {
+        text
+    }
+}
+
+/// `text`, which is read from the left in every language, as a part of a line in this one.
+fn from_the_left(text: String, language: Language) -> String {
+    if crate::i18n::is_rtl(language) {
         format!("\u{202A}{text}\u{202C}")
     } else {
         text
     }
+}
+
+/// How wide and how high a picture is, "1920 × 1080", in that order beside Arabic words too.
+#[must_use]
+pub fn format_dimensions(width: impl Display, height: impl Display) -> String {
+    from_the_left(format!("{width} × {height}"), crate::i18n::current())
 }
 
 // Every visible row and tile calls this on every frame, so it makes one allocation (the text) and no call into
@@ -71,12 +118,7 @@ fn format_size_in(bytes: u64, locale: Option<&str>) -> String {
     if whole < 10 << shift {
         // The nearest tenth, taking the larger when two are equally near.
         let tenths = u64::try_from((whole * 10 + half) >> shift).unwrap_or(u64::MAX);
-        let decimal = if crate::i18n::current() == Language::PtBr {
-            ','
-        } else {
-            '.'
-        };
-        let _ = write!(text, "{}{decimal}{}", tenths / 10, tenths % 10);
+        let _ = write!(text, "{}{}{}", tenths / 10, decimal_mark(locale), tenths % 10);
     } else {
         // Halves go up.
         let rounded = u64::try_from((whole + half) >> shift).unwrap_or(u64::MAX);
@@ -88,13 +130,22 @@ fn format_size_in(bytes: u64, locale: Option<&str>) -> String {
     text
 }
 
-/// Whether whole numbers are grouped as Windows' region settings say ([`use_windows_grouping`]).
-static WINDOWS_GROUPING: AtomicBool = AtomicBool::new(false);
+/// What goes before a number's decimals. It comes from the settings that give whole numbers their groups, so one mark
+/// never stands for both: "1.023 KB" goes with "1,5 KB", and "1,023 KB" with "1.5 KB".
+fn decimal_mark(locale: Option<&str>) -> Cow<'static, str> {
+    match locale {
+        None => Cow::Borrowed(DigitGroups::user().decimal.as_str()),
+        Some(_) => Cow::Owned(DigitGroups::read(locale).decimal),
+    }
+}
 
-/// From now on, whole numbers are grouped as Windows' region settings say ("1.234" in pt-BR) and not as in English.
+/// Whether numbers are written as Windows' region settings say ([`use_windows_numbers`]).
+static WINDOWS_NUMBERS: AtomicBool = AtomicBool::new(false);
+
+/// From now on, numbers are written as Windows' region settings say ("1.234" and "1,5" in pt-BR) and not as in English.
 /// The window calls it once at start, before its first frame. Tests never do, so they read the same on every PC.
-pub fn use_windows_grouping() {
-    WINDOWS_GROUPING.store(true, Ordering::Relaxed);
+pub fn use_windows_numbers() {
+    WINDOWS_NUMBERS.store(true, Ordering::Relaxed);
 }
 
 /// A count in the user's own grouping: 1234 becomes "1,234" in en-US.
@@ -161,34 +212,49 @@ fn plural_sentence_in(
         .into_iter()
         .chain(vars.iter().copied())
         .collect();
-    fill(count_text(language, n, one, other), &vars).into_owned()
+    from_its_side(language, fill(language, count_text(language, n, one, other), &vars)).into_owned()
 }
 
 /// 0.42 becomes "0.4 ms", 12.3 becomes "12 ms", 1234 becomes "1.23 s".
 #[must_use]
 pub fn format_duration(ms: f64) -> String {
-    let decimal = |number, digits| {
-        let value = fixed(number, digits);
-        if crate::i18n::current() == Language::PtBr {
-            value.replace('.', ",")
-        } else {
-            value
-        }
-    };
-    let text = if ms < 10.0 {
-        format!("{} ms", decimal(ms, 1))
+    measured(format_duration_in(ms, None))
+}
+
+fn format_duration_in(ms: f64, locale: Option<&str>) -> String {
+    if ms < 10.0 {
+        format!("{} ms", format_decimal_in(ms, 1, locale))
     } else if ms < 1000.0 {
         format!("{} ms", ms.round())
     } else {
-        format!("{} s", decimal(ms / 1000.0, 2))
-    };
-    in_order(text, crate::i18n::current())
+        format!("{} s", format_decimal_in(ms / 1000.0, 2, locale))
+    }
 }
 
-/// `x`, which is 0 or more, with `digits` decimals. An exact half rounds up (0.25 becomes "0.3"), where `format!`
-/// alone rounds it to the even digit.
+/// `x`, which is 0 or more, with `digits` decimals: 3.16 with one becomes "3.2", or "3,2" where Windows' region has a
+/// decimal comma. For a number whose unit is in the sentence around it, such as a percentage.
 #[must_use]
-pub fn fixed(x: f64, digits: usize) -> String {
+pub fn format_decimal(x: f64, digits: usize) -> String {
+    format_decimal_in(x, digits, None)
+}
+
+fn format_decimal_in(x: f64, digits: usize, locale: Option<&str>) -> String {
+    fixed(x, digits).replace('.', &decimal_mark(locale))
+}
+
+/// `x` with the decimals it has: 48 becomes "48", and 44.1 becomes "44.1" or "44,1".
+#[must_use]
+pub fn format_number(x: f64) -> String {
+    format_number_in(x, None)
+}
+
+fn format_number_in(x: f64, locale: Option<&str>) -> String {
+    number_text(x).replace('.', &decimal_mark(locale))
+}
+
+/// `x`, which is 0 or more, with `digits` decimals after a point. An exact half rounds up (0.25 becomes "0.3"), where
+/// `format!` alone rounds it to the even digit.
+fn fixed(x: f64, digits: usize) -> String {
     // Only the odd multiples of this are exactly halfway between two answers.
     let half = 0.5f64.powi(i32::try_from(digits).unwrap_or(i32::MAX).saturating_add(1));
     let x = if ((x / half) % 2.0).total_cmp(&1.0).is_eq() {
@@ -496,6 +562,41 @@ fn local_datetime(ms: i64) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
 }
 
+/// The day that is `day` after 1970-01-01 ([`crate::calendar`]) as a date: "Oct 3, 2026". Empty for a day no calendar has.
+#[must_use]
+pub fn format_day_number(day: i64, language: Language) -> String {
+    let (year, month, day) = crate::calendar::civil_from_days(day);
+    let date = i32::try_from(year)
+        .ok()
+        .and_then(|year| NaiveDate::from_ymd_opt(year, month, day));
+    format_day_of(date, language)
+}
+
+/// The day that is written `2026-10-03` as a date: "Oct 3, 2026". Empty for what isn't one.
+#[must_use]
+pub fn format_day_text(day: &str, language: Language) -> String {
+    format_day_of(NaiveDate::parse_from_str(day, "%Y-%m-%d").ok(), language)
+}
+
+/// `date` as it is written of a day long ago. Empty for none.
+fn format_day_of(date: Option<NaiveDate>, language: Language) -> String {
+    let Some(date) = date.and_then(midnight_of).and_then(local_datetime) else {
+        return String::new();
+    };
+    with_cache(|cache| in_order(day_cached(cache, &date).clone(), language))
+}
+
+/// The day it is where the person is, counted from 1970-01-01 ([`crate::calendar`]).
+#[must_use]
+pub fn today() -> i64 {
+    let today = Local::now().date_naive();
+    crate::calendar::days_from_civil(
+        i64::from(today.year()),
+        i64::from(today.month()),
+        i64::from(today.day()),
+    )
+}
+
 /// Unix milliseconds of local midnight at the start of the day `ms` falls in. Where a daylight-saving change
 /// skips midnight, this uses 1 AM, which is what JavaScript's setHours(0) does too.
 fn local_midnight(ms: i64) -> i64 {
@@ -568,10 +669,11 @@ fn grouping_code(spec: &str) -> u32 {
     if code == 0 { 3 } else { code }
 }
 
-/// How a locale groups the digits of whole numbers: the separator and the parsed group sizes, nearest the end
-/// first.
+/// How a locale writes numbers: the separator and the parsed sizes of a whole number's digit groups, nearest the end
+/// first, and the mark before decimals.
 struct DigitGroups {
     separator: String,
+    decimal: String,
     #[cfg(test)]
     grouping: u32,
     sizes: [usize; 10],
@@ -592,6 +694,7 @@ impl DigitGroups {
         sizes[..count].reverse();
         DigitGroups {
             separator,
+            decimal: ".".to_owned(),
             #[cfg(test)]
             grouping,
             sizes,
@@ -605,16 +708,20 @@ impl DigitGroups {
         let separator = locale
             .setting(Setting::DigitSeparator)
             .unwrap_or_else(|_| ",".to_owned());
-        DigitGroups::from_code(separator, grouping)
+        let groups = DigitGroups::from_code(separator, grouping);
+        match locale.setting(Setting::DecimalMark) {
+            Ok(decimal) => DigitGroups { decimal, ..groups },
+            Err(_) => groups,
+        }
     }
 
-    /// The user's grouping, read once per run, after [`use_windows_grouping`]. A change to the region settings shows
-    /// from Glint's next start. Before it, English's ("1,234").
+    /// The user's settings, read once per run, after [`use_windows_numbers`]. A change to the region settings shows
+    /// from Glint's next start. Before it, English's ("1,234", "1.5").
     fn user() -> &'static DigitGroups {
         // Windows reports the region settings once per run, so one value serves every call.
         static USER: OnceLock<DigitGroups> = OnceLock::new();
         static ENGLISH: OnceLock<DigitGroups> = OnceLock::new();
-        if WINDOWS_GROUPING.load(Ordering::Relaxed) {
+        if WINDOWS_NUMBERS.load(Ordering::Relaxed) {
             USER.get_or_init(|| DigitGroups::read(None))
         } else {
             ENGLISH.get_or_init(|| DigitGroups::from_code(",".to_owned(), 3))
@@ -750,6 +857,10 @@ fn short_picture(long: &str) -> String {
         }
         if after < chars.len() {
             chars.drain(start..after);
+            // Between two texts, as in Thai, it leaves their quotation marks side by side, and those say that there is one.
+            if start > 0 && chars[start - 1] == '\'' && chars[start] == '\'' {
+                chars.drain(start - 1..=start);
+            }
         } else {
             // The weekday ends the picture: drop the separator before it instead.
             let mut before = start;

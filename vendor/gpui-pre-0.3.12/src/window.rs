@@ -1046,6 +1046,8 @@ pub(crate) struct DeferredDraw {
 
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
+    /// Where the element with the focus is, once this frame has laid it out.
+    pub(crate) focused_bounds: Option<Bounds<Pixels>>,
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
@@ -1102,6 +1104,7 @@ impl Frame {
     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
         Frame {
             focus: None,
+            focused_bounds: None,
             window_active: false,
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
@@ -1143,6 +1146,7 @@ impl Frame {
         self.deferred_draws.clear();
         self.tab_stops.clear();
         self.focus = None;
+        self.focused_bounds = None;
 
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -1222,6 +1226,13 @@ enum InputModality {
     Touch,
 }
 
+/// Glint: the clicks in a row that went to one thing, by the platform's count of them ([`Window::clicks_on`]).
+struct ClicksOn {
+    id: ElementId,
+    first: usize,
+    last: usize,
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1275,6 +1286,8 @@ pub struct Window {
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    /// Glint: what the platform's series of clicks went to, as far as anything asked ([`Window::clicks_on`]).
+    clicks_on: SmallVec<[ClicksOn; 1]>,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -2381,14 +2394,7 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move || {
                 handle
-                    .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                                return Some(*area);
-                            }
-                        }
-                        None
-                    })
+                    .update(&mut cx, |_, window, _cx| window.window_control_at_mouse())
                     .with_context(|| {
                         format!(
                             "hit-testing window controls for window {:?}",
@@ -2516,6 +2522,7 @@ impl Window {
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
             mouse_position,
+            clicks_on: SmallVec::new(),
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -3664,7 +3671,7 @@ impl Window {
     }
 
     #[inline]
-    fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
+    pub(crate) fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
         let left = round_to_device_pixel(bounds.left().0, scale_factor);
         let top = round_to_device_pixel(bounds.top().0, scale_factor);
@@ -3702,9 +3709,15 @@ impl Window {
     }
 
     #[inline]
-    fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
+    pub(crate) fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
+        let bounds = self.content_mask().bounds;
         ContentMask {
-            bounds: self.cover_bounds(self.content_mask().bounds),
+            // Nothing is seen through a mask without an area: taken to whole pixels, it let a line of them through.
+            bounds: if bounds.is_empty() {
+                Bounds::default()
+            } else {
+                self.cover_bounds(bounds)
+            },
         }
     }
 
@@ -3739,6 +3752,25 @@ impl Window {
     /// The position of the mouse relative to the window.
     pub fn mouse_position(&self) -> Point<Pixels> {
         self.mouse_position
+    }
+
+    /// Glint: how many clicks in a row went to what is called `id`, up to the one that the platform counts as `click`.
+    /// The platform counts by the time and the place alone, so the click before may have gone to something that is
+    /// no longer there, such as the button of a dialog that it closed. What acts on a double click asks this at
+    /// every click on it, the first one too.
+    pub fn clicks_on(&mut self, id: impl Into<ElementId>, click: usize) -> usize {
+        let id = id.into();
+        let known = self.clicks_on.iter().position(|clicks| clicks.id == id);
+        let ix = known.unwrap_or_else(|| {
+            self.clicks_on.push(ClicksOn { id, first: click, last: click });
+            self.clicks_on.len() - 1
+        });
+        let clicks = &mut self.clicks_on[ix];
+        if !(clicks.first..=clicks.last + 1).contains(&click) {
+            clicks.first = click;
+        }
+        clicks.last = click;
+        click + 1 - clicks.first
     }
 
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
@@ -4464,6 +4496,7 @@ impl Window {
 
         if reused_subtree.contains_focus() {
             self.next_frame.focus = self.focus;
+            self.next_frame.focused_bounds = self.rendered_frame.focused_bounds;
         }
 
         self.next_frame.deferred_draws.extend(
@@ -4736,6 +4769,44 @@ impl Window {
         }
         self.paint_transform = previous;
         result
+    }
+
+    /// Glint: runs `f`, which lays out, prepaints or paints something, as in a window of its own that lies at `place`
+    /// and is drawn `times` as large: its corner is at zero, its viewport is `place.size / times`, and its text and
+    /// pictures are made as large as they are seen, so that they are as sharp as any. Call it around an element's
+    /// prepaint as well as its paint, with the same `place`. For what is only looked at: a hitbox made in it is
+    /// where it would be in that other window.
+    pub fn with_window_in_small<R>(
+        &mut self,
+        place: Bounds<Pixels>,
+        times: f32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+
+        let own = |length: Pixels| Pixels(length.0 / times);
+        let mask = self.content_mask().bounds;
+        let room = place.size.map(own);
+        let whole = Bounds {
+            origin: Point::default(),
+            size: room,
+        };
+        let seen = Bounds {
+            origin: (mask.origin - place.origin).map(own),
+            size: mask.size.map(own),
+        };
+        let before = (self.scale_factor, self.viewport_size);
+        self.with_paint_transform(Some(PaintTransform::moved(place.origin)), |window| {
+            window.scale_factor = before.0 * times;
+            window.viewport_size = room;
+            window.content_mask_stack.push(ContentMask {
+                bounds: seen.intersect(&whole),
+            });
+            let result = f(window);
+            window.content_mask_stack.pop();
+            (window.scale_factor, window.viewport_size) = before;
+            result
+        })
     }
 
     /// Glint: the paint transform in force (see [`Self::with_paint_transform`]), if any.
@@ -5515,7 +5586,7 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                rounds_mask: false.into(),
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5687,12 +5758,73 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            rounds_mask: false.into(),
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,
             corner_radii,
             tile: sub_tile,
+            opacity,
+        });
+        Ok(())
+    }
+
+    /// Glint: paints the first frame of `data` as [`Self::paint_image`] does, over all of `image_bounds` and seen within
+    /// `bounds`, but also between two pixels: something that moves slowly goes on without a leap from one to the next.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_image_between_pixels(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: &RenderImage,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let seen = self.content_mask().bounds.intersect(&bounds);
+        if seen.intersect(&image_bounds).is_empty() {
+            return Ok(());
+        }
+        let Some(bytes) = data.as_bytes(0) else {
+            return Ok(());
+        };
+        let params = RenderImageParams {
+            image_id: data.id,
+            frame_index: 0,
+        };
+        let tile = self
+            .sprite_atlas
+            .get_or_insert_with(params.into(), &mut || {
+                Ok(Some((data.size(0), Cow::Borrowed(bytes))))
+            })?;
+        let Some(tile) = tile else {
+            return Ok(());
+        };
+        // A corner that something else cuts off isn't there to be round.
+        let (left, right) = (seen.left() == bounds.left(), seen.right() == bounds.right());
+        let (top, bottom) = (seen.top() == bounds.top(), seen.bottom() == bounds.bottom());
+        let round = |is_there: bool, radius: Pixels| if is_there { radius } else { px(0.) };
+        let radii = corner_radii.clamp_radii_for_quad_size(bounds.size);
+        let corner_radii = Corners {
+            top_left: round(top && left, radii.top_left),
+            top_right: round(top && right, radii.top_right),
+            bottom_right: round(bottom && right, radii.bottom_right),
+            bottom_left: round(bottom && left, radii.bottom_left),
+        }
+        .scale(self.scale_factor());
+        let mask = ContentMask { bounds };
+        let content_mask =
+            self.with_content_mask(Some(mask), |window| window.snapped_content_mask());
+        let opacity = self.element_opacity();
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            rounds_mask: true.into(),
+            grayscale: false.into(),
+            bounds: image_bounds.scale(self.scale_factor()),
+            content_mask,
+            corner_radii,
+            tile,
             opacity,
         });
         Ok(())
@@ -5866,6 +5998,16 @@ impl Window {
         self.next_frame.window_control_hitboxes.push((area, hitbox));
     }
 
+    /// Glint: The control area of the platform window that the mouse is over. What lies over one and keeps
+    /// the mouse from what is behind it is no part of it, also where it leaves the wheel to that
+    /// ([`HitboxBehavior::BlockMouseExceptScroll`]): a tab in the title bar is a tab, and not the caption
+    /// that Windows moves the window by.
+    pub fn window_control_at_mouse(&self) -> Option<WindowControlArea> {
+        let over = &self.mouse_hit_test.ids[..self.mouse_hit_test.hover_hitbox_count];
+        let mut areas = self.rendered_frame.window_control_hitboxes.iter();
+        areas.find_map(|(area, hitbox)| over.contains(&hitbox.id).then_some(*area))
+    }
+
     /// Sets the key context for the current element. This context will be used to translate
     /// keybindings into actions.
     ///
@@ -5885,6 +6027,14 @@ impl Window {
             self.next_frame.focus = Some(focus_handle.id);
         }
         self.next_frame.dispatch_tree.set_focus_id(focus_handle.id);
+    }
+
+    /// Where the element that has the focus is, in the frame that is being laid out: `None` until that has come to it.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn focused_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.invalidator.debug_assert_prepaint();
+        self.next_frame.focused_bounds
     }
 
     /// Sets the view id for the current element, which will be used to manage view caching.
@@ -6545,6 +6695,12 @@ impl Window {
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        // Glint: here, where a finger's taps come too.
+        if let Some(press) = event.downcast_ref::<crate::MouseDownEvent>()
+            && press.click_count <= 1
+        {
+            self.clicks_on.clear();
+        }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -7679,8 +7835,16 @@ impl Window {
         // Fall back to built-in action handling.
         match request.action {
             accesskit::Action::Click => {
-                if let Some(bounds) = self.a11y.node_bounds.get(&request.target_node).copied() {
-                    let center = bounds.center();
+                // Glint: the press goes to whatever lies on top where it lands, so it lands in the middle of what is
+                // seen of the element, and nothing is pressed where something else (a dialog) lies over that.
+                let hitbox = self.a11y.node_hitboxes.get(&request.target_node);
+                let center = hitbox.and_then(|hitbox| {
+                    let seen = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+                    hitbox
+                        .is_hovered_at(seen.center(), self)
+                        .then(|| seen.center())
+                });
+                if let Some(center) = center {
                     let mouse_down = PlatformInput::MouseDown(crate::MouseDownEvent {
                         button: MouseButton::Left,
                         position: center,

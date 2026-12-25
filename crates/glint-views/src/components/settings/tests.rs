@@ -12,6 +12,7 @@ use crate::components::status_bar::index::IndexError;
 use crate::core_bridge::CallError;
 #[cfg(test)]
 use crate::kit::prelude::{Role, ScrollDelta, ScrollEvent, WindowExt, point};
+use crate::persistence;
 use crate::platform::pickers::PickerError;
 use crate::state;
 #[cfg(test)]
@@ -20,15 +21,16 @@ use crate::testing::{self, Host};
 use glint_core::host::async_runtime::JoinError;
 use glint_core::index::{VolumeSource, VolumeState};
 use glint_core::{openers, verbs};
-#[cfg(test)]
-use glint_model::store::Theme;
 use glint_model::store::{AppState, Backdrop};
+#[cfg(test)]
+use glint_model::store::{Theme, ThemeMemory};
+use glint_model::style::{Listed, ThemeFile, ThemeFileError};
 use glint_win::fonts::Family;
 use glint_win::window::Hwnd;
 #[cfg(test)]
 use gpui_kit::test::ElementSnapshot;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px};
+use gpui_kit::{App, AppContext as _, Entity, Global, SharedString, TestAppContext, VisualTestContext, px};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(test)]
@@ -36,6 +38,21 @@ use std::time::Duration;
 
 pub(super) fn ready<T: Send + 'static, E: Send + 'static>(value: Result<T, E>) -> Fut<T, E> {
     Box::pin(async move { value })
+}
+
+/// What answers the app in the place of glint-core.
+struct StandsIn(Arc<dyn Backend>);
+
+impl Global for StandsIn {}
+
+/// Has `fake` answer all that the app itself asks for from here on.
+pub fn stand_in(cx: &mut App, fake: &Arc<Fake>) {
+    cx.set_global(StandsIn(fake.clone()));
+}
+
+/// What was told to [`stand_in`].
+pub(super) fn stands_in(cx: &App) -> Option<Arc<dyn Backend>> {
+    cx.try_global::<StandsIn>().map(|stands_in| stands_in.0.clone())
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -53,6 +70,16 @@ pub struct Fake {
     pub fail_pick: Mutex<Option<PickerError>>,
     pub integration_available: bool,
     pub fail_next: Mutex<Option<IndexError>>,
+    /// The community's themes; none of them is a list that couldn't be read.
+    pub community: Mutex<Option<Vec<Listed>>>,
+    /// Those that were there the last time.
+    pub kept_themes: Mutex<Vec<Listed>>,
+    /// What the themes are whose drawings the list left out, by their files. Any other can't be had.
+    pub whole_themes: Mutex<Vec<(String, ThemeFile)>>,
+    /// Whether they can only be downloaded, and not be looked at before that.
+    pub hides_whole_themes: Mutex<bool>,
+    /// They can be looked at only once the sender of this is gone.
+    pub holds_whole_themes: Mutex<Option<async_channel::Receiver<()>>>,
     /// How turning instant search off fails next.
     pub fail_disable: Mutex<Option<CallError>>,
 }
@@ -79,6 +106,11 @@ impl Fake {
             fail_pick: Mutex::new(None),
             integration_available: true,
             fail_next: Mutex::new(None),
+            community: Mutex::new(None),
+            kept_themes: Mutex::new(Vec::new()),
+            whole_themes: Mutex::new(Vec::new()),
+            hides_whole_themes: Mutex::new(false),
+            holds_whole_themes: Mutex::new(None),
             fail_disable: Mutex::new(None),
         }
     }
@@ -97,6 +129,13 @@ impl Fake {
             return ready(Err(error));
         }
         ready(Ok(lock(&self.picks).pop_front().flatten()))
+    }
+
+    /// The theme in `file` with all its drawings.
+    fn whole(&self, file: &str) -> Option<ThemeFile> {
+        let whole = lock(&self.whole_themes);
+        let whole = whole.iter().find(|(whole, _)| whole == file);
+        whole.map(|(_, theme)| theme.clone())
     }
 
     fn failure(&self) -> Option<IndexError> {
@@ -256,6 +295,43 @@ impl Backend for Fake {
         self.pick(&format!("pick_folder {title}"))
     }
 
+    fn community_themes(&self) -> Fut<Vec<Listed>, glint_core::themes::Error> {
+        self.said("community_themes");
+        ready(
+            lock(&self.community)
+                .clone()
+                .ok_or_else(|| ThemeFileError::NotTheme.into()),
+        )
+    }
+
+    fn kept_themes(&self) -> Fut<glint_core::themes::Kept, glint_core::themes::Error> {
+        ready(Ok(glint_core::themes::Kept {
+            themes: lock(&self.kept_themes).clone(),
+            at: None,
+        }))
+    }
+
+    fn whole_theme(&self, listed: Listed) -> Fut<ThemeFile, glint_core::themes::Error> {
+        self.said(format!("whole_theme {}", listed.file));
+        let whole = self.whole(&listed.file).filter(|_| !*lock(&self.hides_whole_themes));
+        let held = lock(&self.holds_whole_themes).clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                held.recv().await.ok();
+            }
+            whole.ok_or_else(|| ThemeFileError::NotTheme.into())
+        })
+    }
+
+    fn community_theme(&self, listed: Listed) -> Fut<ThemeFile, glint_core::themes::Error> {
+        self.said(format!("community_theme {}", listed.file));
+        ready(if listed.file.is_empty() {
+            Err(ThemeFileError::NotTheme.into())
+        } else {
+            Ok(self.whole(&listed.file).unwrap_or(listed.theme))
+        })
+    }
+
     fn pick_settings_file(&self, _owner: Option<Hwnd>) -> Fut<Option<String>, PickerError> {
         self.pick("pick_settings_file")
     }
@@ -273,7 +349,7 @@ pub fn open_settings(
 ) -> (VisualTestContext, Entity<SettingsView>) {
     cx.update(|cx| {
         testing::init(cx);
-        crate::persistence::init_with(cx, AppState::default());
+        persistence::init_with(cx, AppState::default());
         state::update(cx, |s| s.backdrop = Backdrop::Solid);
     });
     let (mut visual, _) = testing::open_window(cx, |_, cx| cx.new(|_| Host));
@@ -622,13 +698,9 @@ fn settings_opens_as_a_named_dialog_with_every_section_listed(cx: &mut TestAppCo
             window.try_find(format!("settings-nav-{slot}"))
         });
         let found = found.unwrap_or_else(|| panic!("no name for {slot} on the left"));
-        assert_eq!(
-            (found.role(), found.label()),
-            (Some(Role::Button), Some(name)),
-            "{slot}"
-        );
+        assert_eq!((found.role(), found.label()), (Some(Role::Tab), Some(name)), "{slot}");
     }
-    assert_eq!(role_of(&mut visual, "Settings sections"), Some(Role::Navigation));
+    assert_eq!(role_of(&mut visual, "Settings sections"), Some(Role::TabList));
     assert!(!has(&mut visual, "Check"), "Check went with YARA-X");
     assert!(!has(&mut visual, "Text search skips") || view.read_with(&visual, |v, _| v.page()) == Page::Find);
     // It opens on the Overview, one page at a time. Find files goes on inside the files.
@@ -651,7 +723,11 @@ fn a_switch_and_its_label_change_the_settings(cx: &mut TestAppContext) {
     go_to(&mut visual, "files");
     assert!(!settings(&mut visual).show_hidden);
     // The switch has a role and the row's name.
-    assert_eq!(role_of(&mut visual, "Show hidden items"), Some(Role::Switch));
+    let switch = testing::by_id(&mut visual, "settings-switch-show-hidden");
+    assert_eq!(
+        (switch.role(), switch.label()),
+        (Some(Role::Switch), Some("Show hidden items"))
+    );
     click(&mut visual, "settings-switch-show-hidden");
     assert!(settings(&mut visual).show_hidden);
     // The label toggles it too.
@@ -675,8 +751,12 @@ fn a_segmented_choice_marks_the_chosen_option_and_writes_the_setting(cx: &mut Te
     });
     assert_eq!(role, Some(Role::RadioGroup));
     assert_eq!(settings(&mut visual).theme, Theme::System);
+    // The dark isn't what a theme has brought any more.
+    let brought = |memory: &mut ThemeMemory| memory.brought(Some(Theme::Dark), Theme::System);
+    visual.update(|_, cx| persistence::change_theme_memory(cx, brought));
     click(&mut visual, "settings-choice-theme-1");
     assert_eq!(settings(&mut visual).theme, Theme::Dark);
+    assert_eq!(visual.update(|_, cx| persistence::theme_memory(cx).mode), None);
     let checked = |cx: &mut VisualTestContext, i: usize| {
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -722,6 +802,67 @@ fn the_keyboards_ring_goes_round_each_card_of_the_theme(cx: &mut TestAppContext)
         shown.extend(ringed(&mut visual));
     }
     assert_eq!(shown, [0, 1, 2]);
+}
+
+/// Bug: Tab went through all nineteen pages before it came to what is on the one shown, and from a card of the Overview
+/// that was opened, the keyboard was nowhere.
+#[gpui_kit::test]
+fn tab_passes_the_pages_in_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    let press = |visual: &mut VisualTestContext, key: &'static str| {
+        testing::press(visual, key);
+        testing::heard(visual)
+    };
+    let shown = |visual: &VisualTestContext| view.read_with(visual, |v, _| v.page());
+
+    testing::press(&mut visual, "ctrl-f");
+    assert_eq!(press(&mut visual, "tab"), "Overview, Tab, selected, 1 of 19");
+    assert_eq!(press(&mut visual, "up"), "Overview, Tab, selected, 1 of 19");
+    assert_eq!(press(&mut visual, "down"), "Themes, Tab, selected, 2 of 19");
+    assert_eq!(press(&mut visual, "end"), "About, Tab, selected, 19 of 19");
+    assert_eq!(press(&mut visual, "down"), "About, Tab, selected, 19 of 19");
+    assert_eq!(shown(&visual), Page::About);
+    assert_eq!(press(&mut visual, "home"), "Overview, Tab, selected, 1 of 19");
+
+    // Tab goes on into the page, here to its cards, and one that is opened leaves the keyboard on the new page.
+    let mut card = press(&mut visual, "tab");
+    for _ in 0..40 {
+        if card.starts_with("Tools, Link") {
+            break;
+        }
+        card = press(&mut visual, "tab");
+    }
+    assert_eq!(card, "Tools, Link");
+    assert_eq!(press(&mut visual, "enter"), "Settings page, Group");
+    assert_eq!(shown(&visual), Page::Tools);
+
+    // While a search is on, Enter in the list goes back to the page that it stands over.
+    testing::press(&mut visual, "ctrl-f");
+    visual.update(|window, cx| window.input("theme", cx));
+    visual.run_until_parked();
+    assert_eq!(view.read_with(&visual, |v, cx| v.search.read(cx).value()), "theme");
+    while !press(&mut visual, "tab").starts_with("Tools, Tab") {}
+    press(&mut visual, "enter");
+    assert_eq!(view.read_with(&visual, |v, cx| v.search.read(cx).value()), "");
+    assert_eq!(shown(&visual), Page::Tools);
+}
+
+/// Bug: a page that a second window asked for stayed behind what the search had found.
+#[gpui_kit::test]
+fn a_page_asked_for_from_elsewhere_ends_the_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    let at = |visual: &VisualTestContext| view.read_with(visual, |v, cx| (v.search.read(cx).value(), v.page));
+    testing::press(&mut visual, "ctrl-f");
+    visual.update(|window, cx| window.input("dark", cx));
+    visual.run_until_parked();
+    assert_eq!(at(&visual), ("dark".into(), Page::Overview));
+    visual.update(|window, cx| open_with(window, cx, fake, false, Some("preview")));
+    visual.run_until_parked();
+    assert_eq!(at(&visual), ("".into(), Page::Preview));
 }
 
 #[test]

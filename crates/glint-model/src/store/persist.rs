@@ -3,7 +3,6 @@
 use super::{Anchors, AppState, PERSIST_VERSION, Travel};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
 
 /// The saved wrapper around the state.
 #[derive(Serialize)]
@@ -63,9 +62,8 @@ pub fn parse_persisted_at(text: &str, here: Anchors) -> Option<(AppState, Travel
     let mut state = AppState::default();
     state.read_fields(fields);
     if travelled.is_some() {
-        // Folders of two PCs can be one path here, and a place is pinned once.
-        let mut pinned = HashSet::new();
-        state.pinned.retain(|place| pinned.insert(place.map_key().into_owned()));
+        // Folders of two PCs can be one path here.
+        state.pin_once();
     }
     // A connection that isn't a share's loads with no id: it goes (see `SHARE`).
     state.remotes.retain(|remote| !remote.id.is_empty());
@@ -76,13 +74,12 @@ pub fn parse_persisted_at(text: &str, here: Anchors) -> Option<(AppState, Travel
         .pinned_sets
         .retain(|pin| !pin.id.is_empty() && pin.set.folders.paths.len() > 1);
     // A name is for a place that is pinned, and has something in it.
-    let pinned = &state.pinned;
+    let (folders, files) = (&state.pinned, &state.pinned_files);
+    let is_pinned = |key: &str| folders.iter().chain(files).any(|p| p.map_key() == key);
     state
         .pin_names
-        .retain(|key, name| !name.trim().is_empty() && pinned.iter().any(|p| p.map_key() == key.as_str()));
+        .retain(|key, name| !name.trim().is_empty() && is_pinned(key));
     // And only a pinned place is in Quick access.
-    state
-        .quick_pins
-        .retain(|key| pinned.iter().any(|p| p.map_key() == key.as_str()));
+    state.quick_pins.retain(|key| is_pinned(key));
     Some((state, travel))
 }

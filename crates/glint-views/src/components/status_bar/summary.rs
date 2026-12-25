@@ -173,6 +173,9 @@ pub struct Summary {
     pub tab: Option<TabId>,
     /// This PC, with no search: the bar says how many drives there are.
     pub this_pc: bool,
+    /// The plugin whose page the tab shows, with no search: there is nothing to count. By its id, which the bar says as the
+    /// plugin is called.
+    pub page_of: Option<SharedString>,
     /// How many drives this PC has (`drives` in the explorer).
     pub drives: usize,
     /// The tab has a listing (a folder, an archive, the index's view of a closed folder, a place).
@@ -247,12 +250,13 @@ impl Summary {
             running: find.running,
             found: find.entries.len(),
             elapsed: find.elapsed,
-            limited: find.caveats.limited,
+            limited: find.caveats.limited || find.inside.limited,
         });
         let (selected, selected_files, selected_bytes) = counted.of(tab);
         let mut summary = Summary {
             tab: Some(tab.id),
             this_pc: tab.is_this_pc() && find.is_none(),
+            page_of: tab.plugin_place().map(|place| place.plugin().into()),
             drives,
             has_listing: tab.listing.is_some(),
             shown: tab.rows.len(),
@@ -266,6 +270,7 @@ impl Summary {
                 writable: tab.archive().is_none()
                     && !tab.is_closed()
                     && !tab.is_recycle_bin()
+                    && tab.location.plugin_place().is_none()
                     && !tab.location.is_recent()
                     && !tab.location.is_gallery(),
             },
@@ -1102,6 +1107,26 @@ mod tests {
                 ])
             );
         });
+    }
+
+    #[test]
+    fn a_searchs_facts_are_read_from_the_right_in_arabic_after_the_engines_name() {
+        use glint_model::i18n::{Language, speaking};
+        let running = FindInfo {
+            engine: Some(FindEngine::Index),
+            running: true,
+            found: 48,
+            ..Default::default()
+        };
+        let done = FindInfo {
+            running: false,
+            elapsed: Duration::from_millis(3),
+            ..running.clone()
+        };
+        for find in [running, done] {
+            let said = speaking(Language::Ar, || search_text(&find));
+            assert!(said.starts_with("\u{200F}index\u{200F} · "), "{said:?}");
+        }
     }
 
     #[test]

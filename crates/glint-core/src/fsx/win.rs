@@ -1,5 +1,5 @@
 use super::{DirCounts, Entry};
-use glint_model::entries::attr::{CLOUD, CLOUD_PENDING, DIRECTORY, HIDDEN, OFFLINE, REPARSE_POINT, SYSTEM};
+use glint_model::entries::attr::{CLOUD, CLOUD_PENDING, DIRECTORY, HIDDEN, LINK, OFFLINE, REPARSE_POINT, SYSTEM};
 use glint_win::files::{self, ExposedPlaceholders, Found, Scan, Wanted};
 use std::ffi::OsString;
 use std::io;
@@ -20,21 +20,27 @@ fn entry(name: OsString, attrs: u32, size: u64, modified: u64) -> Entry {
 
 /// A listed item's attributes as Windows shows them to everyone else: a cloud file's placeholder
 /// without its reparse point (nor offline and sparse, which only the placeholder is), with CLOUD, and
-/// `CLOUD_PENDING` when it isn't in sync.
+/// `CLOUD_PENDING` when it isn't in sync. A symbolic link and a junction have LINK.
 fn shown(attrs: u32, tag: u32) -> u32 {
     const SPARSE_FILE: u32 = 0x200;
+    // IO_REPARSE_TAG_MOUNT_POINT, which a junction has, and IO_REPARSE_TAG_SYMLINK.
+    const LINKS: [u32; 2] = [0xA000_0003, 0xA000_000C];
     let Some(state) = files::placeholder_state(attrs, tag) else {
-        return attrs;
+        let is_link = attrs & REPARSE_POINT != 0 && LINKS.contains(&tag);
+        return if is_link { attrs | LINK } else { attrs };
     };
     let attrs = (attrs & !(OFFLINE | REPARSE_POINT | SPARSE_FILE)) | CLOUD;
     if state.in_sync() { attrs } else { attrs | CLOUD_PENDING }
 }
 
 /// In a synced folder (where anything is a placeholder), a file or folder that isn't one yet is on its
-/// way: pending, as File Explorer shows it. Hidden system files (desktop.ini) never sync.
+/// way: pending, as File Explorer shows it. Hidden system files (desktop.ini) and links never sync.
 fn mark_pending(entries: &mut [Entry]) {
     if entries.iter().any(|e| e.attrs & CLOUD != 0) {
-        for e in entries.iter_mut().filter(|e| e.attrs & (CLOUD | HIDDEN | SYSTEM) == 0) {
+        for e in entries
+            .iter_mut()
+            .filter(|e| e.attrs & (CLOUD | HIDDEN | SYSTEM | LINK) == 0)
+        {
             e.attrs |= CLOUD | CLOUD_PENDING;
         }
     }
@@ -185,4 +191,37 @@ pub fn stat_sized(path: &Path) -> Option<(Entry, u64)> {
         entry(OsString::new(), found.attributes, found.size, found.modified),
         found.size,
     ))
+}
+
+/// What tells an item from another one that has its name by now, and a file from itself before it was written to. A
+/// rename, a move and a stay in the Recycle Bin leave it as it is, and so does a change of its marks; only a folder that
+/// goes to another drive is made anew there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fingerprint {
+    /// Of a file.
+    File {
+        /// Its size in bytes.
+        size: u64,
+        /// When it was last written, in 100 ns ticks since 1601.
+        written: u64,
+    },
+    /// Of a folder.
+    Folder {
+        /// When it was made, in the same ticks. Its last write changes with every item that comes or goes in it.
+        made: u64,
+    },
+}
+
+/// The [`Fingerprint`] of what is at `path`, without opening it. `None` when nothing is, or Windows won't say.
+#[must_use]
+pub fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    let found = files::metadata(path).ok()?;
+    Some(if found.attributes & DIRECTORY == 0 {
+        Fingerprint::File {
+            size: found.size,
+            written: found.modified,
+        }
+    } else {
+        Fingerprint::Folder { made: found.created }
+    })
 }

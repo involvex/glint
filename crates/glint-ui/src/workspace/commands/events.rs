@@ -11,14 +11,15 @@ use crate::components::sidebar::{Sidebar, SidebarEvent, SidebarRequest};
 use crate::components::status_bar::{Insight, StatusBar, StatusBarEvent};
 use crate::components::this_pc::ThisPcEvent;
 use crate::components::time_machine::TimeMachineEvent;
-use crate::explorer::{Explorer, Tab, TabId};
+use crate::explorer::{Explorer, Tab, TabId, UndoAction, UndoWhat};
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{self, DragEnd, DragError, Offer};
 use crate::platform::haptics::HapticCue;
 use crate::platform::{haptics, secondary};
 use crate::workspace::{MAIN, Workspace};
-use crate::{actions, components, core_bridge, dialogs, explorer, state, t};
+use crate::{actions, components, core_bridge, dialogs, explorer, notices, state, t};
 use glint_core::file_lego::SingleCheckResult;
+use glint_model::file_lego::{LegoAction, program_name};
 use glint_model::location::Location;
 use glint_model::paths::{base_name, into_text};
 use std::path::PathBuf;
@@ -29,10 +30,11 @@ impl Workspace {
             TimeMachineEvent::Restored { folder, path } => {
                 let name = base_name(path).to_string();
                 let folder = folder.clone();
-                let path = path.clone();
+                let path = PathBuf::from(path);
                 Self::explorer(cx, |e, cx| {
+                    e.remember_undo(UndoWhat::Restore(1), UndoAction::Recycle(vec![path.clone()]), cx);
                     e.reload_folder(&folder, cx);
-                    e.flash_paths([PathBuf::from(path)], cx);
+                    e.flash_paths([path], cx);
                 });
                 window.push_notification(Notification::success(t!("Restored {name}", name = name)), cx);
             }
@@ -76,6 +78,11 @@ impl Workspace {
                     dialogs::timeline::open(window, cx, folder);
                 }
             }
+            // The files that changed since the folder was last open: they are selected.
+            StatusBarEvent::Insight(Insight::Since { .. }) => {
+                Self::explorer(cx, Explorer::select_changed);
+                self.focus_files(window, cx);
+            }
             // What fills the drive: the folder's disk usage map, as the island's button shows it.
             StatusBarEvent::Insight(Insight::NearlyFull(_)) => {
                 self.command_bar
@@ -99,14 +106,21 @@ impl Workspace {
     }
 
     /// What the explorer asks of the window: another window, or a yes to opening many files.
-    pub(in crate::workspace) fn on_request(request: explorer::Request, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn on_request(
+        &mut self,
+        request: explorer::Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match request {
             // Another Glint.exe in secondary mode on the folder, centred (`open_window`); the tab strip asks for
             // one at a drop point itself. A failure says so in this window.
             explorer::Request::NewWindow { folder } => secondary::open_window(window, cx, &folder, None, |_, _| {}),
             explorer::Request::OpenMany { files } => Self::open_many(files, window, cx),
+            explorer::Request::OpenTabs { folders } => Self::open_tabs(folders, window, cx),
             // The strip of a window that answers another program's dialog hears these itself.
             explorer::Request::Choose { .. } | explorer::Request::EveryKind => {}
+            explorer::Request::PageBeside(page) => self.open_page(page, window, cx),
         }
     }
 
@@ -188,7 +202,7 @@ impl Workspace {
             FileListEvent::OpenInFileExplorer { folder } => {
                 crate::platform::launch::hand_to_explorer(&[folder.os_text()]);
             }
-            FileListEvent::ShowProperties { path } => menus::show_properties(path, window, cx),
+            FileListEvent::ShowProperties { path } => menus::show_properties(vec![path.clone()], window, cx),
             FileListEvent::SignInToShare { path } => dialogs::remote::sign_in_to_share(window, cx, path),
             FileListEvent::WakeServer { path } => Self::wake_server(path, window, cx),
             FileListEvent::ContextMenu { target, at, shift } => self.menus.update(cx, |menus, cx| {
@@ -280,19 +294,22 @@ impl Workspace {
     }
 
     /// Executes a contextual file-on-file drop recipe ("File Lego").
-    fn run_file_lego(recipe: glint_model::file_lego::LegoRecipe, window: &mut Window, cx: &mut App) {
-        use glint_model::file_lego::LegoAction;
+    fn run_file_lego(recipe: LegoAction, window: &mut Window, cx: &mut App) {
         haptics::trigger(
             HapticCue::BasketSnap,
             state::try_settings(cx).is_none_or(|s| s.app.haptics),
         );
-        match recipe.action {
+        match recipe {
             LegoAction::CompareFiles { left, right } => {
                 // The compare dialog holds its two sides as text.
                 dialogs::compare_files::open(window, cx, into_text(left), into_text(right));
             }
             LegoAction::PackArchive { files, target_archive } => {
                 Self::explorer(cx, |e, cx| e.add_to_archive(files, target_archive, cx).detach());
+            }
+            LegoAction::OpenIn { files, program } => {
+                let failed = t!("Couldn't open it in {name}", name = isolate(program_name(&program)));
+                notices::report(failed, glint_core::shell::drop_on(program, files), window, cx);
             }
             LegoAction::VerifyChecksum { file, sums_file } => {
                 let name = base_name(&into_text(&file)).to_string();

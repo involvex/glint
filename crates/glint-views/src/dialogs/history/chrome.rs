@@ -8,7 +8,7 @@ use crate::i18n::{self, Separator};
 use crate::kit::prelude::*;
 use crate::{t, theme};
 use glint_core::index::{HistoryAnswer, ONLY_ASKS, can_change};
-use glint_model::format::{format_duration, format_full_date, plural};
+use glint_model::format::{format_date, format_duration, plural};
 
 impl HistoryDialog {
     /// The search box, which most come here for.
@@ -96,8 +96,7 @@ impl HistoryDialog {
                 };
                 col()
                     .id("history-problem")
-                    .role(Role::Alert)
-                    .aria_label(title.clone())
+                    .tells(Role::Alert, title.clone())
                     .aria_description(why.clone())
                     .test_support()
                     .items_center()
@@ -127,8 +126,7 @@ impl HistoryDialog {
             }
             Problem::Other(reason) => col()
                 .id("history-error")
-                .role(Role::Alert)
-                .aria_label(t!("Couldn't read the history"))
+                .tells(Role::Alert, t!("Couldn't read the history"))
                 .test_support()
                 .items_center()
                 .gap(space(2.))
@@ -165,20 +163,30 @@ impl HistoryDialog {
             changes
         }];
         if answer.oldest != 0 {
-            parts.push(t!("kept since {date}", date = format_full_date(answer.oldest)).to_string());
+            // Judged from long before, it is a date, and never "Today" in the middle of the line.
+            let date = format_date(answer.oldest, Some(0), i18n::language());
+            parts.push(t!("kept since {date}", date = date).to_string());
         }
         parts.push(format_duration(answer.elapsed));
         i18n::join(&parts, Separator::Dot).into()
     }
 
-    /// The notice for a search or a time with no changes.
-    pub(super) fn empty_view(query: &str, t: &theme::Tokens) -> AnyElement {
-        let head = if query.is_empty() {
-            t!("Nothing renamed, moved or deleted")
+    /// The notice for a search or a time with no changes, or with some that the kind chosen hides (`hidden`).
+    pub(super) fn empty_view(query: &str, hidden: bool, t: &theme::Tokens) -> AnyElement {
+        // This PC's drives keep a journal of what is done on them. What is done on another computer's isn't told here.
+        let unknown = !hidden && glint_core::fsx::on_other_computer(query);
+        let line: SharedString = if hidden {
+            t!("Nothing matches")
+        } else if unknown {
+            t!("What is moved or deleted on a network drive isn't known here")
         } else {
-            t!("Nothing with “{query}” in it", query = query)
+            let head = if query.is_empty() {
+                t!("Nothing renamed, moved or deleted")
+            } else {
+                t!("Nothing with “{query}” in it", query = query)
+            };
+            i18n::join(&[head.as_ref(), t!("in this time").as_ref()], Separator::Sentence).into()
         };
-        let line: SharedString = i18n::join(&[head.as_ref(), t!("in this time").as_ref()], Separator::Sentence).into();
         col()
             .id("history-empty")
             .role(Role::Status)
@@ -191,12 +199,12 @@ impl HistoryDialog {
             .text_color(t.muted_foreground)
             .child(icon(IconName::Clock).size_7())
             .child(div().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(line))
-            .child(
+            .children((!hidden && !unknown).then(|| {
                 div()
                     .max_w(space(144.))
                     .text_size(theme::size::XS)
-                    .child(t!("What programs do with their own files (AppData, caches, temporary and Windows' folders) isn't kept here.")),
-            )
+                    .child(t!("What programs do with their own files (AppData, caches, temporary and Windows' folders) isn't kept here."))
+            }))
             .into_any_element()
     }
 }

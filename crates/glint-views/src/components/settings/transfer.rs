@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub fn part_label(part: Part) -> SharedString {
     match part {
         Part::Settings => t!("Settings"),
-        Part::Pinned => t!("Pinned folders"),
+        Part::Pinned => t!("Pinned"),
         Part::SavedSearches => t!("Saved searches"),
         Part::Remotes => t!("Remote connections"),
         Part::History => t!("Search history"),
@@ -57,7 +57,7 @@ fn slot(part: Part) -> &'static str {
     }
 }
 
-/// What an import took of a part, in a few words in the interface's language, to be listed: "3 pinned folders, 1 left
+/// What an import took of a part, in a few words in the interface's language, to be listed: "3 pinned items, 1 left
 /// out".
 #[must_use]
 pub fn took_words(took: &Took) -> String {
@@ -65,7 +65,7 @@ pub fn took_words(took: &Took) -> String {
     let entries = match took.part {
         Part::Settings => return settings_took(took.left_out),
         Part::Labels => plural(n, "label"),
-        Part::Pinned => plural(n, "pinned folder"),
+        Part::Pinned => plural_sentence(n, "{n} pinned item", "{n} pinned items", &[]),
         Part::SavedSearches => plural_sentence(n, "{n} saved search", "{n} saved searches", &[]),
         Part::Remotes => plural(n, "connection"),
         Part::History => plural_sentence(n, "{n} search in the history", "{n} searches in the history", &[]),
@@ -74,7 +74,7 @@ pub fn took_words(took: &Took) -> String {
     };
     match took.left_out {
         0 => entries,
-        // For translators: what an import took of a part, and how many more it left out: "3 pinned folders, 1 left
+        // For translators: what an import took of a part, and how many more it left out: "3 pinned items, 1 left
         // out".
         left_out => t!(
             "{entries}, {left_out} left out",
@@ -88,7 +88,7 @@ pub fn took_words(took: &Took) -> String {
 /// What an import took of the Settings part: the options as one, and how many it left out.
 fn settings_took(left_out: usize) -> String {
     match left_out {
-        // For translators: what an import took, first in a list such as "the settings, 3 pinned folders and 1
+        // For translators: what an import took, first in a list such as "the settings, 3 pinned items and 1
         // connection".
         0 => t!("the settings").to_string(),
         left_out => t!("the settings, {options} left out", options = plural(left_out, "option")).to_string(),
@@ -332,7 +332,7 @@ impl Transfer {
         widgets::setting_row(
             t!("Settings file"),
             Some(t!(
-                "Settings, pinned folders, saved searches and connections, to bring to another PC. Never a password: those stay with Windows."
+                "Settings, labels, pinned folders and files, saved searches and connections, and your recent searches and folders, to bring to another PC. Never a password: those stay with Windows."
             )),
             vec![
                 widgets::button("transfer-export", t!("Export…"), Some(IconName::FileDown))
@@ -473,6 +473,7 @@ mod tests {
     use async_channel::RecvError;
     use glint_model::i18n::{Language, speaking};
     use glint_model::store::AppState;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
     #[test]
     fn iso_dates_parse_back_to_the_same_instant() {
@@ -517,6 +518,33 @@ mod tests {
         .expect("parses")
     }
 
+    /// The file is handed on for a theme or the pins, and nothing said that it tells where its owner has been.
+    #[gpui_kit::test]
+    fn the_row_that_exports_names_every_part_it_writes(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let backend: Arc<dyn Backend> = Arc::new(Fake::new());
+        let (mut visual, _) = testing::open_window(cx, |_, cx| cx.new(|_| Transfer::new(backend)));
+        let said = visual.update(|window, cx| {
+            window.render_frame(cx);
+            let row = window.find_by_label("Settings file");
+            row.description().expect("says what is in the file").to_string()
+        });
+        for part in ALL_PARTS {
+            let words = match part {
+                Part::Settings => "Settings",
+                Part::Pinned => "pinned folders and files",
+                Part::SavedSearches => "saved searches",
+                Part::Remotes => "connections",
+                Part::History => "recent searches",
+                // Not "folders" alone, which the pinned ones are too.
+                Part::Visits | Part::FolderViews => "recent searches and folders",
+                Part::Labels => "labels",
+            };
+            assert!(said.contains(words), "{part:?}: {said}");
+        }
+    }
+
     /// The file Export settings offers is named in the interface's language, as Windows names a new file in its own.
     #[test]
     fn the_export_offers_a_name_in_the_interfaces_language() {
@@ -542,7 +570,7 @@ mod tests {
             [
                 "the settings, 1 option left out",
                 "1 label",
-                "1 pinned folder, 1 left out",
+                "1 pinned item, 1 left out",
                 "1 saved search, 1 left out",
                 "1 connection",
                 "1 search in the history",

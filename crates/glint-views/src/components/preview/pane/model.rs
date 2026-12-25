@@ -4,7 +4,7 @@ use crate::components::menus::kinds::{shared_by, takes_marks};
 use crate::components::menus::on_disk;
 use crate::components::seen_listing::SeenListing;
 use crate::explorer::{self, Rows, Selection, Tab};
-use glint_model::entries::{FileEntry, is_archived, is_recycled};
+use glint_model::entries::{FileEntry, is_archived, is_recycled, older_first};
 use glint_model::paths::into_text;
 
 /// The deck shows this many items.
@@ -24,6 +24,10 @@ pub struct Summary {
     pub total: Option<u64>,
     /// Windows keeps this account out of it: there is nothing listed to count.
     pub no_access: bool,
+    /// The words of the search that found the items.
+    pub found_by: Option<String>,
+    /// It is an archive that is open, and not a folder in one.
+    pub is_archive: bool,
 }
 
 /// What a listing is scanned for: the Recycle Bin's total. It takes a pass over every entry, so
@@ -59,6 +63,11 @@ impl Summary {
             counted: tab.is_counted(),
             total: scan.total.or(sized),
             no_access: tab.is_closed() && !find,
+            // The flat view, which lists every file of the folder, is a search without words.
+            found_by: (tab.find.as_ref())
+                .filter(|find| !find.query.is_empty())
+                .map(|find| find.query.clone()),
+            is_archive: !find && (tab.archive()).is_some_and(|archive| tab.location.same(&archive.path)),
         }
     }
 }
@@ -97,10 +106,10 @@ impl Many {
         self.deck.first().is_some_and(is_recycled)
     }
 
-    /// The paths of the two files they are, when they are that.
-    pub(super) fn two_files(&self) -> Option<(&str, &str)> {
-        match self.paths.as_slice() {
-            [left, right] if self.files == 2 => Some((left, right)),
+    /// The two files they are, the older one first, when they are that.
+    pub(super) fn two_files(&self) -> Option<(&FileEntry, &FileEntry)> {
+        match self.deck.as_slice() {
+            [one, other] if self.files == 2 => Some(older_first(one, other)),
             _ => None,
         }
     }

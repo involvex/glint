@@ -2,10 +2,12 @@
 
 use super::dialog::{BatchRenameDialog, edit_runs, open, open_with, ready_line, whole_number};
 use super::engine::{
-    CaseMode, Conflict, Item, MarkText, Media, Rules, Simulation, TOKENS, iso_date, mark_text, pad_start, simulate,
-    split_stem_ext, transform_case, validate_target_name, wants_details, wants_marks,
+    CaseMode, Conflict, Item, MarkText, Media, Moment, Rules, Simulation, TOKENS, iso_date, mark_text, pad_start,
+    simulate, split_stem_ext, transform_case, validate_target_name, wants_details, wants_marks,
 };
-use super::model::{Applied, BatchRename, DiffCache, LastBatch, Source, SourceError, gather, remember, renamed};
+use super::model::{
+    Applied, BatchRename, DiffCache, LastBatch, RenameMode, Source, SourceError, gather, remember, renamed,
+};
 use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::kit::prelude::*;
 use crate::testing::{has_id, role_of, settle, window};
@@ -89,6 +91,10 @@ fn target_names_are_checked_as_windows_does() {
     assert_eq!(validate_target_name("a\u{1}b"), Some(Conflict::InvalidCharacters));
     assert_eq!(validate_target_name("con.txt"), Some(Conflict::ReservedName));
     assert_eq!(validate_target_name("LPT3"), Some(Conflict::ReservedName));
+    // Windows counts UTF-16 units, of which 😀 has two.
+    assert_eq!(validate_target_name(&"a".repeat(255)), None);
+    assert_eq!(validate_target_name(&"a".repeat(256)), Some(Conflict::TooLong));
+    assert_eq!(validate_target_name(&"😀".repeat(128)), Some(Conflict::TooLong));
     assert_eq!(validate_target_name("console.txt"), None);
     assert_eq!(validate_target_name("تقرير 1.pdf"), None);
     assert_eq!(Conflict::Empty.message(), "Name cannot be empty");
@@ -97,10 +103,10 @@ fn target_names_are_checked_as_windows_does() {
 
 #[test]
 fn dates_are_iso_in_local_time_and_zero_is_the_epoch() {
-    assert_eq!(iso_date(0), "1970-01-01");
+    assert_eq!(iso_date(Moment::local(0)), "1970-01-01");
     // Local time is within a day of UTC's.
     let noon = 19_797 * 86_400_000 + 43_200_000;
-    let shown = iso_date(noon);
+    let shown = iso_date(Moment::local(noon));
     assert!(
         ["2024-03-14", "2024-03-15", "2024-03-16"].contains(&shown.as_str()),
         "{shown}"
@@ -224,7 +230,7 @@ fn media_tokens_use_the_details_and_fall_back_to_the_date() {
             album: Some("A/B".into()),
             track: Some(3),
             camera: Some("Canon".into()),
-            taken: Some(1_710_504_000_000.0),
+            taken: Some(Moment::utc(1_710_504_000_000)),
         }),
     );
     media.insert(items[1].path.clone(), None);
@@ -241,11 +247,7 @@ fn media_tokens_use_the_details_and_fall_back_to_the_date() {
     // Unknown details are empty text; `{taken}` is the item's own date.
     let sim = simulate(&items, &HashSet::new(), &rules("{taken}"), Some(&media), None, 0);
     assert_eq!(sim.rows[1].new_name, "1970-01-01.mp3");
-    assert!(
-        sim.rows[0].new_name.starts_with("2024-03-1"),
-        "{}",
-        sim.rows[0].new_name
-    );
+    assert_eq!(sim.rows[0].new_name, "2024-03-15.mp3");
     // Without any details yet the same fallbacks hold.
     assert_eq!(run(&items, &rules("{artist}")).rows[0].new_name, ".mp3");
     assert!(wants_details("a{camera}") && !wants_details("{name}{n}"));
@@ -495,7 +497,7 @@ fn pairs_are_the_changed_items_in_their_own_folders() {
 }
 
 #[test]
-fn the_success_message_counts_the_items_and_the_milliseconds() {
+fn the_success_message_counts_the_items_and_says_the_time() {
     let _guard = testing::lock();
     let applied = |renamed, elapsed_ms| Applied {
         renamed,
@@ -506,7 +508,9 @@ fn the_success_message_counts_the_items_and_the_milliseconds() {
     };
     assert_eq!(applied(2, 1.5).message(), "Renamed 2 items in 1.5 ms");
     assert_eq!(applied(1, 0.04).message(), "Renamed 1 item in 0.0 ms");
-    assert_eq!(applied(1234, 12.34).message(), "Renamed 1,234 items in 12.3 ms");
+    assert_eq!(applied(1234, 12.34).message(), "Renamed 1,234 items in 12 ms");
+    // Bug: it said "in 15234.7 ms".
+    assert_eq!(applied(4000, 15_234.7).message(), "Renamed 4,000 items in 15.23 s");
     assert_eq!(applied(3, 1.0).undo_what(), explorer::UndoWhat::BatchRename(3));
 }
 
@@ -695,7 +699,7 @@ fn opens_with_every_current_name_and_the_cards_named(cx: &mut TestAppContext) {
     assert_eq!(role_of(&mut visual, "New names"), Some(Role::List));
     assert_eq!(role_of(&mut visual, "Find text"), Some(Role::TextInput));
     assert_eq!(role_of(&mut visual, "Replace with"), Some(Role::TextInput));
-    assert_eq!(role_of(&mut visual, "Pattern"), Some(Role::TextInput));
+    assert_eq!(role_of(&mut visual, "Name pattern"), Some(Role::TextInput));
     assert_eq!(role_of(&mut visual, "Letter case"), Some(Role::RadioGroup));
     // Nothing changes yet: every row is there, the hint says what to do, and Rename is off.
     for name in ["IMG_0001.jpg", "IMG_0002.jpg", "تقرير.pdf"] {
@@ -706,13 +710,10 @@ fn opens_with_every_current_name_and_the_cards_named(cx: &mut TestAppContext) {
         );
     }
     assert_eq!(
-        role_of(
-            &mut visual,
-            "Modify Find/Replace, Pattern, or Case above to preview changes"
-        ),
+        role_of(&mut visual, "Change Find, Name or Case above to see the new names"),
         Some(Role::Status)
     );
-    assert_eq!(role_of(&mut visual, "Rename 0 items"), Some(Role::Button));
+    assert_eq!(role_of(&mut visual, "Rename"), Some(Role::Button));
     assert!(disabled(&mut visual, "batch-rename-apply"));
     assert_eq!(role_of(&mut visual, "Reset"), Some(Role::Button));
 }
@@ -886,6 +887,57 @@ fn conflicts_are_flagged_on_their_rows_and_stop_the_rename(cx: &mut TestAppConte
     assert!(is_open(&mut visual));
 }
 
+/// Bug: one item of an odd name that stays as it is, such as "aux.c", kept all the others from being renamed. And a name that
+/// got too long was said to be so by Windows only, once half of the others had been renamed and put back.
+#[gpui_kit::test]
+fn a_name_that_stays_is_no_conflict_and_one_that_gets_too_long_is(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let fake = Fake::default();
+    let mut items = ["aux.c", "Vol. 1.", "old.txt"].map(|name| item("C:\\a", name));
+    // Of a file the dot at the end would go: a folder's name is taken whole.
+    items[1].dir = true;
+    let view = open_items(&mut visual, &fake, items.to_vec(), &[]);
+    let (find, replace) = view.read_with(&visual, |v, _| (v.find.clone(), v.replace.clone()));
+    let model = model_of(&mut visual, &view);
+    type_into(&mut visual, &find, "old");
+    type_into(&mut visual, &replace, &"new".repeat(90));
+    let row = format!("old.txt → {}.txt: Longer than 255 characters", "new".repeat(90));
+    assert_eq!(role_of(&mut visual, &row), Some(Role::ListItem));
+    assert!(disabled(&mut visual, "batch-rename-apply"));
+
+    visual.update(|window, cx| replace.update(cx, |box_, cx| box_.set_value("", window, cx)));
+    type_into(&mut visual, &replace, "new");
+    assert_eq!(new_names(&mut visual, &model), ["aux.c", "Vol. 1.", "new.txt"]);
+    assert_eq!(model.read_with(&visual, |m, _| m.simulation().conflict_count), 0);
+    assert!(!disabled(&mut visual, "batch-rename-apply"));
+}
+
+#[gpui_kit::test]
+fn a_press_goes_from_one_conflict_to_the_next(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let items = (0..60).map(|n| item("C:\\a", &format!("x{n:02}.txt"))).collect();
+    let view = open_items(&mut visual, &Fake::default(), items, &["y40.txt", "y50.txt"]);
+    let (find, replace) = view.read_with(&visual, |v, _| (v.find.clone(), v.replace.clone()));
+    assert!(!has_id(&mut visual, "batch-rename-next-conflict"));
+    type_into(&mut visual, &find, "x");
+    type_into(&mut visual, &replace, "y");
+    for conflict in [40usize, 50, 40] {
+        testing::click(&mut visual, "batch-rename-next-conflict");
+        let row = testing::by_id(&mut visual, ("batch-rename-row", conflict));
+        assert!(row.visible(), "row {conflict}");
+        // The status line says which row it is, also when the list had nothing to scroll.
+        let status = testing::by_id(&mut visual, "batch-rename-status");
+        let shown = format!("x{conflict}.txt → y{conflict}.txt");
+        assert!(status.label().is_some_and(|label| label.contains(&shown)), "{shown}");
+    }
+    // Mended, it isn't said any more.
+    type_into(&mut visual, &replace, "z");
+    let status = testing::by_id(&mut visual, "batch-rename-status");
+    assert!(status.label().is_some_and(|label| !label.contains("x40.txt")));
+}
+
 #[gpui_kit::test]
 fn a_name_on_disk_and_a_broken_pattern_each_say_so(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1010,11 +1062,39 @@ fn renaming_asks_core_for_the_changed_pairs_closes_and_offers_undo(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_question_that_comes_up_while_it_renames_stays_when_the_dialog_closes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    visual.update(|_, cx| cx.set_global(LastBatch(None)));
+    with_explorer(&mut visual);
+    let fake = Fake::default();
+    let view = open_items(&mut visual, &fake, photos(), &[]);
+    let find = view.read_with(&visual, |v, _| v.find.clone());
+    type_into(&mut visual, &find, "IMG_");
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("batch-rename-apply", cx);
+        crate::dialogs::interrupt(window, cx);
+    });
+    settle(&mut visual, "the notification", |cx| has(cx, "Undo"));
+    assert!(has(&mut visual, "Sure?"));
+    assert!(!has_id(&mut visual, "batch-rename-apply"));
+}
+
+#[gpui_kit::test]
 fn ctrl_z_takes_the_batch_back_and_withdraws_the_dialogs_undo_last_batch(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut visual = window(cx);
     visual.update(|_, cx| cx.set_global(LastBatch(None)));
     let (explorer, runner) = with_explorer(&mut visual);
+    // The window says what the explorer tells, as the workspace does.
+    let _said = visual.update(|window, cx| {
+        window.subscribe(&explorer, cx, |_, event: &explorer::ExplorerEvent, window, cx| {
+            if let explorer::ExplorerEvent::Operation(notice) = event {
+                crate::notices::show(notice, window, cx);
+            }
+        })
+    });
     // Something else was done first: the batch is the newer step.
     explorer.update(&mut visual, |e, cx| {
         e.remember_undo(
@@ -1036,6 +1116,7 @@ fn ctrl_z_takes_the_batch_back_and_withdraws_the_dialogs_undo_last_batch(cx: &mu
         next_undo(&mut visual, &explorer),
         Some(explorer::UndoWhat::BatchRename(2))
     );
+    settle(&mut visual, "the notification", |cx| has(cx, "Undo"));
 
     // Ctrl+Z: the batch goes back first, the copy is still there to undo after it.
     let task = explorer.update(&mut visual, |e, cx| e.undo(None, cx));
@@ -1044,6 +1125,8 @@ fn ctrl_z_takes_the_batch_back_and_withdraws_the_dialogs_undo_last_batch(cx: &mu
     assert_eq!(runner.renamed().len(), 1);
     assert_eq!(runner.renamed()[0][0].to, "C:\\Photos\\IMG_0001.jpg");
     assert_eq!(next_undo(&mut visual, &explorer), Some(explorer::UndoWhat::Copy(1)));
+    testing::settle_notifications(&mut visual);
+    assert!(!has(&mut visual, "Undo"), "its notice went with it");
 
     // The dialog no longer offers to undo what Ctrl+Z already took back.
     let _again = open_items(&mut visual, &fake, photos(), &[]);
@@ -1493,6 +1576,89 @@ fn arabic_names_and_the_mirrored_layout_render_and_keep_clean_labels(cx: &mut Te
     testing::set_rtl(false);
 }
 
+/// The new names of many items are worked out in the background, so that typing doesn't wait for them.
+#[gpui_kit::test]
+fn the_names_of_many_items_follow_what_is_typed_and_enter_waits_for_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let fake = Fake::default();
+    let items = (0..1_001)
+        .map(|i| item("C:\\Photos", &format!("IMG_{i:04}.jpg")))
+        .collect();
+    let view = open_items(&mut visual, &fake, items, &[]);
+    let model = model_of(&mut visual, &view);
+    let input = |visual: &mut VisualTestContext, text: &str| visual.update(|window, cx| window.input(text, cx));
+    let first = |visual: &mut VisualTestContext| new_names(visual, &model)[0].clone();
+
+    // The letters come faster than the names: those of the last one are what is shown.
+    input(&mut visual, "IM");
+    input(&mut visual, "G");
+    assert_eq!(first(&mut visual), "IMG_0000.jpg", "not there yet");
+    visual.run_until_parked();
+    assert_eq!(first(&mut visual), "_0000.jpg");
+    assert!(!disabled(&mut visual, "batch-rename-apply"));
+
+    // One more letter after Enter: nothing is renamed to names that nobody saw.
+    let enter = |visual: &mut VisualTestContext| visual.update(|window, cx| window.press("enter", cx));
+    input(&mut visual, "_");
+    enter(&mut visual);
+    input(&mut visual, "0");
+    visual.run_until_parked();
+    assert_eq!(first(&mut visual), "000.jpg");
+    assert_eq!(fake.batches().len(), 0);
+
+    // Enter alone goes on with the names of what was typed, once they are there.
+    input(&mut visual, "0");
+    enter(&mut visual);
+    assert_eq!(fake.batches().len(), 0);
+    settle(&mut visual, "the batch", |_| fake.batches().len() == 1);
+    assert_eq!(fake.batches()[0][0].to, "C:\\Photos\\00.jpg");
+}
+
+/// Bug: the names came while the dialog faded, and all the files were renamed after Cancel.
+#[gpui_kit::test]
+fn cancel_takes_back_an_enter_that_still_waits(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let fake = Fake::default();
+    let items = (0..1_001)
+        .map(|i| item("C:\\Photos", &format!("IMG_{i:04}.jpg")))
+        .collect();
+    visual.update(|_, cx| cx.set_reduce_motion(false));
+    open_items(&mut visual, &fake, items, &[]);
+    // It has come in: a dialog that closes before that has nothing to fade.
+    testing::frame_after(&mut visual, std::time::Duration::from_secs(1));
+    visual.update(|window, cx| {
+        window.input("IMG", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("batch-rename-apply").is_some(), "it fades");
+    });
+    visual.run_until_parked();
+    assert_eq!(fake.batches().len(), 0);
+}
+
+/// The names of many items are those of the mode before for a moment: nothing is said of them in the new one.
+#[gpui_kit::test]
+fn the_conflicts_of_one_mode_arent_told_in_the_next(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let items = (0..1_001).map(|i| item("C:\\Photos", &format!("{i}.jpg"))).collect();
+    let view = open_items(&mut visual, &Fake::default(), items, &[]);
+    let model = model_of(&mut visual, &view);
+    model.update(&mut visual, |m, cx| {
+        m.update_rules(|rules| rules.pattern = "same".into(), cx);
+    });
+    visual.run_until_parked();
+    assert!(has_id(&mut visual, "batch-rename-status") && has_id(&mut visual, "batch-rename-next-conflict"));
+    model.update(&mut visual, |m, cx| m.set_mode(RenameMode::ByExample, cx));
+    assert!(!has_id(&mut visual, "batch-rename-status") && !has_id(&mut visual, "batch-rename-next-conflict"));
+    visual.run_until_parked();
+    assert!(has_id(&mut visual, "batch-rename-status") && !has_id(&mut visual, "batch-rename-next-conflict"));
+}
+
 #[gpui_kit::test]
 fn flashfill_by_example_mode_infers_and_applies_renames(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1664,4 +1830,5 @@ fn by_example_diffs_arabic_and_hebrew_names_through_text_runs(cx: &mut TestAppCo
     assert_eq!(shown.cut(runs[0].0.clone()), "new_");
 }
 
+mod as_text;
 mod quick;

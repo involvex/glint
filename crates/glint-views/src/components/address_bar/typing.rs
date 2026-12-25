@@ -10,14 +10,17 @@ use glint_model::location::{Location, Place};
 use std::rc::Rc;
 
 impl AddressBar {
-    /// The path as the box starts out: the places by name, a folder by its whole path (the box holds text).
+    /// The path as the box starts out: the places by name, a folder by its whole path (the box holds text) and a plugin's
+    /// page by the text that leads to it.
     fn typed_path(location: &Location) -> String {
         match location {
             Location::Place(Place::ThisPc) => "This PC".to_string(),
             Location::Place(Place::RecycleBin) => "Recycle Bin".to_string(),
             Location::Place(Place::Recent) => "Recent".to_string(),
             Location::Place(Place::Gallery) => "Gallery".to_string(),
-            Location::Disk(_) | Location::Archive { .. } => location.text().into_owned(),
+            Location::Place(Place::Plugin(_)) | Location::Disk(_) | Location::Archive { .. } => {
+                location.text().into_owned()
+            }
         }
     }
 
@@ -129,13 +132,16 @@ impl AddressBar {
         Self::close_once_open(opening, window, cx);
     }
 
-    /// When `opening` says the place opened, the box closes and the keyboard goes to the files.
-    fn close_once_open(opening: Task<bool>, window: &mut Window, cx: &mut Context<Self>) {
+    /// When `opening` says the place opened, the box closes and the keyboard goes from the bar to the files. A folder can
+    /// take long to open: a keyboard that has gone elsewhere meanwhile stays there.
+    pub(super) fn close_once_open(opening: Task<bool>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             if opening.await {
                 this.update_in(cx, |this, window, cx| {
                     this.close_editing(window, cx);
-                    cx.emit(AddressBarEvent::FocusFiles { first: false });
+                    if this.focus.is_focused(window) {
+                        cx.emit(AddressBarEvent::FocusFiles { first: false });
+                    }
                 })
                 .ok();
             }

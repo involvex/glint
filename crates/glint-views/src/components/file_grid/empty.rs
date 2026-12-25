@@ -5,9 +5,10 @@
 //! copies, worded and ordered the same.
 
 use crate::components::file_list::asks::add_gallery_folder;
-use crate::components::file_list::calm::{self, LeftOut};
-use crate::components::file_list::{no_differences_note, nothing_found_hint};
-use crate::explorer::{Explorer, FindError, NotSearched, TabId, Wider};
+use crate::components::file_list::calm::{self, Bare, LeftOut};
+use crate::components::file_list::{hidden_everywhere, no_differences_words, nothing_found_hint};
+use crate::dialogs::history::where_it_went::WhereItWent;
+use crate::explorer::{Alike, Explorer, FindError, NotSearched, TabId, Wider};
 use crate::kit::prelude::*;
 use crate::{state, t, theme};
 use glint_model::location::Location;
@@ -21,6 +22,17 @@ pub(super) enum Place {
     Recent,
 }
 
+/// What the search box's text was to narrow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Narrowed {
+    Folder,
+    RecycleBin,
+    /// The Gallery or Recent, which have files of many folders.
+    ManyFolders,
+    /// The results of a search in this place.
+    Results(Location),
+}
+
 /// A search's run, as far as the grid shows it.
 #[derive(Clone, Debug)]
 pub(super) struct Search {
@@ -29,6 +41,9 @@ pub(super) struct Search {
     pub running: bool,
     pub error: Option<Arc<FindError>>,
     pub skipped: Vec<NotSearched>,
+    /// Whether the lines of files were looked through too, and what they were not of.
+    pub lines: bool,
+    pub not_inside: Arc<[NotSearched]>,
 }
 
 /// Why there is nothing to show.
@@ -47,6 +62,8 @@ pub(super) enum Empty {
         query: String,
         scope: Location,
         skipped: Vec<NotSearched>,
+        lines: bool,
+        not_inside: Arc<[NotSearched]>,
         show_hidden: bool,
     },
     /// Only what a program's dialog doesn't ask for.
@@ -56,15 +73,15 @@ pub(super) enum Empty {
     /// Recent has nothing; `off` when Windows is set not to keep recently opened items.
     Recent { off: bool },
     /// The search box's text matches nothing here.
-    NoMatch { filter: String, bin: bool },
+    NoMatch { filter: String, among: Narrowed },
     /// The Recycle Bin has nothing in it.
     BinHasNothing,
-    /// Compare panes shows only the differences, and there are none: all `same` items match the other pane.
-    NoDifferences { same: usize },
+    /// Compare panes shows only the differences, and there are none.
+    NoDifferences(Alike),
     /// Everything here is hidden, and hidden items aren't shown.
     OnlyHidden,
     /// Nothing in the folder (or archive).
-    Folder { archive: bool },
+    Folder(Bare),
 }
 
 impl Empty {
@@ -86,18 +103,24 @@ impl Empty {
                 query: search.query.clone(),
                 scope: search.scope.clone(),
                 skipped: search.skipped.clone(),
+                lines: search.lines,
+                not_inside: search.not_inside.clone(),
                 show_hidden,
             })
         }
     }
 
     /// The state for a listing that made no rows, from what the tab shows. `listed` is how many entries the
-    /// listing has before hiding and filtering.
-    pub(super) fn of(filter: &str, bin: bool, listed: usize, archive: bool, diff_same: usize, place: Place) -> Empty {
+    /// listing has before hiding and filtering, and `alike` what Compare panes hides as no difference.
+    pub(super) fn of(filter: &str, bin: bool, listed: usize, bare: Bare, alike: Alike, place: Place) -> Empty {
         if !filter.is_empty() {
             Empty::NoMatch {
                 filter: filter.to_string(),
-                bin,
+                among: match place {
+                    _ if bin => Narrowed::RecycleBin,
+                    Place::Plain => Narrowed::Folder,
+                    Place::Gallery | Place::Recent => Narrowed::ManyFolders,
+                },
             }
         } else if bin && listed == 0 {
             Empty::BinHasNothing
@@ -105,12 +128,12 @@ impl Empty {
             Empty::Gallery
         } else if place == Place::Recent && listed == 0 {
             Empty::Recent { off: false }
-        } else if diff_same > 0 {
-            Empty::NoDifferences { same: diff_same }
+        } else if alike.any() {
+            Empty::NoDifferences(alike)
         } else if listed > 0 {
             Empty::OnlyHidden
         } else {
-            Empty::Folder { archive }
+            Empty::Folder(bare)
         }
     }
 }
@@ -150,6 +173,8 @@ pub(super) fn view(empty: &Empty, tab: TabId, cx: &App) -> impl IntoElement {
             query,
             scope,
             skipped,
+            lines,
+            not_inside,
             show_hidden,
         } => nothing_found(
             centered,
@@ -159,13 +184,15 @@ pub(super) fn view(empty: &Empty, tab: TabId, cx: &App) -> impl IntoElement {
                 query,
                 scope,
                 skipped,
+                lines: *lines,
+                not_inside,
                 show_hidden: *show_hidden,
             },
         ),
         Empty::LeftOut(left_out) => left_out.message(centered, t),
         Empty::Gallery => gallery_empty(centered, t, tab),
         Empty::Recent { off } => recent_empty(centered, t, *off),
-        Empty::NoMatch { filter, bin } => no_match(centered, t, tab, filter, *bin),
+        Empty::NoMatch { filter, among } => no_match(centered, t, tab, filter, among),
         Empty::BinHasNothing => centered
             .aria_label(t!("The Recycle Bin is empty"))
             .test_support()
@@ -179,7 +206,7 @@ pub(super) fn view(empty: &Empty, tab: TabId, cx: &App) -> impl IntoElement {
                 "What you delete waits here, to be restored or deleted for good."
             )))
             .into_any_element(),
-        Empty::NoDifferences { same } => no_differences(centered, t, *same),
+        Empty::NoDifferences(alike) => no_differences(centered, t, *alike),
         Empty::OnlyHidden => centered
             .aria_label(t!("This folder only has hidden items."))
             .test_support()
@@ -193,7 +220,7 @@ pub(super) fn view(empty: &Empty, tab: TabId, cx: &App) -> impl IntoElement {
                     .on_click(|_, _, cx| state::update(cx, |settings| settings.show_hidden = true)),
             )
             .into_any_element(),
-        Empty::Folder { archive } => folder_empty(centered, t, *archive, cx),
+        Empty::Folder(bare) => bare.message(centered, t, cx),
     }
 }
 
@@ -205,6 +232,8 @@ struct Found<'a> {
     query: &'a str,
     scope: &'a Location,
     skipped: &'a [NotSearched],
+    lines: bool,
+    not_inside: &'a [NotSearched],
     show_hidden: bool,
 }
 
@@ -233,8 +262,7 @@ fn search_failed(
     let heading = t!("The search failed");
     let (query, scope) = (query.to_owned(), scope.to_owned());
     centered
-        .role(Role::Alert)
-        .aria_label(heading.clone())
+        .tells(Role::Alert, heading.clone())
         .aria_description(error.to_owned())
         .test_support()
         .child(icon(IconName::TriangleAlert).size_6().text_color(t.destructive))
@@ -257,29 +285,34 @@ fn nothing_found(centered: Centered, t: &theme::Tokens, tab: TabId, found: &Foun
         query,
         scope,
         skipped,
+        lines,
+        not_inside,
         show_hidden,
     } = *found;
     // No words: the flat view of a folder with no files in it.
     let flat = query.is_empty();
     let heading = if flat {
         t!("No files in this folder or its subfolders")
+    } else if lines {
+        t!("No name and no line matches “{query}”", query = query.to_owned())
     } else {
         t!("Nothing named like “{query}”", query = query.to_owned())
     };
-    let hint = nothing_found_hint(skipped, show_hidden, flat);
+    let hint = nothing_found_hint(skipped, not_inside, show_hidden, flat);
     let hidden = (!show_hidden).then(|| {
         let (scope, query) = (scope.to_owned(), query.to_owned());
         Button::new("file-grid-search-hidden")
             .outline()
             .small()
             .icon(IconName::Eye)
-            .label(t!("Include hidden files"))
+            .label(t!("Show hidden items"))
+            .tooltip(hidden_everywhere())
             .on_click(move |_, _, cx| {
                 state::update(cx, |settings| settings.show_hidden = true);
                 search_again(tab, &query, Wider::in_scope(scope.clone()), cx);
             })
     });
-    let skipping = (!skipped.is_empty()).then(|| {
+    let skipping = (!skipped.is_empty() || !not_inside.is_empty()).then(|| {
         let (scope, query) = (scope.to_owned(), query.to_owned());
         Button::new("file-grid-search-skipped")
             .outline()
@@ -309,6 +342,7 @@ fn nothing_found(centered: Centered, t: &theme::Tokens, tab: TabId, found: &Foun
     centered
         .aria_label(heading.clone())
         .test_support()
+        .child(div().flex_1())
         .child(faded(t, IconName::SearchX))
         .child(strong(t, heading))
         .child(div().max_w(rems(24.)).child(hint))
@@ -321,6 +355,7 @@ fn nothing_found(centered: Centered, t: &theme::Tokens, tab: TabId, found: &Foun
                 .children(skipping)
                 .children(every_drive),
         )
+        .child(WhereItWent::of(query, scope))
         .into_any_element()
 }
 
@@ -361,7 +396,9 @@ fn recent_empty(centered: Centered, t: &theme::Tokens, off: bool) -> AnyElement 
             "It's set not to, in Settings → Personalization → Start: Show recently opened items in Start, Jump Lists and File Explorer. Turned on, the files you open in any app come here."
         )
     } else {
-        t!("The files and folders you open, here or in any app, come here, newest first.")
+        t!(
+            "The files and folders you open, here or in any app, come here, newest first. What is on a network drive isn't listed."
+        )
     };
     centered
         .aria_label(heading.clone())
@@ -376,45 +413,39 @@ fn recent_empty(centered: Centered, t: &theme::Tokens, off: bool) -> AnyElement 
         .into_any_element()
 }
 
-/// The search box's text matches nothing here.
-fn no_match(centered: Centered, t: &theme::Tokens, tab: TabId, filter: &str, bin: bool) -> AnyElement {
-    let place = if bin { t!("the Recycle Bin") } else { t!("this folder") };
+/// The search box's text matches nothing here, and a button that searches for it.
+fn no_match(centered: Centered, t: &theme::Tokens, tab: TabId, filter: &str, among: &Narrowed) -> AnyElement {
+    let within = |place: SharedString| t!("Nothing in {place} matches “{filter}”.", place = place, filter = filter);
+    let here = || t!("Nothing here matches “{filter}”.", filter = filter);
+    let (heading, search) = match among {
+        Narrowed::RecycleBin => (within(t!("the Recycle Bin")), None),
+        Narrowed::Folder => (
+            within(t!("this folder")),
+            Some((t!("Search subfolders too"), Wider::default())),
+        ),
+        Narrowed::ManyFolders => (here(), None),
+        Narrowed::Results(scope) => (here(), Some((t!("Search"), Wider::in_scope(scope.clone())))),
+    };
     centered
-        .aria_label(t!(
-            "Nothing in {place} matches “{filter}”.",
-            place = place,
-            filter = filter
-        ))
+        .aria_label(heading.clone())
         .test_support()
         .child(faded(t, IconName::SearchX))
-        .child(strong(
-            t,
-            t!("Nothing in {place} matches “{filter}”.", place = place, filter = filter),
-        ))
-        .when(!bin, |centered| {
+        .child(strong(t, heading))
+        .children(search.map(|(label, wider)| {
             let query = filter.to_owned();
-            centered.child(
-                Button::new("file-grid-search-subfolders")
-                    .outline()
-                    .small()
-                    .icon(IconName::Search)
-                    .label(t!("Search subfolders too"))
-                    .on_click(move |_, _, cx| {
-                        if let Some(explorer) = crate::explorer::try_explorer(cx) {
-                            explorer.update(cx, |explorer, cx| {
-                                explorer.run_find_in(tab, &query, &Wider::default(), cx).detach();
-                            });
-                        }
-                    }),
-            )
-        })
+            Button::new("file-grid-search-subfolders")
+                .outline()
+                .small()
+                .icon(IconName::Search)
+                .label(label)
+                .on_click(move |_, _, cx| search_again(tab, &query, wider.clone(), cx))
+        }))
         .into_any_element()
 }
 
 /// Compare panes shows only the differences, and there are none.
-fn no_differences(centered: Centered, t: &theme::Tokens, same: usize) -> AnyElement {
-    let heading = t!("No differences in this pane");
-    let line = no_differences_note(same);
+fn no_differences(centered: Centered, t: &theme::Tokens, alike: Alike) -> AnyElement {
+    let (heading, line) = no_differences_words(alike);
     centered
         .aria_label(heading.clone())
         .aria_description(line.clone())
@@ -436,28 +467,6 @@ fn no_differences(centered: Centered, t: &theme::Tokens, same: usize) -> AnyElem
         .into_any_element()
 }
 
-/// Nothing in the folder (or archive).
-fn folder_empty(centered: Centered, t: &theme::Tokens, archive: bool, cx: &App) -> AnyElement {
-    let title = if archive {
-        t!("This archive is empty")
-    } else {
-        t!("This folder is empty")
-    };
-    centered
-        .aria_label(title.clone())
-        .test_support()
-        .child(
-            div()
-                .opacity(0.9)
-                .child(crate::art::folder(px(72.), theme::folder_tone(cx), None, cx)),
-        )
-        .child(strong(t, title))
-        .when(!archive, |centered| {
-            centered.child(note(t!("Drop files here, or paste them with Ctrl+V.")))
-        })
-        .into_any_element()
-}
-
 /// A search again in `tab`, wider than Settings say if `wider` says so.
 fn search_again(tab: TabId, query: &str, wider: Wider, cx: &mut App) {
     // A search with no words is the flat view of the folder.
@@ -476,41 +485,58 @@ mod tests {
 
     #[test]
     fn the_message_follows_what_the_tab_shows() {
+        let none = Alike::default();
         assert_eq!(
-            Empty::of("zz", false, 5, false, 0, Place::Plain),
+            Empty::of("zz", false, 5, Bare::Plain, none, Place::Plain),
             Empty::NoMatch {
                 filter: "zz".into(),
-                bin: false
+                among: Narrowed::Folder
             }
         );
-        assert_eq!(Empty::of("", true, 0, false, 0, Place::Plain), Empty::BinHasNothing);
-        assert_eq!(Empty::of("", false, 3, false, 0, Place::Plain), Empty::OnlyHidden);
         assert_eq!(
-            Empty::of("", false, 0, true, 0, Place::Plain),
-            Empty::Folder { archive: true }
+            Empty::of("", true, 0, Bare::ReadOnly, none, Place::Plain),
+            Empty::BinHasNothing
+        );
+        assert_eq!(
+            Empty::of("", false, 3, Bare::Plain, none, Place::Plain),
+            Empty::OnlyHidden
+        );
+        assert_eq!(
+            Empty::of("", false, 0, Bare::Archive, none, Place::Plain),
+            Empty::Folder(Bare::Archive)
         );
         // A bin with things in it whose rows are all hidden or filtered isn't "empty".
-        assert_eq!(Empty::of("", true, 2, false, 0, Place::Plain), Empty::OnlyHidden);
-        // Only the differences shown, and none: the identical ones are what the folder has (hidden ones too).
         assert_eq!(
-            Empty::of("", false, 4, false, 4, Place::Plain),
-            Empty::NoDifferences { same: 4 }
+            Empty::of("", true, 2, Bare::ReadOnly, none, Place::Plain),
+            Empty::OnlyHidden
+        );
+        // Only the differences shown, and none: the identical ones are what the folder has (hidden ones too).
+        let four = Alike { same: 4, ..none };
+        assert_eq!(
+            Empty::of("", false, 4, Bare::Plain, four, Place::Plain),
+            Empty::NoDifferences(four)
         );
         assert_eq!(
-            Empty::of("zz", false, 4, false, 4, Place::Plain),
+            Empty::of("zz", false, 4, Bare::Plain, four, Place::Plain),
             Empty::NoMatch {
                 filter: "zz".into(),
-                bin: false
+                among: Narrowed::Folder
             }
         );
         // The Gallery and Recent have messages of their own when nothing is listed; a listing with only hidden
         // items is something else.
-        assert_eq!(Empty::of("", false, 0, false, 0, Place::Gallery), Empty::Gallery);
         assert_eq!(
-            Empty::of("", false, 0, false, 0, Place::Recent),
+            Empty::of("", false, 0, Bare::ReadOnly, none, Place::Gallery),
+            Empty::Gallery
+        );
+        assert_eq!(
+            Empty::of("", false, 0, Bare::ReadOnly, none, Place::Recent),
             Empty::Recent { off: false }
         );
-        assert_eq!(Empty::of("", false, 2, false, 0, Place::Gallery), Empty::OnlyHidden);
+        assert_eq!(
+            Empty::of("", false, 2, Bare::ReadOnly, none, Place::Gallery),
+            Empty::OnlyHidden
+        );
     }
 
     /// A search's run; `fd_said` is what fd said when it failed.
@@ -521,6 +547,8 @@ mod tests {
             running,
             error: fd_said.map(|said| Arc::new(FindError::Find(glint_core::find::Error::Fd(said.into())))),
             skipped: vec![NotSearched::Named("node_modules".into())],
+            lines: true,
+            not_inside: [NotSearched::GitIgnored].into(),
         }
     }
 
@@ -543,6 +571,8 @@ mod tests {
                 query: "invoice".into(),
                 scope: Location::from_path("C:\\Work"),
                 skipped: vec![NotSearched::Named("node_modules".into())],
+                lines: true,
+                not_inside: [NotSearched::GitIgnored].into(),
                 show_hidden: true
             })
         );

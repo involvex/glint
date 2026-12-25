@@ -1,5 +1,6 @@
 use super::*;
 use crate::components::preview::sources::{Sources, init_with};
+use crate::components::preview::{Found, spot};
 use crate::platform::pickers::{self, Kind};
 use crate::testing::{self, Scratch, entry_of, frames, has, has_id, table_of};
 use glint_core::archive::{Damage, Failure};
@@ -90,7 +91,7 @@ fn open_entry(
         }),
     };
     let (visual, view) = testing::open_window(cx, move |window, cx| {
-        cx.new(|cx| SheetPreview::with_workbooks(&entry, workbooks, window, cx))
+        cx.new(|cx| SheetPreview::with_workbooks(&entry, workbooks, window, cx).at(Place::Pane, window, cx))
     });
     let mut opened = Opened {
         view,
@@ -108,7 +109,12 @@ fn open(
     answer: impl Fn(usize) -> Result<Sheet, sheet::Error> + Send + Sync + 'static,
 ) -> Opened {
     cx.update(testing::init);
-    open_entry(cx, entry_of(r"C:\data\book.xlsx"), answer)
+    open_entry(cx, sized(entry_of(r"C:\data\book.xlsx")), answer)
+}
+
+/// `entry` as a file with something in it.
+fn sized(entry: FileEntry) -> FileEntry {
+    FileEntry { size: 100, ..entry }
 }
 
 impl Opened {
@@ -236,6 +242,9 @@ fn a_sheet_that_is_cut_says_how_much_of_it_is_shown(cx: &mut TestAppContext) {
     assert!(has(&mut book.visual, "300 columns · 5,000 rows"));
     let part = testing::by_id(&mut book.visual, "table-part");
     assert_eq!(part.label(), Some("First 3 rows · First 3 columns"));
+    book.filter("zzz");
+    assert!(has(&mut book.visual, "300 columns · 0 of the first 3 rows"));
+    assert!(has(&mut book.visual, "None of the first 3 rows match."));
 }
 
 #[gpui_kit::test]
@@ -264,6 +273,70 @@ fn picking_a_sheet_reads_it_and_starts_the_filter_over(cx: &mut TestAppContext) 
     // The sheet that is showing isn't read for a press on its tab.
     book.pick(1);
     assert_eq!(book.asked().len(), 2);
+}
+
+/// Row `row` of the sheet called `sheet`, with `words` at the start of its line.
+fn found(sheet: &str, row: u32, words: &str) -> Found {
+    Found {
+        path: r"C:\data\book.xlsx".into(),
+        at: FoundAt::Row(SheetRow {
+            sheet: sheet.into(),
+            row,
+            first: Some(0..words.len()),
+            words: words.into(),
+        }),
+    }
+}
+
+impl Opened {
+    /// A search's line pressed in the list.
+    fn press_found(&mut self, found: Found) {
+        self.visual.update(|_, cx| spot(cx, found));
+        self.settle();
+    }
+
+    /// The first row and the first column that are selected.
+    fn selected(&self) -> Option<(usize, usize)> {
+        let table = self.view.read_with(&self.visual, |view, _| view.table.clone());
+        let selected = table.read_with(&self.visual, Table::selected)?;
+        Some((*selected.0.start(), *selected.1.start()))
+    }
+}
+
+#[gpui_kit::test]
+fn what_a_search_found_is_shown_in_its_own_sheet(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    cx.update(testing::init);
+    cx.update(|cx| spot(cx, found(SHEETS[1], 2, "حقيبة")));
+    let mut book = open_entry(cx, sized(entry_of(r"C:\data\book.xlsx")), |at| Ok(sheet_at(at)));
+    assert_eq!(book.asked(), [None, Some(1)]);
+    assert_eq!((book.items().len(), book.selected()), (2, Some((1, 0))));
+
+    book.press_found(found(SHEETS[0], 3, "قلم"));
+    assert_eq!((book.items().len(), book.selected()), (3, Some((2, 0))));
+    assert_eq!(book.asked(), [None, Some(1), Some(0)]);
+    // In the sheet that is shown nothing has to be read.
+    book.press_found(found(SHEETS[0], 1, "pen"));
+    assert_eq!(book.selected(), Some((0, 0)));
+    // One that has been renamed or hidden since.
+    book.press_found(found("Costs", 2, "book"));
+    assert_eq!(book.selected(), None);
+    assert_eq!(book.asked().len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_press_on_the_sheet_still_shown_calls_off_the_one_being_read(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut book = open(cx, |at| Ok(sheet_at(at)));
+    book.filter("bo");
+    book.visual.update(|window, cx| {
+        window.click(("sheet-tab", 1_usize), cx);
+        window.click(("sheet-tab", 0_usize), cx);
+    });
+    book.settle();
+    assert_eq!(book.items(), ["book"], "it is still filtered");
 }
 
 /// A cell has the lines that were typed in it with Alt+Enter, and each row has room for those of its own.
@@ -359,6 +432,41 @@ fn a_workbook_that_cannot_be_read_says_why(cx: &mut TestAppContext) {
     assert!(!book.has_rows_to_filter());
 }
 
+/// No reader opens a workbook of no bytes, which isn't a damaged one. It keeps its filter for what is written to it.
+#[gpui_kit::test]
+fn a_workbook_emptied_and_written_again_says_it_is_empty_and_keeps_its_filter(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let is_emptied = Arc::new(AtomicBool::new(false));
+    let emptied = is_emptied.clone();
+    let mut book = open(cx, move |at| {
+        if emptied.load(Ordering::SeqCst) {
+            return Err(sheet::Error::TooBig);
+        }
+        Ok(sheet_at(at))
+    });
+    book.filter("bo");
+    let shown = book.items();
+    let written = |book: &mut Opened, size| {
+        is_emptied.store(size == 0, Ordering::SeqCst);
+        let entry = FileEntry {
+            size,
+            ..entry_of(r"C:\data\book.xlsx")
+        };
+        let renews = |view: &mut SheetPreview, window: &mut Window, cx: &mut Context<SheetPreview>| {
+            view.renew(&entry, window, cx)
+        };
+        assert!(book.view.update_in(&mut book.visual, renews));
+        testing::settle(&mut book.visual, "it is read", |cx| {
+            book.view.read_with(cx, |view, _| view.reading.is_none())
+        });
+    };
+    written(&mut book, 0);
+    assert!(has(&mut book.visual, "This file is empty."));
+    written(&mut book, 100);
+    assert_eq!(book.items(), shown);
+}
+
 /// The sheets that can be read are still there to pick from when one of them can't.
 #[gpui_kit::test]
 fn a_sheet_that_cannot_be_read_leaves_the_others_to_pick(cx: &mut TestAppContext) {
@@ -428,7 +536,7 @@ fn what_the_workbooks_reader_says_is_only_in_the_details(cx: &mut TestAppContext
     let dir = Scratch::new("sheet-broken");
     let path = dir.join("broken.xlsx");
     std::fs::write(&path, b"no workbook").expect("the temp file");
-    let entry = entry_of(&into_text(&path));
+    let entry = sized(entry_of(&into_text(&path)));
     let (mut visual, view) =
         testing::open_window(cx, move |window, cx| cx.new(|cx| SheetPreview::new(&entry, window, cx)));
     testing::settle(&mut visual, "the failure", |cx| {

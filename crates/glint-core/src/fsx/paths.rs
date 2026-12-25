@@ -8,6 +8,7 @@ use crate::host::async_runtime::spawn_blocking;
 use glint_model::paths::{into_text, server_alone};
 use glint_win::text::{absolute, exact_path};
 use glint_win::volumes::NoDiskDialogs;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -94,6 +95,27 @@ pub async fn peek_path(path: String) -> Option<String> {
     })
     .await
     .ok()?
+}
+
+/// Which of `paths` are gone: not there, on a drive or share that answers. One that doesn't (a stick taken out, a share
+/// that dropped) says nothing about what is on it, and neither does an item this account may not look at.
+#[must_use]
+pub fn gone<P: AsRef<Path>>(mut paths: Vec<P>) -> Vec<P> {
+    let _no_dialogs = NoDiskDialogs::on_this_thread();
+    // Each is asked once: one that dropped can take Windows half a minute.
+    let mut roots: HashMap<PathBuf, bool> = HashMap::new();
+    let is_there = |root: &Path| match std::fs::metadata(root) {
+        Ok(_) => true,
+        // A share whose top is closed to this account, but not what is in it.
+        Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
+    };
+    let mut is_gone = |path: &Path| {
+        let root = path.ancestors().last().unwrap_or(path).to_path_buf();
+        *roots.entry(root).or_insert_with_key(|root| is_there(root))
+            && std::fs::symlink_metadata(exact_path(path)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    paths.retain(|path| is_gone(path.as_ref()));
+    paths
 }
 
 /// [`normalize`], or [`normalize_exact`] when that is another path and something is there.
@@ -186,6 +208,30 @@ pub(super) fn normalize_path(path: &Path) -> io::Result<PathBuf> {
         *letter = u16::from(byte.to_ascii_uppercase());
     }
     Ok(OsString::from_wide(&units).into())
+}
+
+/// `paths` without those that are in a folder among them, which takes them along. What is reached through a link to a folder
+/// is somewhere else, and a drive itself doesn't go.
+pub(crate) fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let among: HashSet<OsString> = paths.iter().map(|path| lowercase(path.as_os_str())).collect();
+    let is_among = |folder: &Path| folder.parent().is_some() && among.contains(&lowercase(folder.as_os_str()));
+    let is_link = |folder: &Path| {
+        let found = exact_path(folder).symlink_metadata();
+        found.is_ok_and(|found| found.file_type().is_symlink())
+    };
+    // The items of one folder all go along, or none.
+    let mut folders: HashMap<PathBuf, bool> = HashMap::new();
+    paths.retain(|path| {
+        let Some(folder) = path.parent() else { return true };
+        let goes_along = (folders.get(folder).copied()).unwrap_or_else(|| {
+            let nearest = folder.ancestors().position(is_among);
+            let goes_along = nearest.is_some_and(|nearest| !folder.ancestors().take(nearest + 1).any(is_link));
+            folders.insert(folder.to_path_buf(), goes_along);
+            goes_along
+        });
+        !goes_along
+    });
+    paths
 }
 
 /// `path` in lower case as `str::to_lowercase` makes text, with every unpaired surrogate kept: a key under which two

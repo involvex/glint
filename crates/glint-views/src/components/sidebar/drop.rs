@@ -4,14 +4,88 @@
 //! words on the drag picture ([`Under`]), so the rules are tested without a window.
 
 use super::rows::Row;
-use crate::drops::into_folder;
+use crate::drops::{self, into_folder};
 use crate::explorer::droppable;
 use crate::platform::dragdrop::Under;
 use crate::t;
 use glint_model::location::{Location, Place};
 use glint_model::paths::RECYCLE_BIN;
 use glint_model::sidebar::SidebarSection;
+use gpui_kit::{App, Pixels, Point};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Where the files that are being dragged are over the sidebar.
+///
+/// A folder that opens meanwhile puts its rows in under them, and what is at the pointer then isn't what they were brought to.
+/// They stay with the row they were over, wherever that is now, until they move on and a person can have seen it. Until then
+/// no other row takes them.
+#[derive(Default)]
+pub(super) struct Over {
+    /// Which drag it is ([`drops::serial`]).
+    drag: usize,
+    /// The row they are over ([`Row::key`]), and where they are.
+    row: Option<(String, Point<Pixels>)>,
+    /// When the rows moved under them, while that counts.
+    shifted: Option<Instant>,
+    /// Another row was brought under them since, and is asked about later.
+    asks: bool,
+}
+
+impl Over {
+    /// Lets go of what was so in another drag.
+    fn refresh(&mut self, cx: &App) {
+        let drag = drops::serial(cx);
+        if self.drag != drag {
+            *self = Self {
+                drag,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// The sidebar has other rows from now on.
+    pub(super) fn rows_moved(&mut self, cx: &App) {
+        self.refresh(cx);
+        self.shifted = Some(cx.background_executor().now());
+        self.asks = false;
+    }
+
+    /// Whether to ask later about a row that doesn't take them yet: once for each time that the rows moved.
+    pub(super) fn asks_later(&mut self) -> bool {
+        !std::mem::replace(&mut self.asks, true)
+    }
+
+    /// The files are at `at` now, wherever in the window that is.
+    pub(super) fn moved_to(&mut self, at: Point<Pixels>, cx: &App) {
+        self.refresh(cx);
+        let is_away = self.row.as_ref().is_none_or(|(_, there)| drops::is_away(at, *there));
+        if is_away && self.shifted.is_some_and(|since| drops::can_be_seen(since, cx)) {
+            self.shifted = None;
+        }
+    }
+
+    /// Whether files at `at` are over the row called `key`, which is under them (`is_under`) or not.
+    pub(super) fn is_on(&self, key: &str, at: Point<Pixels>, is_under: bool) -> bool {
+        if self.shifted.is_none() {
+            return is_under;
+        }
+        let row = self.row.as_ref().filter(|(row, _)| row == key);
+        row.is_some_and(|(_, there)| is_under || !drops::is_away(at, *there))
+    }
+
+    /// The row called `key` has them at `at`.
+    pub(super) fn stand_on(&mut self, key: &str, at: Point<Pixels>) {
+        if self.shifted.is_none() {
+            self.row = Some((key.to_owned(), at));
+        }
+    }
+
+    /// Whether the row they are over may be elsewhere than under them.
+    pub(super) fn is_shifted(&self, cx: &App) -> bool {
+        self.shifted.is_some() && self.drag == drops::serial(cx)
+    }
+}
 
 /// Where a drop on a row goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,16 +94,16 @@ pub(super) enum Target {
     Folder(PathBuf),
     /// The Recycle Bin: the files are recycled, whatever the keys.
     Bin,
-    /// This section of the sidebar: the folders among the files are pinned in it, and stay where they are.
+    /// This section of the sidebar: the files are pinned in it, and stay where they are.
     Pins(SidebarSection),
 }
 
 /// What a drop on `row` would do, or `None` for a row that takes no files: Recent and Gallery (views, not folders), a
-/// pinned folder in an archive (read-only), and a section's title but for two: Pinned, and Quick access, which File
-/// Explorer pins to and which is there before anything is pinned.
+/// pinned folder in an archive (read-only), a pinned file (a program opens them: `Sidebar::opens_in`), and a section's
+/// title but for two: Pinned, and Quick access, which File Explorer pins to and which is there before anything is pinned.
 pub(super) fn target_of(row: &Row) -> Option<Target> {
     let place = match row {
-        Row::Place(p) => &p.location,
+        Row::Place(p) if !p.is_file() => &p.location,
         Row::Folder(f) => &f.location,
         Row::Heading {
             section: section @ (SidebarSection::Pinned | SidebarSection::QuickAccess),
@@ -46,8 +120,9 @@ pub(super) fn target_of(row: &Row) -> Option<Target> {
 
 /// The drag picture's words for dropping `dragged` on `row` named `name`, or `None` where the drop is
 /// refused: the row takes nothing, or the files are already there (or are that folder or above it), so there
-/// is nothing to do. `name` is the row's name as the person reads it. `folders` is whether there is one among them.
-pub(super) fn under(row: &Row, name: &str, dragged: &[PathBuf], folders: bool) -> Option<Under> {
+/// is nothing to do. `name` is the row's name as the person reads it. `pins` is whether there is one among them that can
+/// be pinned.
+pub(super) fn under(row: &Row, name: &str, dragged: &[PathBuf], pins: bool) -> Option<Under> {
     match target_of(row)? {
         Target::Folder(dest) => dragged
             .iter()
@@ -55,7 +130,7 @@ pub(super) fn under(row: &Row, name: &str, dragged: &[PathBuf], folders: bool) -
             .then(|| into_folder(name, &dest)),
         Target::Bin => Some(into_folder(name, Path::new(RECYCLE_BIN))),
         // Nothing is copied or moved, whichever the keys say.
-        Target::Pins(section) => folders.then(|| {
+        Target::Pins(section) => pins.then(|| {
             let says = if section == SidebarSection::QuickAccess {
                 t!("Pin to Quick access")
             } else {
@@ -124,11 +199,16 @@ mod tests {
             None,
             "an archive is read-only"
         );
+        assert_eq!(
+            target_of(&place(Glyph::File, "D:\\a.txt")),
+            None,
+            "a pinned file is no folder"
+        );
         assert_eq!(target_of(&Row::AddConnection), None);
     }
 
     #[test]
-    fn the_titles_of_pinned_and_quick_access_pin_the_folders_dropped_on_them() {
+    fn the_titles_of_pinned_and_quick_access_pin_what_is_dropped_on_them() {
         let title = |section| Row::Heading {
             section,
             link: None,
@@ -143,12 +223,12 @@ mod tests {
             (SidebarSection::QuickAccess, "Pin to Quick access"),
         ] {
             let row = title(section);
-            let says = under(&row, "Pinned", &dragged, true).expect("a folder is pinned");
+            let says = under(&row, "Pinned", &dragged, true).expect("it is pinned");
             assert!(
                 says.copy == words && says.moves == words && says.place == DropPlace::Aside,
                 "nothing is moved: {says:?}"
             );
-            assert_eq!(under(&row, "Pinned", &dragged, false), None, "a file isn't");
+            assert_eq!(under(&row, "Pinned", &dragged, false), None, "it isn't there");
         }
         assert_eq!(target_of(&title(SidebarSection::ThisPc)), None);
     }

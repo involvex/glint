@@ -8,9 +8,11 @@ mod cards;
 mod find;
 mod frame;
 mod host;
+mod inside;
 mod menu;
 mod pane;
 mod picture;
+mod plugin;
 mod quick_look;
 mod renew;
 
@@ -23,28 +25,33 @@ use super::quick_look::{QuickLook, current as open_quick_look, toggle as toggle_
 use super::sheet::SheetPreview;
 use super::shell::{self, ShellHost, State};
 use super::sources::{
-    self, ArchiveError, ArchiveFacts, Ask, CountError, Counts, Media, Native, OcrError, Sources, TextFn,
-    ThumbnailError, UnblockFn, Unread,
+    self, ArchiveError, ArchiveFacts, Ask, Codecs, CountError, Counts, Media, Native, OcrError, PictureError, Sources,
+    TextFn, ThumbnailError, UnblockFn, Unread,
 };
 use crate::components::file_grid::thumbnail::{self, NoThumbs};
+use crate::components::row_facts;
 use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::explorer::{self, CompressFormat, Explorer, Measured, NavOptions};
 use crate::kit::prelude::*;
 use crate::platform::preview_host::{Event, Options, PreviewError, Token};
 use crate::testing::pictures::Stet;
+use crate::testing::written::on_letter;
 use crate::testing::{self, Scratch, read_of};
 use glint_core::archive::{Failure, Unreadable};
 use glint_core::doctext::Reading;
 use glint_core::fsx::TextPreview as TextRead;
+use glint_core::shell::Error as ShellError;
 use glint_model::entries::{FileEntry, attr};
 use glint_model::location::{Location, Place};
+use glint_model::page_text::PageText;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{BackgroundExecutor, Entity, TestAppContext, VisualTestContext};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A 24-bit BMP of one color: the simplest picture to make by hand, and one GPUI decodes.
@@ -107,12 +114,15 @@ pub(crate) struct Fake {
     /// The next read of a photo's details waits for a message on this (None: answers at once).
     pub media_gate: RefCell<Option<async_channel::Receiver<()>>>,
     pub thumbnail: RefCell<Option<glint_core::thumbs::Thumbnail>>,
+    pub codecs: Arc<FakeCodecs>,
     /// What draws EPS files: not installed, to begin with.
     pub stet: Arc<Stet>,
     pub lines: RefCell<Vec<String>>,
     /// The next read of a picture's text waits for a message on this (None: answers at once).
     pub ocr_gate: RefCell<Option<async_channel::Receiver<()>>>,
     pub extracted: RefCell<HashMap<String, String>>,
+    /// Another program holds the clipboard, so no picture gets there.
+    pub clipboard_busy: Cell<bool>,
     /// Everything the pane asked of the sources, in order: "text <path>", "media <path>", "show 1 <path>"…
     pub log: RefCell<Vec<String>>,
     /// The previews the host was asked for. The log has their numbers, from 1.
@@ -123,6 +133,39 @@ pub(crate) struct Fake {
     pub no_window: Cell<bool>,
     /// The last rectangle given to the host.
     pub rect: Cell<Option<Bounds<Pixels>>>,
+}
+
+/// Windows' codecs, which read no picture until its size is set.
+#[derive(Default)]
+pub(crate) struct FakeCodecs {
+    pub size: Mutex<Option<(u32, u32)>>,
+    /// They know a picture's size and can't read the rest of it.
+    pub is_broken: AtomicBool,
+    /// How many times they were asked for a whole picture.
+    pub read: AtomicUsize,
+}
+
+impl FakeCodecs {
+    fn sources(self: &Arc<Self>) -> Codecs {
+        let (sizes, reads) = (self.clone(), self.clone());
+        Codecs {
+            size: Arc::new(move |_| sizes.size.lock().unwrap().ok_or(ShellError::Panicked)),
+            read: Arc::new(move |_| {
+                reads.read.fetch_add(1, Ordering::Relaxed);
+                let size = *reads.size.lock().unwrap();
+                let own = size.filter(|_| !reads.is_broken.load(Ordering::Relaxed));
+                let (width, height) = own.ok_or(ShellError::Panicked)?;
+                Ok(glint_core::shell::Decoded {
+                    own: (width, height),
+                    pixels: glint_core::thumbs::Pixels {
+                        width,
+                        height,
+                        bgra: [3, 2, 1, 255].repeat((width * height) as usize),
+                    },
+                })
+            }),
+        }
+    }
 }
 
 /// What the fake says of an archive nobody set an answer for.
@@ -151,7 +194,10 @@ impl Fake {
             document: self.document(),
             counts: {
                 let fake = fake.clone();
-                Rc::new(move |_| {
+                Rc::new(move |path| {
+                    fake.log
+                        .borrow_mut()
+                        .push(format!("count {}", glint_model::paths::into_text(path)));
                     let answer = fake.counts.borrow().clone().unwrap_or(Ok(Counts {
                         folders: 1,
                         files: 2,
@@ -203,6 +249,7 @@ impl Fake {
                     Box::pin(async move { answer })
                 })
             },
+            codecs: self.codecs.sources(),
             drawing: {
                 let stet = self.stet.clone();
                 Arc::new(move |_| Ok(stet.open()))
@@ -230,6 +277,7 @@ impl Fake {
                     Box::pin(async { Ok(()) })
                 })
             },
+            copy: self.copy(),
             ocr: self.ocr(),
             unblock: self.unblock(),
             native: self.native(),
@@ -264,17 +312,34 @@ impl Fake {
         })
     }
 
-    /// Windows' OCR: the lines set, once the gate (when one is set) opens.
-    fn ocr(self: &Rc<Self>) -> Ask<Result<Vec<String>, OcrError>> {
+    /// Logs the copy, which fails while another program holds the clipboard.
+    fn copy(self: &Rc<Self>) -> Ask<Result<(), PictureError>> {
         let fake = self.clone();
-        Rc::new(move |_| {
-            let lines = fake.lines.borrow().clone();
+        Rc::new(move |path| {
+            fake.note(format!("copy {}", path.display()));
+            let busy = fake.clipboard_busy.get();
+            Box::pin(async move {
+                if busy {
+                    Err(ShellError::ClipboardBusy.into())
+                } else {
+                    Ok(())
+                }
+            })
+        })
+    }
+
+    /// Windows' OCR: the lines set, once the gate (when one is set) opens.
+    fn ocr(self: &Rc<Self>) -> Ask<Result<PageText, OcrError>> {
+        let fake = self.clone();
+        Rc::new(move |path| {
+            fake.note(format!("ocr {}", path.display()));
+            let text = on_letter(&fake.lines.borrow().join("\n"));
             let gate = fake.ocr_gate.borrow_mut().take();
             Box::pin(async move {
                 if let Some(gate) = gate {
                     gate.recv().await.ok();
                 }
-                Ok(lines)
+                Ok(text)
             })
         })
     }
@@ -405,12 +470,14 @@ impl Env {
 
     /// Lets the pane settle, and Quick Look when it is open: the clock moves on (the selection rests, the old preview
     /// holds for the next) until the preview shown is all there, its picture decoded or its text read on core's
-    /// threads.
+    /// threads, as are the marks of a folder.
     pub(super) fn settle(&mut self) {
         self.until("the preview is all there", |env| {
             let pane = env.pane.clone();
             env.visual.update(|_, cx| {
-                pane.read(cx).at_rest(cx) && open_quick_look(cx).is_none_or(|look| look.read(cx).at_rest(cx))
+                pane.read(cx).at_rest(cx)
+                    && open_quick_look(cx).is_none_or(|look| look.read(cx).at_rest(cx))
+                    && !row_facts::shared(cx).read(cx).reading()
             })
         });
     }
@@ -518,7 +585,7 @@ impl Env {
     pub(super) fn show_as(&mut self, view: View) {
         self.visual.update(|_, cx| {
             chosen(cx).update(cx, |chosen, cx| {
-                chosen.view = view;
+                chosen.view = Some(view).filter(|view| *view != View::File);
                 cx.notify();
             });
         });

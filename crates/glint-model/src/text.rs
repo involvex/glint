@@ -4,7 +4,7 @@
 //! rg reports hits as UTF-8 byte offsets, so `segments` works on bytes. The text it returns is split on char
 //! boundaries, so the UI can use it directly.
 
-use crate::chardiff::clusters;
+use crate::chardiff::{clusters, sticks};
 use crate::cut::Cut;
 use regex::{NoExpand, Regex, RegexBuilder};
 
@@ -32,6 +32,22 @@ pub fn is_rtl_letter(c: char) -> bool {
         && c.is_alphabetic()
 }
 
+/// Whether `c` is as wide as two letters where all letters are as wide: a Chinese, Japanese or Korean character.
+#[must_use]
+pub const fn is_wide_letter(c: char) -> bool {
+    matches!(c,
+        '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'
+        | '\u{FE30}'..='\u{FE6F}' | '\u{FF00}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}'
+        | '\u{20000}'..='\u{3FFFD}')
+}
+
+/// Whether `c` is one of the marks that set the direction of a line, or of the embeddings, overrides and isolates that
+/// set the one of the text they enclose. None of them is ever seen.
+#[must_use]
+pub fn is_direction_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// `name` in at most `most` characters, for a line of words that it stands in. A longer one keeps its beginning and its
 /// end, where a file's extension is, around "…". A character and the marks on it stay together.
 #[must_use]
@@ -47,6 +63,94 @@ pub fn shortened(name: &str, most: usize) -> Cow<'_, str> {
         characters[characters.len() - end..].concat(),
     );
     format!("{}…{}", begins.trim_end(), ends.trim_start()).into()
+}
+
+/// The fewest characters at the beginning of a name that are worth an "…" in their place.
+const WORTH_LEAVING_OUT: usize = 12;
+
+/// Where in `name` the part begins that tells it apart from the names `beside` it: in "Report 2026-03 final.pdf" beside
+/// "Report 2026-02 final.pdf" that is "03 final.pdf", and a line with no room for all of it can leave out some of what
+/// is before. The part begins with a word or a number, whole in both names. `None` when none of them is alike: they share
+/// fewer than twelve characters, in any case, or are the same.
+///
+/// It can be another part beside each of them, as where the reports of the next customer begin. Then it is the one that
+/// tells `name` apart from the most of them: `fits` says whether there is room for all of the name from a place on, and
+/// where there isn't, a part that begins later is out of sight.
+#[must_use]
+pub fn own_part<'a>(
+    name: &str,
+    beside: impl IntoIterator<Item = &'a str>,
+    fits: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let parts: Vec<usize> = beside
+        .into_iter()
+        .filter_map(|other| differs_from(name, other))
+        .collect();
+    parts.iter().copied().max_by_key(|&own| {
+        let whole = fits(own);
+        let told_apart = parts.iter().filter(|&&part| part == own || (whole && part > own));
+        // Of two as good, the later one: it leaves more room for the beginning.
+        (told_apart.count(), own)
+    })
+}
+
+/// [`own_part`] with one name beside it.
+fn differs_from(name: &str, other: &str) -> Option<usize> {
+    let mut others = other.chars();
+    let (mut before, mut shared, mut own) = (' ', 0, None);
+    for (at, c) in name.char_indices() {
+        let beside = others.next();
+        let same = beside.is_some_and(|beside| c == beside || c.to_lowercase().eq(beside.to_lowercase()));
+        // The number that ends here may go on in the other name, as in "1.pdf" beside "10.pdf": it is told apart whole.
+        let ends_there = same || beside.is_none_or(|beside| begins(before, beside));
+        if shared >= WORTH_LEAVING_OUT && ends_there && begins(before, c) {
+            own = Some(at);
+        }
+        if !same {
+            return own;
+        }
+        (before, shared) = (c, shared + 1);
+    }
+    // All of it is the beginning of the other one, unless they are the same.
+    others.next().and(own)
+}
+
+/// Whether a word, a number or a sign begins with `c`, which comes after `before`.
+fn begins(before: char, c: char) -> bool {
+    let between = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
+    // Chinese and Japanese are written without blanks: each of their characters counts as a word.
+    let a_word = |c: char| matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}');
+    let first = between(before)
+        || between(c)
+        || before.is_numeric() != c.is_numeric()
+        || (before.is_lowercase() && c.is_uppercase())
+        || a_word(c);
+    first && !sticks(c)
+}
+
+/// How far the stops of tabs are apart, in letters.
+const TAB: usize = 4;
+
+/// `code` with blanks for its tabs, as many as there are to the next stop. In a font that has all letters as wide its
+/// lines stand under one another as in an editor.
+#[must_use]
+pub fn without_tabs(code: &str) -> Cow<'_, str> {
+    if !code.contains('\t') {
+        return code.into();
+    }
+    let mut spread = String::with_capacity(code.len() + TAB);
+    let mut column = 0;
+    for c in code.chars() {
+        if c == '\t' {
+            let blanks = TAB - column % TAB;
+            spread.extend(std::iter::repeat_n(' ', blanks));
+            column += blanks;
+        } else {
+            spread.push(c);
+            column = if is_line_break(c) { 0 } else { column + 1 };
+        }
+    }
+    spread.into()
 }
 
 /// Whether `c` ends a line.
@@ -493,6 +597,123 @@ mod tests {
         }
     }
 
+    /// The part of `name` that tells it apart from the names `beside` it, in a line with room for `most` of its bytes.
+    fn own_in<'a>(name: &'a str, beside: &[&str], most: usize) -> Option<&'a str> {
+        let own = own_part(name, beside.iter().copied(), |at| name.len() - at <= most);
+        own.map(|at| name.cut(at..))
+    }
+
+    /// [`own_in`] with room for all of it.
+    fn own<'a>(name: &'a str, beside: &[&str]) -> Option<&'a str> {
+        own_in(name, beside, name.len())
+    }
+
+    #[test]
+    fn a_name_is_told_apart_from_one_that_begins_alike_by_its_end() {
+        for (name, beside, tells) in [
+            // The date, the time or the number that differs is whole.
+            (
+                "Report Acme 2026-03 final.pdf",
+                "Report Acme 2026-04 final.pdf",
+                "03 final.pdf",
+            ),
+            ("IMG_20260311_142233.jpg", "IMG_20260311_142241.jpg", "142233.jpg"),
+            ("Holiday in Rome 9.jpg", "Holiday in Rome 10.jpg", "9.jpg"),
+            ("Holiday in Rome 10.jpg", "Holiday in Rome 11.jpg", "10.jpg"),
+            // The number in one of them is the beginning of the other's.
+            ("Holiday in Rome 1.jpg", "Holiday in Rome 10.jpg", "1.jpg"),
+            ("Holiday in Rome 10.jpg", "Holiday in Rome 1.jpg", "10.jpg"),
+            // The word is whole, and one that begins with a capital in a longer one is a word.
+            ("Letter to the bank.docx", "Letter to the baker.docx", "bank.docx"),
+            ("CustomerInvoicesTest.cs", "CustomerInvoices.cs", "Test.cs"),
+            // In any case, as the list sorts them.
+            ("Quarterly Report 2.pdf", "QUARTERLY REPORT 3.PDF", "2.pdf"),
+            // One is the beginning of the other.
+            ("Quarterly report.pdf", "Quarterly report.pdf.bak", "pdf"),
+            ("Quarterly report.pdf.bak", "Quarterly report.pdf", ".bak"),
+            // Read from the right.
+            ("تقرير الربع الأول 2026-03.pdf", "تقرير الربع الأول 2026-04.pdf", "03.pdf"),
+            ("דוח רבעוני לשנת 2026.pdf", "דוח רבעוני לשנת 2027.pdf", "2026.pdf"),
+            // Without blanks between the words.
+            (
+                "公司二零二六年度财务报告第一季度.pdf",
+                "公司二零二六年度财务报告第二季度.pdf",
+                "一季度.pdf",
+            ),
+            // A letter and its accent, and the signs that make one picture, stay together.
+            (
+                "Une autre longue soire\u{301}e.txt",
+                "Une autre longue soiree.txt",
+                "soire\u{301}e.txt",
+            ),
+            (
+                "とても長い名前のファイルか\u{3099}.txt",
+                "とても長い名前のファイルか.txt",
+                "か\u{3099}.txt",
+            ),
+            (
+                "Photos of the \u{1F469}\u{1F3FD}\u{200D}\u{1F680}.jpg",
+                "Photos of the \u{1F469}\u{1F3FB}\u{200D}\u{1F680}.jpg",
+                "\u{1F469}\u{1F3FD}\u{200D}\u{1F680}.jpg",
+            ),
+        ] {
+            assert_eq!(own(name, &[beside]), Some(tells), "{name:?} beside {beside:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_told_apart_from_every_one_beside_it_that_is_alike() {
+        // The photo's raw file shares all but the ending with it, and the next photo doesn't share its time.
+        let (raw, next) = ("IMG_20260311_142233.dng", "IMG_20260311_142241.jpg");
+        let photo = "IMG_20260311_142233.jpg";
+        assert_eq!(own(photo, &[raw]), Some("jpg"));
+        assert_eq!(own(photo, &[raw, next]), Some("142233.jpg"));
+        assert_eq!(own(photo, &[next, raw]), Some("142233.jpg"));
+        assert_eq!(own(photo, &["Holiday in Rome 9.jpg", next]), Some("142233.jpg"));
+    }
+
+    #[test]
+    fn with_no_room_for_every_part_a_name_is_told_apart_from_the_most_of_those_beside_it() {
+        // Where one customer's reports end, the month tells apart as many as the name of the next one does.
+        let report = "Quarterly report Acme Corporation 2026-05 final.pdf";
+        let beside = [
+            "Quarterly report Acme Corporation 2026-03 final.pdf",
+            "Quarterly report Acme Corporation 2026-04 final.pdf",
+            "Quarterly report Globex Industries 2026-01 final.pdf",
+            "Quarterly report Globex Industries 2026-02 final.pdf",
+        ];
+        let customer = "Acme Corporation 2026-05 final.pdf";
+        assert_eq!(own_in(report, &beside, 34), Some(customer));
+        assert_eq!(own_in(report, &beside, 33), Some("05 final.pdf"));
+        // A line without room for the month either cuts that.
+        assert_eq!(own_in(report, &beside, 0), Some("05 final.pdf"));
+        // An episode and its subtitles are two of many: the episode's number comes first.
+        let episode = "The Northern Line S01E02 The long way home.mkv";
+        let beside = [
+            "The Northern Line S01E01 Departures.srt",
+            "The Northern Line S01E02 The long way home.srt",
+            "The Northern Line S01E03 Snow.mkv",
+        ];
+        assert_eq!(own_in(episode, &beside, 20), Some("02 The long way home.mkv"));
+        assert_eq!(own_in(episode, &beside[1..2], 20), Some("mkv"));
+    }
+
+    #[test]
+    fn a_name_like_none_beside_it_has_no_part_of_its_own() {
+        for beside in [
+            &[][..],
+            &["Letters.pdf", "Zoo.png"],
+            // Too little is shared to leave out.
+            &["Report 2025.pdf"],
+            // The very same, as a search finds it in several folders.
+            &["Report 2026.pdf"],
+            &["REPORT 2026.PDF"],
+        ] {
+            assert_eq!(own("Report 2026.pdf", beside), None, "{beside:?}");
+        }
+        assert_eq!(own("", &["", "a"]), None);
+    }
+
     #[test]
     fn a_text_has_the_lines_between_its_breaks() {
         for (text, between) in [
@@ -521,6 +742,15 @@ mod tests {
         assert_eq!(first("one\n\nthree", 2), ["one", "…"]);
         assert_eq!(first("one", 2), ["one"]);
         assert_eq!(first("", 2), [""]);
+    }
+
+    #[test]
+    fn a_tab_goes_on_to_the_next_stop() {
+        assert_eq!(without_tabs("\tlet a;"), "    let a;");
+        assert_eq!(without_tabs("a\tb\t\tc"), "a   b       c");
+        assert_eq!(without_tabs("four\tmore"), "four    more");
+        assert_eq!(without_tabs("one\n\ttwo"), "one\n    two");
+        assert!(matches!(without_tabs("  none"), Cow::Borrowed("  none")));
     }
 
     #[test]

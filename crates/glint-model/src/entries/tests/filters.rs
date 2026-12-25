@@ -22,6 +22,59 @@ fn terms_split_on_spaces_but_not_inside_quotes() {
 }
 
 #[test]
+fn a_filter_without_its_value_is_left_out_of_the_query_run_as_you_type() {
+    for unfinished in [
+        "ext:",
+        "size:>",
+        "dm:<=",
+        "PATH:",
+        "taken:",
+        "album:",
+        "label:",
+        "!label:",
+        "HAS:",
+        "cmt:",
+        "comment:",
+        "!comment:",
+    ] {
+        assert_eq!(ready_query(unfinished), "", "{unfinished}");
+        assert_eq!(ready_query(&format!("{unfinished} report")), "report");
+    }
+    // `tag:` alone stays.
+    for finished in [
+        "ext:pdf",
+        "size:>1mb",
+        "file:",
+        "folder:",
+        "report",
+        "tag:",
+        "label:red",
+        "LBL:red",
+        "!tag:old",
+        "has:comment",
+        "cmt:x",
+        "tags:a",
+    ] {
+        assert_eq!(ready_query(finished), finished);
+    }
+    assert_eq!(ready_query("ext:pdf size:>"), "ext:pdf");
+    assert_eq!(ready_query("label:red cmt: !tag:old"), "label:red !tag:old");
+}
+
+#[test]
+fn the_query_run_as_you_type_keeps_quoted_terms_whole() {
+    assert_eq!(ready_query("\"two words\" ext:"), "\"two words\"");
+    assert_eq!(
+        ready_query(r#"ext: "id":  \d+"#),
+        r#""id":  \d+"#,
+        "as typed, for a regular expression"
+    );
+    // The search splits terms on U+0085 (next line), which isn't one of the spaces the box trims.
+    let ready = ready_query("\"a\u{85}b\" c");
+    assert_eq!(terms(&ready), ["a\u{85}b", "c"]);
+}
+
+#[test]
 fn matching_mirrors_fd() {
     let listing = the_sorted_listing();
     let find = |q: &str| matches_in(&listing, q);
@@ -117,6 +170,16 @@ fn age_filters_use_the_given_time() {
     assert_eq!(find("dm:2w"), "new.txt,old.txt");
     assert_eq!(find("dm:7x"), "");
     assert_eq!(find("dm:d"), "");
+}
+
+/// Bug: the names that a Mac writes have the mark of a letter as a character of its own, and a keyboard types the two as
+/// one: "ü" found none of them.
+#[test]
+fn a_letter_with_a_mark_finds_the_names_that_a_mac_wrote() {
+    let list = [entry("U\u{0308}bersicht.pdf"), entry("Über.txt"), entry("Uber.txt")];
+    let find = |q: &str| matches_in(&list, q);
+    assert_eq!(find("über"), "U\u{0308}bersicht.pdf,Über.txt");
+    assert_eq!(find("uber"), "Uber.txt");
 }
 
 #[test]
@@ -319,7 +382,11 @@ fn attribute_predicates() {
     assert!(!is_recycled(&entry("plain.txt")) && is_recycled(&with("a", attr::RECYCLED)));
     assert!(!is_archived(&entry("plain.txt")) && is_archived(&with("a", attr::IN_ARCHIVE)));
     assert!(is_hidden(&with("a", attr::HIDDEN)) && !is_hidden(&entry("a")));
-    assert!(is_locked(&with("a", attr::IN_ARCHIVE | attr::ENCRYPTED)) && is_locked(&with("a", attr::UNREADABLE)));
+    assert!(is_locked(&with("a", attr::IN_ARCHIVE | attr::ENCRYPTED)));
+    assert!(is_locked(&with("a", attr::IN_ARCHIVE | attr::UNREADABLE)));
+    // Bug: a file that Windows encrypts, as on many a company's laptop, was called password-protected, and its preview asked
+    // for a password that doesn't exist.
+    assert!(!is_locked(&with("a", attr::ENCRYPTED)));
 }
 
 #[test]

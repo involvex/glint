@@ -1,15 +1,20 @@
 //! Drawing a picture: fitted, zoomed and moved about in its space, over what shows through it.
 
 use super::loupe::Loupe;
-use super::{Backdrop, Load, PictureView, Ready, measuring, release_retired, retire};
+use super::moves::Drag;
+use super::tools::ENDS;
+use super::{Backdrop, Load, PictureView, Ready, release_retired, retire};
 use crate::components::menus::OpenMenu;
+use crate::components::preview::on_page::following;
 use crate::components::preview::room::Room;
 use crate::components::preview::toolbar::percent_of;
 use crate::components::preview::trouble::{Told, cant_show};
 use crate::kit::prelude::*;
 use crate::{t, theme};
 use glint_model::num::{nearest_f32, saturating_i32, saturating_u8, saturating_u32};
-use gpui_kit::{MouseButton, MouseMoveEvent, ObjectFit, PinchEvent, RenderImage, ScrollEvent, canvas, fill, img, size};
+use gpui_kit::{
+    CursorStyle, MouseButton, MouseMoveEvent, ObjectFit, PinchEvent, RenderImage, ScrollEvent, canvas, fill, img, size,
+};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,9 +39,37 @@ impl PictureView {
         if !held.is_enough_for(self.useful(ready.own, ready.viewport)) {
             return None;
         }
-        let mut placed = ready.viewport.placed(ready.viewport.times(self.zoom), self.pan);
-        placed.origin += self.space.get().origin;
-        Loupe::over(held.picture.get()?, placed, at)
+        let picture = if self.playback.is_some() && !ready.fitted.sharpest {
+            &ready.sharper.as_ref()?.picture
+        } else {
+            self.shown_frame(ready)
+        };
+        Loupe::over(picture.get()?, self.placed()?, at)
+    }
+
+    /// What is in the picture's space, made for the room that this very frame has for it: while the pane is resized, the
+    /// picture goes with its edge.
+    fn in_space(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        fitted(move |bounds, window, cx| {
+            let id = view.entity_id();
+            view.update(cx, |view, cx| {
+                let before = (view.space.replace(bounds), view.zoom, view.pan);
+                view.follow_space(window);
+                if before != (bounds, view.zoom, view.pan) {
+                    // What is around it, such as how far it is zoomed, is told by the frame after this one. (GPUI drops
+                    // a redraw asked for during a draw.)
+                    window.on_next_frame(move |_, cx| cx.notify(id));
+                }
+                view.over_text = view.is_over_text(window.mouse_position());
+                match &view.load {
+                    Load::Ready(ready) => view.stage(ready, window, cx).into_any_element(),
+                    _ => view.waiting.clone().into_any_element(),
+                }
+            })
+        })
+        .absolute()
+        .size_full()
     }
 
     /// The picture's space with the picture in it. All of it takes the mouse, and the keyboard.
@@ -46,6 +79,11 @@ impl PictureView {
         let placed = ready.viewport.placed(times, self.pan);
         let can_move = ready.viewport.can_pan(times);
         let own = ready.own.size.map(f32::round);
+        let held = match self.drag {
+            Some(Drag::Text) => Some(CursorStyle::IBeam),
+            Some(Drag::Picture(_)) => can_move.then_some(CursorStyle::ClosedHand),
+            None => None,
+        };
         let layer = |picture: &Picture| {
             let image = picture.get()?.clone();
             Some(
@@ -86,22 +124,22 @@ impl PictureView {
             .overflow_hidden()
             .map(|stage| match () {
                 () if self.colors => stage.cursor_crosshair(),
-                () if can_move && self.drag.is_some() => stage.cursor_grabbing(),
+                () if self.over_text => stage.cursor_text(),
                 () if can_move => stage.cursor_grab(),
                 () => stage,
             })
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_wheel(event, cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.on_pinch(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_pointer_down))
-            // As for a press with the left button, the keyboard stays where it is.
+            // The keyboard stays where it is.
             .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default())
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.on_pointer_move(event, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.on_pointer_over(event, cx)))
             .on_hover(cx.listener(|this, over: &bool, _, cx| this.on_hover(*over, cx)))
             .children(behind)
             .children(under)
-            .children(layer(&ready.held().picture))
+            .children(layer(self.shown_frame(ready)))
+            .children(self.text_layer(placed, window, t))
+            .child(following(held, Self::on_pointer_move, Self::let_go, cx))
             .children(focus_ring(&self.focus, window, cx))
     }
 }
@@ -149,47 +187,47 @@ fn backdrop_layer(backdrop: Backdrop, checks: Hsla) -> impl IntoElement + Styled
 impl Render for PictureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         release_retired(window);
-        self.follow_space(window);
+        self.measure(window);
         self.keep_sharp(window, cx);
-        let (picture, tools) = match &self.load {
+        self.sync_playback(window, cx);
+        let tools = match &self.load {
             Load::Failed(trouble) => {
                 let told = Told::new(trouble).or_again(cx.listener(|this, _, window, cx| this.again(window, cx)));
                 let offer = trouble.lacks().and_then(|_| self.stet_offer(cx));
                 return cant_show(&self.entry, told, cx).children(offer).into_any_element();
             }
-            Load::Loading => (self.waiting.clone().into_any_element(), None),
+            Load::Loading => None,
             Load::Ready(ready) => {
-                let stage = self.stage(ready, window, cx).into_any_element();
                 let (tools, in_row) = self.tools(ready, window, cx);
                 self.in_row = in_row;
-                (stage, Some(tools))
+                Some(tools)
             }
         };
         let loupe = self.pointer.and_then(|at| self.loupe(at));
         let little = self.room.is_little(cx);
+        // Quick Look's box has the picture's shape: the picture goes to its edges, and the tools are alone in their row.
+        let to_the_edge = self.room.is_quick_looks();
         // As tall while the picture is read as with the tools in it, for the space to be measured once.
         let tools = if little {
             let over = tools.map(|tools| div().h(space(6.)).child(tools));
             over.map(|tools| self.room.over_the_foot(tools, window, cx).into_any_element())
         } else {
             let row = div().flex_none().w_full().h(space(6.)).children(tools);
+            let row = row.when(to_the_edge, |row| row.px(space(ENDS)).mb(space(1.5)));
             Some(row.into_any_element())
+        };
+        let (gap, padding) = match () {
+            () if to_the_edge => (1.5, 0.),
+            () if little => (2., 1.5),
+            () => (2., 4.),
         };
         Room::around(col())
             .id("preview-picture-pane")
             .size_full()
-            .gap(space(2.))
-            .p(space(if little { 1.5 } else { 4. }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key_down(event, cx)))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(measuring(self.space.clone(), cx.entity_id()))
-                    .child(picture),
-            )
+            .gap(space(gap))
+            .p(space(padding))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(div().relative().flex_1().min_h_0().w_full().child(Self::in_space(cx)))
             .children(tools)
             .children(loupe.map(|loupe| loupe.draw(cx)))
             .children(self.menu.as_ref().map(OpenMenu::layer))

@@ -1,5 +1,6 @@
 //! What a pane head says: the folder's title, facts and chips, worked out from the explorer.
 
+use crate::components::shortened::FactLine;
 use crate::components::status_bar::summary::{Category, FOLDERS, SAMPLE, items, spectrum_of_shown};
 use crate::components::tab_strip::{Glyph, glyph_of, name_of};
 use crate::dialogs::tags;
@@ -10,6 +11,7 @@ use crate::{t, theme};
 use glint_model::format::{format_count, format_size, plural};
 use glint_model::location::Location;
 use glint_model::marks::{Label, Marks, shown};
+use glint_model::plugins::Mark;
 
 use std::collections::HashMap;
 
@@ -23,7 +25,7 @@ pub struct Head {
     /// The place's name.
     pub title: SharedString,
     /// "6 folders · 15 files · 12.6 MB".
-    pub facts: SharedString,
+    pub facts: FactLine,
     /// The kinds, commonest first.
     pub kinds: Vec<Category>,
     /// The search box's text: the chip whose filter it is, is lit.
@@ -36,6 +38,8 @@ pub struct Head {
     pub real: bool,
     /// The labels the items are shown with, each with how many; empty until that is known.
     pub labels: Vec<LabelChip>,
+    /// What plugins say of the folder, at most one of each.
+    pub signs: Vec<Mark>,
 }
 
 /// A label's chip: the label the folder's items are shown with, and how many have it.
@@ -84,34 +88,41 @@ pub(super) fn label_query(name: &str) -> String {
 
 /// The line under the name: how many folders and files and how much they weigh; while the box narrows the list,
 /// how many of them are shown; for a folder too large to count by kind, how many items.
-pub(super) fn facts(tab: &Tab, kinds: &[Category]) -> SharedString {
+pub(super) fn facts(tab: &Tab, kinds: &[Category]) -> FactLine {
     // What the list shows: the items "Show hidden items" leaves out aren't counted.
     let entries = tab.entries().len().saturating_sub(tab.rows.hidden);
     if tab.is_closed() && tab.listing.is_none() {
-        return t!("No access");
+        return t!("No access").into();
     }
     if !tab.filter.trim().is_empty() {
         return t!(
             "{shown} of {count} shown",
             shown = format_count(tab.rows.len()),
             count = format_count(entries)
-        );
+        )
+        .into();
     }
     if entries == 0 && tab.listing.is_none() {
-        return SharedString::default();
+        return FactLine::default();
     }
-    holds(entries, kinds)
+    FactLine::of(facts_of(entries, kinds))
 }
 
 /// What a folder of `entries` items holds, in words: "6 folders · 15 files · 12.6 MB", "Empty", or how many items
 /// when it is too large to count by kind (`kinds` is the breakdown of its first `SAMPLE` entries).
 #[must_use]
 pub fn holds(entries: usize, kinds: &[Category]) -> SharedString {
+    i18n::join(&facts_of(entries, kinds), Separator::Dot).into()
+}
+
+/// What [`holds`] says, one fact after another.
+#[must_use]
+pub fn facts_of(entries: usize, kinds: &[Category]) -> Vec<String> {
     if entries == 0 {
-        return t!("Empty");
+        return vec![t!("Empty").to_string()];
     }
     if entries > SAMPLE {
-        return items(entries);
+        return vec![items(entries).to_string()];
     }
     let folders = kinds
         .iter()
@@ -134,15 +145,15 @@ pub fn holds(entries: usize, kinds: &[Category]) -> SharedString {
     if bytes > 0 {
         parts.push(crate::kit::ltr_unit(format_size(bytes)).to_string());
     }
-    i18n::join(&parts, Separator::Dot).into()
+    parts
 }
 
 impl Head {
-    /// The head of pane `pane`; None when the pane shows This PC or a search's results.
+    /// The head of pane `pane`; None when the pane shows This PC, a plugin's page or a search's results.
     #[must_use]
     pub fn of(explorer: &Explorer, pane: usize) -> Option<Head> {
         let tab = explorer.pane_tab(pane)?;
-        if tab.find.is_some() || tab.is_this_pc() {
+        if tab.find.is_some() || tab.location.is_page() {
             return None;
         }
         // The folder's make-up: the breakdown the status bar's popover shows, of the items the list shows (a
@@ -167,6 +178,7 @@ impl Head {
             is_gallery: tab.location.is_gallery(),
             real: tab.location.is_folder_path() && tab.archive().is_none() && !tab.location.in_archive_path(),
             labels: Vec::new(),
+            signs: Vec::new(),
         })
     }
 }

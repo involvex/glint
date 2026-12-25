@@ -4,9 +4,11 @@ use super::band::Pointed;
 use super::draw::{Fit, chip_width, split_room};
 use super::*;
 use crate::components::menus::OpenMenu;
+use crate::components::shortened::drawn_instead;
 use crate::components::status_bar::summary::{Category, FOLDERS};
 use crate::explorer::NavOptions;
 use crate::explorer::fake::{FakeDisk, file, folder};
+use crate::plugins::fake::fake_with_marks;
 use crate::testing;
 use glint_kit::testing::passes_on;
 use gpui_kit::test::TestWindowExt as _;
@@ -29,11 +31,18 @@ fn disk() -> FakeDisk {
     disk
 }
 
+/// An app whose marks are read without core: nothing has any.
+fn init(cx: &mut App) {
+    testing::init(cx);
+    tags_hub::init_with(cx, facts_fake::MarksBackend::with(&[]));
+    row_facts::init_with(cx, facts_fake::Media::with(vec![]));
+}
+
 /// A window holding the head of pane 0, with `C:\Work` open.
 fn open(cx: &mut TestAppContext) -> (Entity<PaneHead>, VisualTestContext) {
     let disk = disk();
     cx.update(|cx| {
-        testing::init(cx);
+        init(cx);
         explorer::init_with(cx, disk.source());
     });
     let (head, visual) = cx.add_window_view(|window, cx| PaneHead::new(0, window, cx));
@@ -75,7 +84,7 @@ fn it_names_the_folder_and_counts_what_is_in_it(cx: &mut TestAppContext) {
     let said = visual.update(|_, cx| head.update(cx, |head, cx| head.head(cx).cloned()));
     let said = said.expect("a folder has a head");
     assert_eq!(said.title.as_ref(), "Work");
-    assert_eq!(said.facts.as_ref(), "2 folders · 3 files · 3.0 KB");
+    assert_eq!(said.facts.words.as_ref(), "2 folders · 3 files · 3.0 KB");
     // The kinds, commonest first; two of each of the first two, in the order they came.
     let names: Vec<&str> = said.kinds.iter().map(|kind| kind.group.name).collect();
     assert_eq!(names[..2], ["Folders", "Images"], "{names:?}");
@@ -95,7 +104,7 @@ fn hidden_items_the_list_leaves_out_are_not_counted(cx: &mut TestAppContext) {
         ],
     );
     cx.update(|cx| {
-        testing::init(cx);
+        init(cx);
         explorer::init_with(cx, disk.source());
     });
     let (head, visual) = cx.add_window_view(|window, cx| PaneHead::new(0, window, cx));
@@ -103,7 +112,7 @@ fn hidden_items_the_list_leaves_out_are_not_counted(cx: &mut TestAppContext) {
     go(&mut visual, "C:\\Repo");
     let said = visual.update(|_, cx| head.update(cx, |head, cx| head.head(cx).cloned()));
     let said = said.expect("a folder has a head");
-    assert_eq!(said.facts.as_ref(), "1 file · 10 B");
+    assert_eq!(said.facts.words.as_ref(), "1 file · 10 B");
     assert_eq!(
         said.kinds.iter().map(|kind| kind.count).sum::<usize>(),
         1,
@@ -118,7 +127,7 @@ fn an_empty_folder_says_so_and_this_pc_and_a_search_have_no_head(cx: &mut TestAp
     let (head, mut visual) = open(cx);
     go(&mut visual, "C:\\Work\\src");
     let said = visual.update(|_, cx| head.update(cx, |head, cx| head.head(cx).cloned()));
-    assert_eq!(said.expect("a head").facts.as_ref(), "Empty");
+    assert_eq!(said.expect("a head").facts.words.as_ref(), "Empty");
     // This PC has its own page.
     go(&mut visual, glint_model::paths::THIS_PC);
     assert!(visual.update(|_, cx| head.update(cx, |head, cx| head.head(cx).is_none())));
@@ -160,7 +169,7 @@ fn a_chip_shows_only_its_kind_and_pressed_again_everything(cx: &mut TestAppConte
     let said = visual
         .update(|_, cx| head.update(cx, |head, cx| head.head(cx).cloned()))
         .expect("a head");
-    assert_eq!(said.facts.as_ref(), "2 of 5 shown");
+    assert_eq!(said.facts.words.as_ref(), "2 of 5 shown");
     assert_eq!(said.filter, images);
     // Again: everything.
     press(&mut visual);
@@ -228,7 +237,7 @@ fn open_every_kind(cx: &mut TestAppContext) -> (Entity<PaneHead>, VisualTestCont
     disk.folder("C:\\Work", vec![file("C:\\Work", "notes.txt", 24, 0)]);
     disk.folder("C:\\Empty", Vec::new());
     cx.update(|cx| {
-        testing::init(cx);
+        init(cx);
         // The line grows to its width as a folder opens: here it has it at once.
         cx.set_reduce_motion(true);
         explorer::init_with(cx, disk.source());
@@ -375,6 +384,29 @@ fn the_kinds_with_no_chip_are_in_a_menu_of_their_own_chip(cx: &mut TestAppContex
     assert_eq!(rows(&mut visual), None);
 }
 
+/// Two panes side by side leave little room for the count too, which was cut in the middle of a word or a number.
+#[gpui_kit::test]
+fn in_a_narrow_pane_the_count_leaves_out_whole_facts(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (_head, mut visual) = open_every_kind(cx);
+    assert_eq!(
+        drawn_instead(&mut visual, "pane-head-facts"),
+        None,
+        "there is room for it"
+    );
+    let mut drawn: Vec<String> = Vec::new();
+    for width in (120..=600u16).rev().step_by(20) {
+        visual.simulate_resize(size(px(f32::from(width)), px(600.)));
+        testing::frames(&mut visual);
+        drawn.extend(drawn_instead(&mut visual, "pane-head-facts"));
+    }
+    drawn.dedup();
+    assert!(
+        drawn.starts_with(&["2 folders · 12 files…".into(), "2 folders…".into()]),
+        "{drawn:?}"
+    );
+}
+
 /// Two panes side by side leave the chips little room: one is then the legend of the whole line.
 #[gpui_kit::test]
 fn in_a_narrow_pane_one_chip_names_every_kind(cx: &mut TestAppContext) {
@@ -498,7 +530,7 @@ fn answer(asked: &Asked) -> Probes {
 fn open_photos(cx: &mut TestAppContext) -> (Entity<PaneHead>, VisualTestContext, Asked) {
     let disk = photo_disk();
     cx.update(|cx| {
-        testing::init(cx);
+        init(cx);
         explorer::init_with(cx, disk.source());
     });
     let (head, visual) = cx.add_window_view(|window, cx| PaneHead::new(0, window, cx));
@@ -579,18 +611,9 @@ fn a_panel_that_is_open_keeps_its_pill_lit(cx: &mut TestAppContext) {
         Vec::<crate::components::pane_head::lenses::Lens>::new()
     );
     let tab = visual.update(|_, cx| explorer::explorer(cx).read(cx).active_tab_id());
-    // Time Machine over a source that finds nothing: the tests have no core.
     visual.update(|_, cx| {
-        use crate::components::time_machine::{self, Source, TimeError};
-        time_machine::init_with(
-            cx,
-            Source {
-                moments: Arc::new(|_, _| Box::pin(async { Ok(()) })),
-                inspect: Arc::new(|_, _| Box::pin(async { Ok(Vec::new()) })),
-                restore: Arc::new(|_, _| Box::pin(async { Err(TimeError::NoWindow) })),
-                stage: Arc::new(|_| Box::pin(async { Err(TimeError::NoWindow) })),
-            },
-        );
+        use crate::components::time_machine::{self, Source};
+        time_machine::init_with(cx, Source::none());
         time_machine::set(cx, tab, true);
     });
     visual.run_until_parked();
@@ -795,6 +818,7 @@ fn the_chips_are_there_on_the_first_frame_and_the_buttons_are_mirrored(cx: &mut 
     );
 }
 
+use crate::components::file_grid::labeled_in;
 use crate::components::row_facts::{self, fake as facts_fake};
 use crate::explorer::tags::{self as tags_hub, TagsChanged};
 use glint_core::marks::MarkedIn;
@@ -872,7 +896,8 @@ impl World {
     }
 }
 
-/// `C:\Work` with `n` files named f0000.txt.., the marks backend knowing `marks`, and a head on the fake index.
+/// `C:\Work` with `n` files named f0000.txt.., the marks backend knowing `marks`, and a head on the fake index. There is
+/// an empty folder on another computer to go to.
 fn open_marks(
     cx: &mut TestAppContext,
     n: usize,
@@ -886,6 +911,7 @@ fn open_marks(
             .map(|i| file("C:\\Work", &format!("f{i:04}.txt"), 10, 0))
             .collect(),
     );
+    disk.folder("\\\\nas\\media", Vec::new());
     let backend = facts_fake::MarksBackend::with(marks);
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -921,7 +947,13 @@ fn wait_for_chips(head: &Entity<PaneHead>, visual: &mut VisualTestContext, want:
 }
 
 fn set_labels(visual: &mut VisualTestContext, labels: Vec<Label>) {
-    visual.update(|_, cx| crate::state::update(cx, |s| s.labels = labels));
+    visual.update(|_, cx| state::update(cx, |s| s.labels = labels));
+}
+
+/// How many marks were read from files in `C:\Work`, without those of the folder itself.
+fn rows_read(backend: &facts_fake::MarksBackend) -> usize {
+    let read = backend.calls().concat();
+    read.iter().filter(|path| path.starts_with("C:\\Work\\")).count()
 }
 
 fn quiet_for(visual: &mut VisualTestContext) {
@@ -958,7 +990,7 @@ fn the_index_s_answer_gives_a_chip_a_label_in_the_settings_order_after_the_kinds
     });
     assert_eq!(said.as_deref(), Some("Label Pending: 2"));
     assert!(label0.center().x > kind0.center().x, "labels come after the kinds");
-    assert_eq!(backend.paths_read(), 0, "ask_all is never asked");
+    assert_eq!(rows_read(&backend), 0, "ask_all is never asked");
 }
 
 #[gpui_kit::test]
@@ -977,12 +1009,12 @@ fn without_the_index_a_small_folder_is_counted_from_its_rows_and_a_big_one_is_no
         &world,
     );
     wait_for_chips(&head, &mut visual, &[("Red", 2), ("Blue", 1)]);
-    assert!(backend.paths_read() >= 100);
+    assert!(rows_read(&backend) >= 100);
     // Over 5,000 items: nothing is asked and nothing is drawn.
     let world = World::default();
     let (head, mut visual, backend) = open_marks(cx, 5_001, &[("C:\\Work\\f0001.txt", red)], &world);
     quiet_for(&mut visual);
-    assert_eq!(backend.paths_read(), 0);
+    assert_eq!(rows_read(&backend), 0);
     assert_eq!(chips_of(&head, &mut visual), Vec::<(String, usize)>::new());
     assert!(!visual.update(|window, cx| {
         window.render_frame(cx);
@@ -1003,7 +1035,7 @@ fn until_an_answer_is_in_no_label_chip_is_drawn(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.try_find(("pane-head-label", 0usize)).is_some()
     }));
-    assert_eq!(backend.paths_read(), 0, "the rows wait for the index's answer");
+    assert_eq!(rows_read(&backend), 0, "the rows wait for the index's answer");
 }
 
 #[test]
@@ -1091,6 +1123,23 @@ fn marks_changed_in_the_folder_ask_again_and_the_count_changes(cx: &mut TestAppC
     });
     wait_for_chips(&head, &mut visual, &[("Red", 2)]);
     assert_eq!(world.index_asks.load(Ordering::SeqCst), before + 1);
+}
+
+#[gpui_kit::test]
+fn the_folder_in_the_head_is_in_the_color_of_its_label_and_follows_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let red = marked(Some("Red"), &[]);
+    let marks = [("C:\\Work", red.clone()), ("\\\\nas\\media", red)];
+    let (_, mut visual, backend) = open_marks(cx, 3, &marks, &World::default());
+    let is_red = |visual: &mut VisualTestContext| testing::has_id(visual, labeled_in(theme::label_tone(0x00ef_4444)));
+    testing::settle(&mut visual, "a red folder", is_red);
+    visual.update(|_, cx| backend.change("c:\\work", Marks::default(), cx));
+    testing::settle(&mut visual, "an ordinary folder", |visual| !is_red(visual));
+    let calls = backend.calls();
+    go(&mut visual, "\\\\nas\\media");
+    quiet_for(&mut visual);
+    assert!(!is_red(&mut visual));
+    assert_eq!(backend.calls(), calls, "nothing is asked over the network");
 }
 
 #[test]
@@ -1276,4 +1325,36 @@ fn the_folders_picture_opens_the_drives_and_places_and_the_menu_goes_with_the_fo
     assert_eq!(rows(&mut visual), None);
     let here = visual.update(|_, cx| explorer::explorer(cx).read(cx).current_location().clone());
     assert!(here.is_recycle_bin(), "{here:?}");
+}
+
+/// What a plugin says of the folder itself, such as the branch that a repository is on, stands behind the folder's name.
+#[gpui_kit::test]
+fn a_plugins_mark_on_the_folder_stands_behind_its_name(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (head, mut visual) = open(cx);
+    let plugins = visual.update(|_, cx| fake_with_marks(cx));
+    visual.run_until_parked();
+    plugins.marks_items(&[(".", "main ↑2", Some("2 commits to push"))]);
+    visual.run_until_parked();
+    let places = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let sign = window.find(("pane-head-sign", 0_usize));
+            assert_eq!(sign.label(), Some("main ↑2"));
+            assert_eq!(sign.description(), Some("2 commits to push"));
+            (window.find("pane-head-title").bounds(), sign.bounds())
+        })
+    };
+    let (title, sign) = places(&mut visual);
+    assert!(sign.left() >= title.right(), "{sign:?} after {title:?}");
+    assert!((sign.center().y - title.center().y).abs() < px(1.));
+    testing::set_rtl(true);
+    head.update(&mut visual, |_, cx| cx.notify());
+    let (title, sign) = places(&mut visual);
+    assert!(sign.right() <= title.left(), "{sign:?} after {title:?}");
+    testing::set_rtl(false);
+    // Another folder has none until the plugin says something of it.
+    go(&mut visual, "C:\\Work\\src");
+    let said = visual.update(|_, cx| head.update(cx, |head, cx| head.head(cx).cloned()));
+    assert_eq!(said.expect("a head").signs, []);
 }

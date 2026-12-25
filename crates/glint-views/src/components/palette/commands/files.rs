@@ -4,14 +4,15 @@ use super::groups::{Place, menu};
 use super::{ActionMaker, Command, Inputs, Kind, Run, shortcut_of};
 use crate::actions;
 use crate::components::menus::kinds::{is_marks_file, on_disk};
-use crate::components::menus::{CompressFormat, MenuEvent, custom, key_text, why_not_clean_up};
+use crate::components::menus::{CompressFormat, MenuEvent, custom, key_text, plugins, why_not_clean_up};
 use crate::explorer::JobKind;
 use crate::kit::prelude::*;
 use crate::t;
-use glint_model::custom::{CustomCommand, Menu, Target};
+use glint_model::custom::{Menu, Target};
 use glint_model::entries::{FileEntry, is_archive_file, is_archived};
 use glint_model::file_types::PreviewKind;
 use glint_model::paths::into_text;
+use glint_model::plugins::{Plugin, PluginCommand, Search};
 use std::cell::LazyCell;
 use std::sync::Arc;
 
@@ -29,8 +30,8 @@ fn paths_of(entries: &[FileEntry]) -> Vec<String> {
     entries.iter().map(|e| into_text(e.path.clone())).collect()
 }
 
-/// "Share", and what the selection can be turned into: compressed, extracted, converted,
-/// encrypted, cleaned, merged, subtitled…
+/// "Share", what the selection can be turned into (compressed, extracted, converted), and what puts it in a new folder
+/// or takes everything out of the folder selected.
 pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
     use IconName as I;
     let entries = inputs.chosen_entries.as_slice();
@@ -76,6 +77,39 @@ pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
             ),
         );
     }
+    // Where New folder is offered too.
+    let movable = place.writable() && !inputs.listing.finding && !place.shut();
+    add(
+        movable && inputs.selection.chosen,
+        Command::action(
+            "put-in-new-folder",
+            t!("Put the selection in a new folder"),
+            I::FolderPlus,
+            || Box::new(actions::PutInNewFolder),
+        ),
+    );
+    if let Some(folder) = &inputs.comes_apart {
+        add(
+            movable,
+            menu(
+                "take-out",
+                t!("Take everything out of “{name}”", name = folder.name),
+                I::FolderUp,
+                MenuEvent::TakeOut { folder: folder.clone() },
+            ),
+        );
+    }
+    add(
+        on_disk_only && entries.len() > 1 && entries.iter().all(|e| e.dir),
+        menu(
+            "paste-into-each",
+            t!("Paste into each selected folder"),
+            I::ClipboardPaste,
+            MenuEvent::PasteIntoEach {
+                folders: entries.iter().map(|e| e.path.clone()).collect(),
+            },
+        ),
+    );
     add(
         converts_to_utf8(entries),
         Command::new(
@@ -220,24 +254,31 @@ pub(super) fn marks_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
     out
 }
 
+/// What can be done with the selection in another folder: it can be moved there and copied, only copied, or neither.
+pub(super) fn goes_elsewhere(inputs: &Inputs, place: &Place) -> Option<JobKind> {
+    if place.bin || !inputs.selection.chosen {
+        return None;
+    }
+    let stays = inputs.listing.in_archive || place.shut() || place.shares.chosen;
+    Some(if stays { JobKind::Copy } else { JobKind::Move })
+}
+
 /// Copy or move the selection into the folder of the other pane.
 pub(super) fn to_the_other_pane(inputs: &Inputs, place: &Place) -> Vec<Command> {
     let mut out = Vec::new();
-    if place.other.is_none() || !inputs.selection.chosen {
+    let Some(goes) = goes_elsewhere(inputs, place).filter(|_| place.other.is_some()) else {
         return out;
-    }
-    if !place.bin {
-        out.push(menu(
-            "copy-other",
-            t!("Copy the selection to the other pane"),
-            IconName::CopyPlus,
-            MenuEvent::CopyToOtherPane {
-                paths: inputs.selected.clone(),
-                kind: JobKind::Copy,
-            },
-        ));
-    }
-    if !inputs.listing.in_archive && !place.shut() && !place.bin && !place.shares.chosen {
+    };
+    out.push(menu(
+        "copy-other",
+        t!("Copy the selection to the other pane"),
+        IconName::CopyPlus,
+        MenuEvent::CopyToOtherPane {
+            paths: inputs.selected.clone(),
+            kind: JobKind::Copy,
+        },
+    ));
+    if goes == JobKind::Move {
         out.push(menu(
             "move-other",
             t!("Move the selection to the other pane"),
@@ -303,10 +344,10 @@ pub(super) fn tools(inputs: &Inputs, place: &Place) -> Vec<Command> {
     out
 }
 
-/// The commands the person added to the right-click menus, each once: for what is selected when that menu has it, else
-/// for the folder shown.
+/// The commands the person added to the right-click menus and those of plugins, each once: for what is selected when that
+/// menu has it, else for the folder shown.
 pub(super) fn custom_commands(inputs: &Inputs, place: &Place) -> Vec<Command> {
-    if inputs.custom.is_empty() {
+    if inputs.custom.is_empty() && inputs.plugins.is_empty() {
         return Vec::new();
     }
     let chosen = inputs.chosen_entries.as_slice();
@@ -315,22 +356,69 @@ pub(super) fn custom_commands(inputs: &Inputs, place: &Place) -> Vec<Command> {
     // Made for the first command that runs on them: a hundred thousand files can be selected.
     let items = LazyCell::new(|| custom::items(chosen));
     let folder = LazyCell::new(|| custom::folder(inputs.path.to_path_buf()));
-    let listed = |command: &CustomCommand| {
-        let targets: &Arc<[Target]> = if on_chosen.is_some_and(|menu| command.is_in(menu)) {
-            &items
-        } else if on_folder.is_some_and(|menu| command.is_in(menu)) {
-            &folder
+    let targets = |is_for_chosen: bool, is_for_folder: bool| -> Option<&Arc<[Target]>> {
+        if is_for_chosen {
+            Some(&items)
         } else {
-            return None;
-        };
+            is_for_folder.then(|| &*folder)
+        }
+    };
+    let added = inputs.custom.iter().filter_map(|command| {
+        let is_in = |menu| command.is_in(menu);
+        let targets = targets(on_chosen.is_some_and(is_in), on_folder.is_some_and(is_in))?;
         Some(menu(
             &format!("custom-{}", command.id),
             command.label.clone(),
             custom::icon_of(command).icon,
             custom::event(command, targets),
         ))
+    });
+    let around = &inputs.around;
+    let in_chosen = on_chosen.map(|menu| plugins::in_menu_of(menu, chosen, &around.chosen));
+    let in_folder = on_folder.map(|_| plugins::in_folder_menu(&around.folder));
+    let of_plugins = inputs.plugins.iter().flat_map(|plugin| {
+        let listed = |command: &PluginCommand| {
+            let is_for_chosen = in_chosen.as_ref().is_some_and(|is_in| is_in(command));
+            let is_for_folder = in_folder.as_ref().is_some_and(|is_in| is_in(command));
+            let targets = targets(is_for_chosen, is_for_folder)?;
+            let label = &command.command.label;
+            let mut row = menu(
+                &format!("plugin:{}:{label}", plugin.id),
+                plugins::title_of(plugin, command),
+                plugins::icon_of(command),
+                plugins::event(plugin, command, targets),
+            );
+            row.detail = Some(plugin.title().to_owned().into());
+            Some(row)
+        };
+        plugin.commands.iter().filter_map(listed).collect::<Vec<_>>()
+    });
+    added.chain(of_plugins).collect()
+}
+
+/// The searches of plugins that a keyword begins, for who doesn't know it.
+pub(super) fn keywords(plugins: &[Plugin]) -> Vec<Command> {
+    let of_one = |plugin: &Plugin| {
+        let line = |search: &Search| {
+            let keyword = search.keyword.clone()?;
+            let mut line = Command::new(
+                format!("plugin:{}:search:{}", plugin.id, search.label),
+                plugin.say(&search.label).to_owned(),
+                IconName::Search,
+                Kind::Action,
+                Run::Keyword {
+                    plugin: plugin.id.clone(),
+                    title: plugin.title().to_owned().into(),
+                    keyword: keyword.clone(),
+                },
+            );
+            line.shortcut = Some(keyword.into());
+            line.detail = Some(plugin.title().to_owned().into());
+            Some(line)
+        };
+        plugin.searches.iter().filter_map(line).collect::<Vec<_>>()
     };
-    inputs.custom.iter().filter_map(listed).collect()
+    plugins.iter().flat_map(of_one).collect()
 }
 
 /// X-Ray, comparing, the folder's history and cleaning up.

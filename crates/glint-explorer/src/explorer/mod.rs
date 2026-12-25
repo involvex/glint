@@ -69,20 +69,24 @@
 //! | `tiles.rs` | the size of the grid's tiles, a tab's own or Settings' |
 //! | `select.rs` | selection |
 //! | `open.rs` | opening files and entries, go to, Get access |
+//! | `pages.rs` | the pages that plugins add, and what they are called |
 //! | `start.rs` | start-up, session, watches, hints |
 //! | `requested.rs` | folders a later launch hands over |
 //! | `archive_types.rs` | archives' types: [`CompressFormat`], [`Staged`], [`Doing`], [`ArchiveNotice`]… |
 //! | `archive.rs` | compress, extract here, copy out, drag out, open from an archive, mount, previous versions |
 //! | `ops_types.rs` | file operations' types: [`FileOp`], [`OpNotice`], [`Ask`], [`Failing`]… |
 //! | `ops.rs` | copy, move, delete, drops, the busy toast |
+//! | `gone.rs` | what a move or a delete took, out of the lists at once, and back in with Undo |
+//! | `moved.rs` | what Glint renamed or moved: tabs, pins and the rest go along |
 //! | `ops_state.rs` | the file operations' state in the [`Explorer`] |
-//! | `undo.rs` | Ctrl+Z |
+//! | `undo.rs` | Ctrl+Z and Ctrl+Y |
 //! | `undo_types.rs` | Undo's types: [`UndoId`], [`UndoWhat`], [`UndoAction`], [`UndoRunner`]… |
 //! | `clipboard.rs` | cut, copy and paste |
 //! | `queue.rs` | the copy queue: queueing files, a finished job |
 //! | `recycle.rs` | the Recycle Bin: restore, delete for good, empty |
 //! | `rename.rs` | rename (F2) |
 //! | `create.rs` | New folder, New file and the New menu's kinds |
+//! | `into_folder.rs` | Put in a new folder (F7), and Take everything out of a folder |
 //! | `view.rs` | focus, marquee selection, columns, the address bar's editing flag, eject |
 //! | `view_mode.rs` | list, grid or columns: the folder's own, or the tab's |
 //! | `find_types.rs` | searching's types: `FindOptions`, `Found`, [`Wider`], `SearchIndex`, [`FindNotice`] |
@@ -108,17 +112,22 @@ mod errors;
 mod find;
 mod find_types;
 mod freeze;
+mod gone;
 mod history;
 mod in_comments;
 mod inside;
+mod into_folder;
 mod memory;
 mod model;
 mod mosaic;
+mod moved;
 mod nav;
 mod open;
 mod ops;
 mod ops_state;
 mod ops_types;
+mod pages;
+mod plan;
 mod queue;
 mod recycle;
 mod rename;
@@ -162,15 +171,23 @@ mod flat_tests;
 #[cfg(test)]
 mod freeze_tests;
 #[cfg(test)]
+mod gone_tests;
+#[cfg(test)]
 mod group_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
 mod inside_tests;
 #[cfg(test)]
+mod into_folder_tests;
+#[cfg(test)]
 mod mosaic_tests;
 #[cfg(test)]
+mod moved_tests;
+#[cfg(test)]
 mod ops_tests;
+#[cfg(test)]
+mod pages_tests;
 #[cfg(test)]
 mod sets_tests;
 #[cfg(test)]
@@ -189,7 +206,7 @@ mod view_mode_tests;
 pub use actions_types::*;
 pub use archive_types::*;
 pub use choose::Choosing;
-pub use compare::Comparison;
+pub use compare::{Alike, Comparison};
 pub use core_source::CoreSource;
 pub use find_types::{FindEngine, FindNotice, Wider};
 #[cfg(any(test, feature = "test-support"))]
@@ -199,15 +216,17 @@ pub use history::Visit;
 pub use memory::Memory;
 pub use model::Explorer;
 pub use model::let_go;
-pub use nav::Refresh;
 pub use nav::same_item;
+pub use nav::{Opening, Refresh};
 pub use open::{OPENED_UNASKED, is_disk_image};
 pub use ops::{droppable, is_bin};
 pub use ops_types::*;
-pub use rows::{HitLine, Line, RowFileMarks, RowFileMedia, Rows};
+pub use plan::{Plan, PlanDone};
+pub use rows::{HitLine, Line, RowCells, RowFileMarks, RowFileMedia, Rows};
 pub use rows::{RowSpec, build_rows};
+pub use select::matching;
 pub use sets::TabSet;
-pub use source::{Fut, Source};
+pub use source::{DriveList, Fut, Source};
 pub use tab::{Selection, Tab};
 pub use types::*;
 pub use undo::put_labels_back;

@@ -120,7 +120,10 @@ fn the_summary_counts_in_the_languages_form_and_joins_its_parts_as_it_does() {
     let mut kept = answer(Vec::new());
     kept.oldest = 1_700_000_000_000;
     let english = speaking(Language::En, || super::HistoryDialog::summary(&kept, 1)).to_string();
-    assert!(english.starts_with("1 change · kept since "), "{english}");
+    assert!(english.starts_with("1 change · kept since Nov 1"), "{english}");
+    kept.oldest = now_ms();
+    let today = speaking(Language::En, || super::HistoryDialog::summary(&kept, 1)).to_string();
+    assert!(!today.contains("Today"), "{today}");
     let pseudo = speaking(Language::Pseudo, || super::HistoryDialog::summary(&kept, 4)).to_string();
     assert!(pseudo.contains("[4 "), "{pseudo}");
     assert_eq!(pseudo.matches('[').count(), 4, "{pseudo}");
@@ -560,6 +563,18 @@ fn a_declined_prompt_to_turn_it_on_says_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_kind_with_no_changes_among_those_there_says_that_nothing_matches(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let mut visual = window(cx);
+    let fake = Fake::new(Ok(answer(vec![event(Kind::Deleted, "C:\\docs\\old.txt")])));
+    visual.update(|window, cx| open_with(window, cx, fake.source(), ""));
+    settle(&mut visual, |cx| has(cx, "Deleted: old.txt, C:\\docs"));
+    testing::click(&mut visual, "history-filter-3");
+    assert_eq!(role_of(&mut visual, "Nothing matches"), Some(Role::Status));
+}
+
+#[gpui_kit::test]
 fn an_empty_answer_names_the_query(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     testing::set_rtl(false);
@@ -569,6 +584,23 @@ fn an_empty_answer_names_the_query(cx: &mut TestAppContext) {
     let line = "Nothing with “nothing” in it in this time";
     settle(&mut visual, |cx| has(cx, line));
     assert_eq!(role_of(&mut visual, line), Some(Role::Status));
+}
+
+/// Bug: "Nothing with “\\server\team” in it in this time", as if nobody had moved or deleted anything on the share.
+#[gpui_kit::test]
+fn a_network_folders_history_is_said_to_be_unknown(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    testing::set_rtl(false);
+    let line = "What is moved or deleted on a network drive isn't known here";
+    // Turning instant search on changes nothing there, so that isn't offered.
+    for answered in [Ok(answer(Vec::new())), Err(Problem::Off)] {
+        let mut visual = window(cx);
+        let fake = Fake::new(answered);
+        visual.update(|window, cx| open_with(window, cx, fake.source(), r"\\server\team"));
+        settle(&mut visual, |cx| has(cx, line));
+        assert_eq!(role_of(&mut visual, line), Some(Role::Status));
+        assert!(!testing::has_id(&mut visual, "history-enable"));
+    }
 }
 
 #[gpui_kit::test]

@@ -6,8 +6,9 @@
 
 use crate::components::menus::on_disk;
 use crate::components::seen_listing::SeenListing;
+use crate::components::shown::Shown;
 use crate::explorer::{Explorer, TabId, same_item};
-use glint_model::entries::FileEntry;
+use glint_model::entries::{FileEntry, older_first};
 use glint_model::grid::TileSize;
 use glint_model::location::Location;
 use glint_model::paths::into_text;
@@ -16,7 +17,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Two files to compare: the first pane's on the left.
+/// Two files to compare, as they stand side by side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pair {
     /// The left file's path.
@@ -85,8 +86,8 @@ pub struct Facts {
     pub shows: Shows,
     /// What its folder is.
     pub folder: FolderFacts,
-    /// List, grid or columns.
-    pub view: ViewMode,
+    /// List, grid or columns; none while the map or Time Machine stands in the files' place.
+    pub view: Option<ViewMode>,
     /// Whether it can be changed.
     pub access: Access,
     /// At the top of an archive on disk, which can be extracted whole: the archive's file.
@@ -116,7 +117,7 @@ impl Facts {
             location: Location::default(),
             shows: Shows::default(),
             folder: FolderFacts::default(),
-            view: ViewMode::List,
+            view: None,
             access: Access::default(),
             whole_archive: None,
             server: None,
@@ -129,10 +130,10 @@ impl Facts {
         }
     }
 
-    /// The facts about the explorer's active tab. `mapped` is whether the tab shows its disk usage map (the
-    /// map's state lives in `disk_usage`, not the explorer).
+    /// The facts about the explorer's active tab. `cover` is what stands in the place of its files (the explorer doesn't
+    /// know it: [`crate::components::shown::cover`]).
     #[must_use]
-    pub fn read(explorer: &Explorer, mapped: bool, settings: &Settings) -> Facts {
+    pub fn read(explorer: &Explorer, cover: Option<Shown>, settings: &Settings) -> Facts {
         let Some(tab) = explorer.active_tab() else {
             return Facts::none();
         };
@@ -146,14 +147,14 @@ impl Facts {
             shows: Shows {
                 find: tab.find.is_some(),
                 flat: explorer.is_flat(tab.id),
-                mapped,
+                mapped: cover == Some(Shown::DiskUsage),
             },
             folder: FolderFacts {
                 in_folder: tab.location.is_folder_path(),
                 can_flat: explorer.can_flatten(tab.id),
                 has_folders: has_folders(tab),
             },
-            view: tab.view,
+            view: cover.is_none().then_some(tab.view),
             access: Access {
                 read_only: archive.is_some() || closed || bin || server.is_some(),
                 closed,
@@ -293,11 +294,11 @@ pub(super) fn selected_entries(explorer: &Explorer) -> Vec<FileEntry> {
 /// The most items selected for the bar to look for a pair among (the pair is two files, or one beside a few folders).
 const MOST_TO_COMPARE: usize = 64;
 
-/// The two files Ctrl+M compares: the two selected here, the one selected here against the one selected in the other
-/// pane, or its namesake in the other pane's folder. The one of the pane that reads first is on the left.
-// The workspace's compare_pair picks the same two, as paths; this one keeps the entries and looks at no more than
-// MOST_TO_COMPARE selected.
-fn compare_pair(explorer: &Explorer) -> Option<Pair> {
+/// The two files Ctrl+M compares: the two selected here, with the older one on the left; or the one selected here against
+/// the one selected in the other pane, or its namesake in the other pane's folder, with the pane that reads first on the
+/// left.
+#[must_use]
+pub fn compare_pair(explorer: &Explorer) -> Option<Pair> {
     let here = explorer.active_pane();
     let tab = explorer.active_tab()?;
     let files_chosen = |tab: &crate::explorer::Tab| -> Vec<FileEntry> {
@@ -323,7 +324,8 @@ fn compare_pair(explorer: &Explorer) -> Option<Pair> {
     if let [a, b] = own.as_slice()
         && tab.selection.len() == 2
     {
-        return Some(pair(a, b));
+        let (older, newer) = older_first(a, b);
+        return Some(pair(older, newer));
     }
     let [one] = own.as_slice() else { return None };
     let beside = explorer.other_pane(here)?;
@@ -392,15 +394,17 @@ impl Fold {
 /// How many folds have a need: all but the last, which is for a bar nothing else fits.
 const MEASURED: usize = Fold::ALL.len() - 1;
 
+/// How many sets of buttons it remembers the needs of: with a selection and without, in a search and out of it.
+const REMEMBERED: usize = 8;
+
 /// Picks the fold that fits a width. The view measures what the bar needs at a fold, so it holds at any text size and in
 /// any language.
 #[derive(Clone, Debug, Default)]
 pub struct Folding {
     fold: Fold,
-    /// How wide the bar is at each fold but the last, in pixels, as far as it has been asked for.
-    needs: [Option<f32>; MEASURED],
-    /// What the needs were measured for: the buttons and their words, the text size, the language.
-    signature: u64,
+    /// How wide the bar is at each fold but the last, in pixels, as far as it has been asked for. With it what that was
+    /// measured for: the buttons and their words, the text size, the language. Those there are now come first.
+    needs: Vec<(u64, [Option<f32>; MEASURED])>,
 }
 
 impl Folding {
@@ -410,19 +414,25 @@ impl Folding {
         self.fold
     }
 
+    /// Forgets what it has measured: text is drawn in another way now.
+    pub fn forget(&mut self) {
+        self.needs.clear();
+    }
+
     /// Decides the fold for a bar `width` wide: the first whose need fits. `need` measures a fold, and is asked once for
-    /// each until one fits, and again when `signature` changes. A bar not laid out yet (`width` 0) keeps its fold.
+    /// each until one fits, for each of the last few `signature`s. A bar not laid out yet (`width` 0) keeps its fold.
     pub fn settle(&mut self, signature: u64, width: f32, mut need: impl FnMut(Fold) -> f32) -> Fold {
-        if self.signature != signature {
-            (self.signature, self.needs) = (signature, [None; MEASURED]);
-        }
+        let known = self.needs.iter().position(|(of, _)| *of == signature);
+        let mut needs = known.map_or([None; MEASURED], |at| self.needs.remove(at).1);
         if width > 0. {
-            let fits = Fold::ALL.iter().zip(&mut self.needs).find_map(|(&fold, known)| {
+            let fits = Fold::ALL.iter().zip(&mut needs).find_map(|(&fold, known)| {
                 // Half a pixel of slack, so a width that is exactly the need fits.
                 (width + 0.5 >= *known.get_or_insert_with(|| need(fold))).then_some(fold)
             });
             self.fold = fits.unwrap_or(Fold::Edits);
         }
+        self.needs.insert(0, (signature, needs));
+        self.needs.truncate(REMEMBERED);
         self.fold
     }
 }
@@ -495,6 +505,30 @@ mod tests {
         assert_eq!(folding.settle(1, 500., need), Fold::Disk);
         assert_eq!(folding.settle(2, 500., |fold| need(fold) / 2.), Fold::Open);
         assert_eq!(folding.settle(1, 500., need), Fold::Disk);
+    }
+
+    /// Selecting a file and letting it go again changes the buttons there and back.
+    #[test]
+    fn the_last_sets_of_buttons_are_not_measured_again() {
+        let mut folding = Folding::default();
+        let mut measured = |signature, forget| {
+            if forget {
+                folding.forget();
+            }
+            let mut asked = 0;
+            folding.settle(signature, 500., |fold| {
+                asked += 1;
+                need(fold)
+            });
+            asked
+        };
+        for signature in 0..8 {
+            assert_eq!(measured(signature, false), 4);
+        }
+        assert_eq!([0, 7, 1].map(|signature| measured(signature, false)), [0; 3]);
+        // The one that was there the longest ago goes for another.
+        assert_eq!([8, 0, 2].map(|signature| measured(signature, false)), [4, 0, 4]);
+        assert_eq!(measured(0, true), 4, "in another font each is as wide as it is there");
     }
 
     #[test]

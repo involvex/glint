@@ -2,7 +2,7 @@
 //! "…" menu, and the details under it.
 
 use super::*;
-use crate::components::preview::quick_look;
+use crate::components::preview::{Found, FoundAt, Passage, SheetRow, quick_look, spot};
 use crate::explorer::{FileOp, MoveItem, Taken};
 use glint_model::file_types::DataFormat;
 
@@ -45,7 +45,7 @@ fn markdown_is_rendered_and_can_be_shown_as_written_or_as_bytes(cx: &mut TestApp
     env.select("sub");
     assert_eq!(env.body(), Some(Body::Folder), "a folder has no bytes");
     let view = env.visual.update(|_, cx| chosen(cx));
-    view.update(&mut env.visual, |c, _| c.view = View::File);
+    view.update(&mut env.visual, |c, _| c.view = None);
 }
 
 /// At the foot of the sidebar there is little room. The file has it: one view, its details on a line, and no marks,
@@ -85,7 +85,117 @@ fn json_is_a_tree_with_a_text_view(cx: &mut TestAppContext) {
     env.click("preview-views-1");
     assert_eq!(env.body(), Some(Body::Text));
     let view = env.visual.update(|_, cx| chosen(cx));
-    view.update(&mut env.visual, |c, _| c.view = View::File);
+    view.update(&mut env.visual, |c, _| c.view = None);
+}
+
+/// The bytes chosen for every file give way to it, as they do to the text for a line of that.
+#[gpui_kit::test]
+fn what_a_search_found_on_a_page_or_in_a_sheet_is_shown_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_files("paper", &[("a.pdf", b"%PDF"), ("b.pdf", b"%PDF"), ("c.xlsx", b"PK")]);
+    env.show_as(View::Hex);
+    let passage = Passage {
+        page: 1,
+        line: 1,
+        first: 0..1,
+        words: "a".into(),
+    };
+    let row = SheetRow {
+        sheet: "Sales".into(),
+        row: 1,
+        first: Some(0..1),
+        words: "a".into(),
+    };
+    for (name, at, body) in [
+        ("a.pdf", FoundAt::Page(passage), Body::Pdf),
+        ("c.xlsx", FoundAt::Row(row), Body::Sheet),
+    ] {
+        env.select(name);
+        assert_eq!(env.body(), Some(Body::Hex));
+        let path = env.path(name);
+        env.visual.update(|_, cx| spot(cx, Found { path, at }));
+        env.settle();
+        assert_eq!(env.body(), Some(body));
+    }
+    env.select("b.pdf");
+    assert_eq!(env.body(), Some(Body::Hex));
+    let view = env.visual.update(|_, cx| chosen(cx));
+    view.update(&mut env.visual, |c, _| c.view = None);
+}
+
+/// Bug: a search's line pressed in the list opened these files as a tree, a page or bytes, at their top.
+#[gpui_kit::test]
+fn a_line_that_a_search_found_is_shown_in_the_files_text(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_files(
+        "code",
+        &[("a.json", b"{}"), ("b.json", b"{}"), ("c.md", b"#"), ("d.txt", b"x")],
+    );
+    for name in ["a.json", "b.json", "c.md", "d.txt"] {
+        let text = Ok(read_of("[\n1,\n2\n]\n"));
+        env.fake.texts.borrow_mut().insert(env.path(name), text);
+    }
+    let press_line = |env: &mut Env, name: &str, line| {
+        let path = env.path(name);
+        env.visual.update(|_, cx| spot(cx, Found::line(&path, line)));
+        env.settle();
+    };
+    let tree = Some(Body::Tree(DataFormat::Json));
+    env.select("a.json");
+    assert_eq!(env.body(), tree);
+    press_line(&mut env, "a.json", 3);
+    assert_eq!(env.body(), Some(Body::Text));
+    let view = env.entry_view().expect("a preview");
+    assert_eq!(env.selected_in(&view), "2");
+    // Bug: the pane had shown it, so Quick Look had the tree.
+    env.look();
+    env.settle();
+    let view = env.looked();
+    assert_eq!(env.selected_in(&view), "2");
+    env.press("escape");
+    env.settle();
+    // The switch says so, and leads back.
+    assert_eq!(env.element("Text").checked(), Some(true));
+    env.click("preview-views-0");
+    assert_eq!(env.body(), tree);
+    // It was for that file alone.
+    press_line(&mut env, "a.json", 2);
+    env.select("b.json");
+    assert_eq!(env.body(), tree);
+    // One that wasn't looked at isn't for a preview of the file after others.
+    press_line(&mut env, "a.json", 3);
+    env.select("d.txt");
+    env.select("a.json");
+    assert_eq!(env.body(), tree);
+
+    // Bytes chosen for every file give way to it too, and so does a page, in Quick Look as well.
+    env.show_as(View::Hex);
+    env.select("d.txt");
+    press_line(&mut env, "d.txt", 2);
+    assert_eq!(env.body(), Some(Body::Text));
+    env.show_as(View::File);
+    press_line(&mut env, "c.md", 3);
+    env.look();
+    env.press("left");
+    env.settle();
+    assert_eq!(env.looked_at().as_deref(), Some("c.md"));
+    let view = env.looked();
+    assert_eq!(env.selected_in(&view), "2");
+}
+
+/// A download that broke off isn't a damaged picture or a video to convert.
+#[gpui_kit::test]
+fn a_file_with_nothing_in_it_is_called_empty(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_files("empty", &[("photo.jpg", b""), ("movie.mp4", b"")]);
+    for name in ["photo.jpg", "movie.mp4"] {
+        env.fake.texts.borrow_mut().insert(env.path(name), Ok(read_of("")));
+        env.select(name);
+        assert!(env.has("This file is empty."), "{name}");
+    }
 }
 
 #[gpui_kit::test]
@@ -112,7 +222,7 @@ fn a_workbook_shows_a_table_or_windows_previewer(cx: &mut TestAppContext) {
             .contains(&format!("show 1 {}", env.path("sheet.xlsx")))
     );
     let view = env.visual.update(|_, cx| chosen(cx));
-    view.update(&mut env.visual, |c, _| c.view = View::File);
+    view.update(&mut env.visual, |c, _| c.view = None);
 }
 
 #[gpui_kit::test]
@@ -130,7 +240,7 @@ fn a_document_shows_its_text_or_windows_previewer(cx: &mut TestAppContext) {
     assert_eq!(env.body(), Some(Body::Shell));
     assert!(env.fake.logged().contains(&format!("show 1 {path}")));
     let view = env.visual.update(|_, cx| chosen(cx));
-    view.update(&mut env.visual, |c, _| c.view = View::File);
+    view.update(&mut env.visual, |c, _| c.view = None);
 }
 
 #[gpui_kit::test]
@@ -232,10 +342,39 @@ fn a_photos_details_and_place_show_under_it(cx: &mut TestAppContext) {
     *env.fake.media.borrow_mut() = Some(Media {
         rows: vec![("Camera", "Canon EOS".into()), ("Place", "London".into())],
         place: Some([51.5, -0.12]),
+        ..Media::default()
     });
     env.select("photo.bmp");
     env.until("the details arrive", |env| env.has("Camera: Canon EOS"));
     assert!(env.has("Place: London"));
+}
+
+/// The date of a photo in the Gallery is when it was taken, which isn't called when it was modified there.
+#[gpui_kit::test]
+fn a_photo_in_the_gallery_has_a_date_and_is_not_said_to_be_modified_then(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_details();
+    let home = env.folder.clone();
+    let path = env.path("photo.bmp");
+    let photo = file(&home, "photo.bmp", 200, 1_590_000_000_000);
+    env.disk.folder(&home, vec![photo.clone()]);
+    env.disk.folder(glint_model::paths::GALLERY, vec![photo]);
+    for (place, label) in [(glint_model::paths::GALLERY, "Date"), (home.as_str(), "Modified")] {
+        env.explorer.update(&mut env.visual, |e, cx| {
+            e.navigate(Location::parse(place), NavOptions::default(), cx);
+        });
+        env.settle();
+        env.explorer
+            .update(&mut env.visual, |e, cx| e.select_only(Some(Path::new(&path)), cx));
+        env.settle();
+        let date = glint_model::format::format_full_date(1_590_000_000_000);
+        let shown: Vec<_> = ["Date", "Modified"]
+            .into_iter()
+            .filter(|label| env.has(&crate::kit::label_and_value(label, &date)))
+            .collect();
+        assert_eq!(shown, [label], "{place}");
+    }
 }
 
 #[gpui_kit::test]
@@ -250,6 +389,7 @@ fn a_photos_details_are_translated_and_its_place_still_opens_the_map(cx: &mut Te
             (glint_core::media::PLACE, "London".into()),
         ],
         place: Some([51.5, -0.12]),
+        ..Media::default()
     });
     env.select("photo.bmp");
     env.until("the details arrive", |env| env.has("Camera: Canon EOS"));
@@ -260,6 +400,8 @@ fn a_photos_details_are_translated_and_its_place_still_opens_the_map(cx: &mut Te
         Language::Ru,
         Language::Es,
         Language::Pl,
+        Language::PtBr,
+        Language::He,
     ] {
         speaking(language, || {
             env.visual.update(|window, _| window.refresh());
@@ -435,7 +577,7 @@ fn in_a_low_pane_the_open_rows_scroll_over_the_marks_which_stay_in_sight(cx: &mu
     ];
     *env.fake.media.borrow_mut() = Some(Media {
         rows: said.iter().map(|label| (*label, "Canon EOS".into())).collect(),
-        place: None,
+        ..Media::default()
     });
     env.select("photo.bmp");
     env.until("the details arrive", |env| env.has("Camera: Canon EOS"));
@@ -537,6 +679,11 @@ fn an_item_in_the_recycle_bin_is_restored_not_opened(cx: &mut TestAppContext) {
         "the place it goes back to"
     );
     env.click("preview-restore");
+    // It has left the list. Deleted again, it is there for the menu's row.
+    env.disk.folder(&env.folder, entries(&env.folder));
+    env.explorer
+        .update(&mut env.visual, |e, cx| e.reload(None, cx).detach());
+    env.select("gone.txt");
     env.choose_from_menu("Restore");
     let back = FileOp::Restore {
         items: vec![MoveItem {

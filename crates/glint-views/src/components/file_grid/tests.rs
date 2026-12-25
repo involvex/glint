@@ -7,17 +7,24 @@ use super::thumbnail::tests::{Fake, answer};
 use super::thumbnail::{self, Ask, Fut, ThumbSource, Thumbnail, Thumbnails};
 use super::*;
 use crate::actions::QuickLook;
+use crate::components::shortened::drawn_instead;
 use crate::core_bridge::CallError;
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{FileOp, NavOptions, ViewMode};
+use crate::explorer::{FileOp, LaunchTarget, NavOptions, ViewMode};
 use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent, DropPlace};
+use crate::plugins::fake::{fake, fake_with_marks};
+use crate::plugins::look_again;
 use crate::testing::{Scratch, under};
 use crate::{drops, testing};
 use glint_model::location::Location;
 use glint_model::paths::into_text;
+use glint_model::plugins::OfPlugin;
+use gpui_kit::base::ScrollbarMode;
+use gpui_kit::component::Theme;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{InputEvent as _, TestAppContext, VisualTestContext};
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 /// A folder `C:\x` with a folder, pictures, an Arabic name and `more` plain files.
 fn disk(more: usize) -> FakeDisk {
@@ -55,7 +62,10 @@ fn env(cx: &mut TestAppContext, disk: &FakeDisk, thumbs: Rc<Fake>) -> Env {
     });
     cx.foreground_executor().block_test(task);
     explorer.update(cx, |e, cx| e.set_view(ViewMode::Grid, None, cx));
-    let (visual, grid) = testing::open_window(cx, |window, cx| cx.new(|cx| FileGrid::new(0, window, cx)));
+    let (mut visual, grid) = testing::open_window(cx, |window, cx| cx.new(|cx| FileGrid::new(0, window, cx)));
+    grid.update(&mut visual, |grid, cx| {
+        grid.type_ahead = cx.new(|_| TypeAhead::new(testing::english_and_arabic));
+    });
     Env {
         visual,
         grid,
@@ -325,6 +335,93 @@ fn the_header_names_the_sorts_and_a_click_sorts_by_it(cx: &mut TestAppContext) {
     assert_eq!(sort(&env).map(|s| s.desc), Some(false));
 }
 
+/// Issue #114: the row over the tiles gives its room to them.
+#[gpui_kit::test]
+fn without_the_column_heads_there_is_no_row_to_sort_by_over_the_tiles(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    let top = |env: &mut Env| {
+        env.visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(("file-grid-tile", 0usize)).bounds().top()
+        })
+    };
+    let usual = top(&mut env);
+    env.visual
+        .update(|_, cx| state::update(cx, |s| s.hides.column_heads = true));
+    env.frame();
+    assert!(!testing::has_id(&mut env.visual, "file-grid-header"));
+    assert!(top(&mut env) <= usual - px(24.), "{:?} of {usual:?}", top(&mut env));
+    assert_eq!(env.tile_names(), ["docs", "a.jpg", "b.txt", "تقرير الربع.pdf"]);
+}
+
+/// A mark lies on the picture, under the word that says how the item differs from the other pane's.
+#[gpui_kit::test]
+fn a_plugins_mark_lies_on_its_items_picture(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    let plugins = env.visual.update(|_, cx| fake_with_marks(cx));
+    env.visual.run_until_parked();
+    plugins.marks_items(&[
+        ("a.jpg", "new", Some("No commit has it yet")),
+        ("docs", "3", Some("2 staged\n1 new")),
+    ]);
+    env.visual.run_until_parked();
+    env.frame();
+    assert_eq!(
+        env.tile_names()[..2],
+        ["docs, 2 staged, 1 new", "a.jpg, No commit has it yet"]
+    );
+    for is_rtl in [false, true] {
+        testing::set_rtl(is_rtl);
+        env.explorer.update(&mut env.visual, |_, cx| cx.notify());
+        env.frame();
+        let (picture, sign) = env.visual.update(|window, _| {
+            let sign = window.find("file-grid-sign-1-0").bounds();
+            (window.find(("file-grid-picture", 1_usize)).bounds(), sign)
+        });
+        assert!(sign.bottom() < picture.center().y, "at the top");
+        assert_eq!(sign.center().x < picture.center().x, is_rtl, "at the end of the line");
+    }
+    testing::set_rtl(false);
+}
+
+/// The list can be sorted by a column that a plugin adds, and its folder keeps that sort in the tiles.
+#[gpui_kit::test]
+fn the_header_has_the_plugins_column_that_the_tiles_are_sorted_by(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    let plugins = fake(&[(
+        "git",
+        r#"{"name": "Git", "main": "main.js", "columns": [{"label": "Commits", "call": "commits", "kind": "number"}]}"#,
+    )]);
+    env.visual.update(|_, cx| plugins.install(cx));
+    env.visual.run_until_parked();
+    env.frame();
+    assert_eq!(testing::role_of(&mut env.visual, "Commits"), None);
+    let commits = OfPlugin::new("git", "Commits").expect("neither is empty");
+    let sort = |env: &mut Env, desc| {
+        let key = SortKey::Plugin(commits);
+        env.explorer
+            .update(&mut env.visual, |e, cx| e.set_sort(Sort { key, desc }, cx));
+        env.frame();
+    };
+    sort(&mut env, true);
+    assert_eq!(testing::role_of(&mut env.visual, "Commits"), Some(Role::Button));
+    env.visual
+        .update(|window, cx| window.click(("file-grid-sort", 8usize), cx));
+    let order = env
+        .explorer
+        .read_with(&env.visual, |e, _| e.pane_tab(0).map(|t| (t.sort.key, t.sort.desc)));
+    assert_eq!(order, Some((SortKey::Plugin(commits), false)));
+    // It can't be sorted by what isn't there any more.
+    plugins.loses("git");
+    env.visual.update(|_, cx| look_again(cx));
+    env.visual.run_until_parked();
+    sort(&mut env, true);
+    assert_eq!(testing::role_of(&mut env.visual, "Commits"), None);
+}
+
 /// A folder's own sort (each folder keeps its view, as Settings has it by default) puts the tiles in its order as it
 /// changes. A window draws a frame only when a view it shows asks for one, so a grid that didn't ask would keep the
 /// old order on screen; `tile_names` draws one anyway, so the ask is checked by itself.
@@ -490,6 +587,90 @@ fn a_double_click_and_enter_open_a_folder_and_middle_click_opens_it_in_a_tab(cx:
 }
 
 #[gpui_kit::test]
+fn a_double_click_that_begins_on_a_dialogs_button_opens_no_tile_under_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    // Folders enough to fill the grid.
+    let disk = FakeDisk::new();
+    let names: Vec<String> = (0..200).map(|n| format!("folder {n:03}")).collect();
+    disk.folder("C:\\x", names.iter().map(|name| folder("C:\\x", name)).collect());
+    for name in &names {
+        disk.folder(&format!("C:\\x\\{name}"), Vec::new());
+    }
+    let mut env = env(cx, &disk, plain());
+    env.visual.update(crate::dialogs::interrupt);
+    testing::frames(&mut env.visual);
+    // A point of the button with a tile under it.
+    let at = env.visual.update(|window, cx| {
+        window.render_frame(cx);
+        let button = window.find("confirm-cancel").bounds();
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .map(|tile| tile.bounds().intersect(&button))
+            .find(|both| both.size.width > px(4.) && both.size.height > px(4.))
+            .expect("a tile under the button")
+            .center()
+    });
+    // The first click closes the question, and the second lands on the tile.
+    testing::press_at(&mut env.visual, at, 1);
+    testing::frames(&mut env.visual);
+    assert!(!env.visual.update(WindowExt::has_active_dialog));
+    assert_eq!(env.selected(), Vec::<String>::new());
+    testing::press_at(&mut env.visual, at, 2);
+    testing::frames(&mut env.visual);
+    assert_eq!(env.path(), "C:\\x", "the tile had one click");
+    assert_eq!(env.selected().len(), 1, "which selects it");
+    // Both clicks on the tile open it.
+    testing::press_at(&mut env.visual, at, 1);
+    testing::press_at(&mut env.visual, at, 2);
+    testing::frames(&mut env.visual);
+    assert_ne!(env.path(), "C:\\x");
+}
+
+#[gpui_kit::test]
+fn space_goes_on_with_a_name_and_ctrl_with_a_double_click_opens_a_tab(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk(0);
+    disk.folder(
+        "C:\\x",
+        ["my photos", "my recipes"].map(|name| folder("C:\\x", name)).to_vec(),
+    );
+    let mut env = env(cx, &disk, plain());
+    env.click(0);
+    let looks = Rc::new(Cell::new(0));
+    let sink = looks.clone();
+    env.visual.update(|_, cx| {
+        cx.on_action(move |_: &QuickLook, _| sink.set(sink.get() + 1));
+    });
+    env.press("space");
+    for key in ["m", "y", "space", "r"] {
+        env.press(key);
+    }
+    assert_eq!((env.selected(), looks.get()), (vec!["my recipes".to_string()], 1));
+    let tile = testing::by_id(&mut env.visual, ("file-grid-tile", 0usize))
+        .bounds()
+        .center();
+    for click_count in [1, 2] {
+        testing::press_with_at(&mut env.visual, tile, click_count, Modifiers::control());
+        testing::frames(&mut env.visual);
+    }
+    let tabs = env.explorer.read_with(&env.visual, |e, _| e.panes()[0].tabs.len());
+    assert_eq!((env.path().as_str(), tabs), ("C:\\x", 2));
+}
+
+/// Bug: as in the list, a screen reader was told of the window alone.
+#[gpui_kit::test]
+fn a_screen_reader_hears_the_tile_that_the_arrows_are_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.click(1);
+    env.press("right");
+    let tile = testing::heard(&mut env.visual);
+    assert!(tile.starts_with("b.txt"), "{tile}");
+    assert!(tile.ends_with("ListBoxOption, selected, 3 of 4"), "{tile}");
+}
+
+#[gpui_kit::test]
 fn arrows_move_by_tile_and_by_row_and_home_end_go_to_the_ends(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     // 4 + 20 = 24 items in a few rows of however many columns the 1000 px window holds.
@@ -521,6 +702,66 @@ fn arrows_move_by_tile_and_by_row_and_home_end_go_to_the_ends(cx: &mut TestAppCo
     assert_eq!(env.selected().len(), 24);
 }
 
+/// The scroll bar has a side of the grid to itself: the right one, or the left one in Arabic.
+#[gpui_kit::test]
+fn the_tiles_are_mirrored_with_the_room_of_the_scroll_bar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(200), plain());
+    env.visual
+        .update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    env.frame();
+    let last = env.grid.read_with(&env.visual, |grid, _| grid.layout_now().cols - 1);
+    // How far a row is from the edge where it begins, and from the one where it ends.
+    let around = [false, true].map(|is_rtl| {
+        testing::mirror(&mut env.visual, is_rtl);
+        env.frame();
+        let body = testing::bounds_of(&mut env.visual, "file-grid-body");
+        let [first, last] = [0, last].map(|tile| testing::by_id(&mut env.visual, ("file-grid-tile", tile)).bounds());
+        if is_rtl {
+            (body.right() - first.right(), last.left() - body.left())
+        } else {
+            (first.left() - body.left(), body.right() - last.right())
+        }
+    });
+    assert_eq!(around[0], around[1]);
+    assert!(around[0].1 >= px(16.), "{around:?}");
+    let body = testing::bounds_of(&mut env.visual, "file-grid-body");
+    testing::press_at(&mut env.visual, testing::on_scrollbar(body, body.size.height / 2.), 1);
+    testing::set_rtl(false);
+    let scrolled = env.grid.read_with(&env.visual, |grid, _| grid.scroll_top());
+    assert!(scrolled > 100. && env.selected().is_empty(), "{scrolled}");
+}
+
+#[gpui_kit::test]
+fn while_the_thumb_is_held_a_label_says_what_the_tiles_have_come_to(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(600), plain());
+    env.visual
+        .update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    let body = testing::bounds_of(&mut env.visual, "file-grid-body");
+    let on_bar = |down: f32| point(body.right() - px(5.), body.top() + px(down));
+    env.visual
+        .update(|window, cx| window.pointer_down(on_bar(20.), MouseButton::Left, cx));
+    env.frame();
+    env.visual
+        .update(|window, cx| window.pointer_move(on_bar(200.), Some(MouseButton::Left), cx));
+    env.frame();
+    // The first tile of the row at the top.
+    let first = env.grid.read_with(&env.visual, |grid, cx| {
+        let at = grid.scroll_top() / grid.layout_now().row_height;
+        let rows = grid.explorer.read(cx).pane_tab(0).map(|tab| tab.rows.clone())?;
+        rows.get(saturating_usize(at) * grid.layout_now().cols).cloned()
+    });
+    let first = first.expect("a tile").name;
+    let number = first.trim_end_matches(".dat");
+    assert_ne!(number, "f000");
+    assert!(testing::has(&mut env.visual, number), "{number}");
+    env.visual
+        .update(|window, cx| window.pointer_up(on_bar(200.), MouseButton::Left, cx));
+    env.frame();
+    assert!(!testing::has_id(&mut env.visual, "whereabouts"));
+}
+
 #[gpui_kit::test]
 fn typing_jumps_to_a_name_and_escape_clears_the_selection(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -528,8 +769,8 @@ fn typing_jumps_to_a_name_and_escape_clears_the_selection(cx: &mut TestAppContex
     env.click(0);
     env.press("b");
     assert_eq!(env.selected(), ["b.txt"]);
-    // Within a second, more letters make a word ("bx" matches nothing: the selection stays).
-    env.press("x");
+    // Within a second, more letters make a word ("bx" matches nothing: the selection stays, and the key goes on).
+    assert!(glint_kit::testing::passes_on(&mut env.visual, "x"));
     assert_eq!(env.selected(), ["b.txt"]);
     // Ctrl+Space toggles the focused one out.
     env.press("ctrl-space");
@@ -537,6 +778,15 @@ fn typing_jumps_to_a_name_and_escape_clears_the_selection(cx: &mut TestAppContex
     env.click(2);
     env.press("escape");
     assert!(env.selected().is_empty(), "Escape clears the selection");
+}
+
+#[gpui_kit::test]
+fn typing_jumps_to_an_arabic_name_with_the_english_keyboard_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.click(0);
+    env.press("j");
+    assert_eq!(env.selected(), ["تقرير الربع.pdf"]);
 }
 
 #[gpui_kit::test]
@@ -627,6 +877,28 @@ fn only_the_visible_rows_are_drawn_and_scrolling_brings_the_rest(cx: &mut TestAp
     env.press("end");
     let end = env.tile_names();
     assert!(end.iter().any(|name| name == "f599.dat"), "{end:?}");
+}
+
+/// Another program asks for an item in the folder shown, which the keyboard is on already.
+#[gpui_kit::test]
+fn an_item_asked_for_comes_into_view_wherever_the_grid_was_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(600), plain());
+    let sees = |env: &mut Env| env.tile_names().iter().any(|name| name == "f599.dat");
+    let ask = |env: &mut Env| {
+        let item = LaunchTarget {
+            path: Location::parse("C:\\x"),
+            select: Some("C:\\x\\f599.dat".into()),
+        };
+        env.explorer.update(&mut env.visual, |e, cx| {
+            e.open_requested(&[item], cx);
+        });
+        env.settle(sees);
+    };
+    ask(&mut env);
+    env.wheel(100_000., Modifiers::default());
+    assert!(!sees(&mut env));
+    ask(&mut env);
 }
 
 /// A big folder's rows are put in order a moment after it is read, so a file made in it is selected before it has one.
@@ -850,7 +1122,7 @@ fn a_late_answer_for_an_old_request_leaves_the_new_one_waiting(cx: &mut TestAppC
         step: 96,
         square: 96.0,
         vector: false,
-        eps: false,
+        is_here: true,
     };
     // Asked, dropped (the tile scrolled away), and asked again.
     service.update(&mut visual, |t, cx| t.show(viewer, "tab1", vec![want()], cx));
@@ -1107,7 +1379,27 @@ fn marquee_shown(env: &Env) -> bool {
 }
 
 #[gpui_kit::test]
-fn a_marquee_selects_the_tiles_it_covers_and_ctrl_adds_to_what_was_selected(cx: &mut TestAppContext) {
+fn a_double_click_on_the_empty_part_goes_up_once_settings_say_so(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk(0);
+    disk.folder("C:\\", vec![folder("C:\\", "x")]);
+    let mut env = env(cx, &disk, plain());
+    let (_, below) = spots(&mut env, 1);
+    let double_click = |env: &mut Env| {
+        testing::press_at(&mut env.visual, below, 1);
+        testing::press_at(&mut env.visual, below, 2);
+        env.visual.run_until_parked();
+    };
+    double_click(&mut env);
+    assert_eq!(env.path(), "C:\\x", "nothing until Settings say so");
+    env.visual
+        .update(|_, cx| state::update(cx, |s| s.list.double_click_up = true));
+    double_click(&mut env);
+    assert_eq!(env.path(), "C:\\");
+}
+
+#[gpui_kit::test]
+fn a_marquee_selects_the_tiles_it_covers_and_ctrl_or_shift_adds_to_what_was_selected(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut env = env(cx, &disk(0), plain());
     // Four tiles in a row, and the empty part below them. Dragging from below the second to the third.
@@ -1164,19 +1456,21 @@ fn a_marquee_selects_the_tiles_it_covers_and_ctrl_adds_to_what_was_selected(cx: 
     );
     assert_eq!(env.selected(), ["a.jpg"], "the selection stays");
 
-    // With Ctrl, what was selected stays and the marquee adds to it.
-    env.click(0);
-    env.visual.update(|window, cx| {
-        window.change_modifiers(Modifiers::control(), cx);
-        window.pointer_down(point(fourth.x, below_second.y), MouseButton::Left, cx);
-        window.pointer_move(fourth + point(px(0.), px(-2.)), Some(MouseButton::Left), cx);
-        window.pointer_move(fourth + point(px(3.), px(-6.)), Some(MouseButton::Left), cx);
-        window.pointer_up(fourth, MouseButton::Left, cx);
-        window.change_modifiers(Modifiers::default(), cx);
-    });
-    let mut chosen = env.selected();
-    chosen.sort();
-    assert_eq!(chosen, ["docs", "تقرير الربع.pdf"]);
+    // With Ctrl or Shift, what was selected stays and the marquee adds to it.
+    for held in [Modifiers::control(), Modifiers::shift()] {
+        env.click(0);
+        env.visual.update(|window, cx| {
+            window.change_modifiers(held, cx);
+            window.pointer_down(point(fourth.x, below_second.y), MouseButton::Left, cx);
+            window.pointer_move(fourth + point(px(0.), px(-2.)), Some(MouseButton::Left), cx);
+            window.pointer_move(fourth + point(px(3.), px(-6.)), Some(MouseButton::Left), cx);
+            window.pointer_up(fourth, MouseButton::Left, cx);
+            window.change_modifiers(Modifiers::default(), cx);
+        });
+        let mut chosen = env.selected();
+        chosen.sort();
+        assert_eq!(chosen, ["docs", "تقرير الربع.pdf"]);
+    }
 }
 
 #[gpui_kit::test]
@@ -1199,10 +1493,9 @@ fn a_marquee_held_at_the_bottom_scrolls_and_selects_what_comes_into_view(cx: &mu
     });
     let (before, picked) = (top(&env), env.selected().len());
     assert!(picked > 0 && picked < 604);
-    // Held there, it scrolls every so often, and the rectangle covers more.
+    // Held there, it scrolls, and the rectangle covers more.
     for _ in 0..10 {
-        env.visual.executor().advance_clock(Duration::from_millis(40));
-        env.visual.run_until_parked();
+        testing::frame_after(&mut env.visual, Duration::from_millis(40));
     }
     env.frame();
     assert!(top(&env) > before, "scrolled from {before} to {}", top(&env));
@@ -1211,8 +1504,7 @@ fn a_marquee_held_at_the_bottom_scrolls_and_selects_what_comes_into_view(cx: &mu
     env.visual
         .update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
     let stopped = top(&env);
-    env.visual.executor().advance_clock(Duration::from_millis(200));
-    env.visual.run_until_parked();
+    testing::frame_after(&mut env.visual, Duration::from_millis(40));
     assert_eq!(top(&env), stopped);
 }
 
@@ -1234,8 +1526,7 @@ fn the_middle_button_held_on_a_folder_scrolls_the_grid_and_opens_nothing(cx: &mu
         window.pointer_move(below, Some(MouseButton::Middle), cx);
     });
     for _ in 0..10 {
-        env.visual.executor().advance_clock(Duration::from_millis(16));
-        env.visual.run_until_parked();
+        testing::frame_after(&mut env.visual, Duration::from_millis(16));
     }
     env.frame();
     let scrolled = top(&env);
@@ -1243,8 +1534,7 @@ fn the_middle_button_held_on_a_folder_scrolls_the_grid_and_opens_nothing(cx: &mu
     // Let go after moving: it stops, and the folder it went down on stays where it is.
     env.visual
         .update(|window, cx| window.pointer_up(below, MouseButton::Middle, cx));
-    env.visual.executor().advance_clock(Duration::from_millis(200));
-    env.visual.run_until_parked();
+    testing::frame_after(&mut env.visual, Duration::from_millis(40));
     assert!((top(&env) - scrolled).abs() < 0.5, "{scrolled} -> {}", top(&env));
     assert_eq!(tabs(&env), tabs_before);
 }
@@ -1412,6 +1702,53 @@ fn files_dragged_onto_a_folder_tile_go_into_it_and_onto_the_background_into_the_
             sources: vec![outside.into()],
             dest: r"C:\x".into()
         }]
+    );
+}
+
+#[gpui_kit::test]
+fn files_held_at_the_bottom_scroll_the_grid_until_they_are_let_go(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(600), plain());
+    let files = Dragging::new(&[r"C:\other\ملف.txt"]);
+    let body = testing::bounds_of(&mut env.visual, "file-grid-body");
+    let bottom = point(body.center().x, body.bottom() - px(4.));
+    let after = |env: &mut Env| {
+        for _ in 0..10 {
+            testing::frame_after(&mut env.visual, Duration::from_millis(16));
+            env.frame();
+        }
+        env.grid.read_with(&env.visual, |grid, _| grid.scroll_top())
+    };
+    files.over(&mut env, bottom, true);
+    let held = after(&mut env);
+    assert!(held > 100., "{held}");
+    assert_eq!(files.over(&mut env, body.center(), false), under("x"));
+    assert!((after(&mut env) - held).abs() < 0.5, "in the middle it rests");
+    files.over(&mut env, bottom, false);
+    files.drop_at(&mut env, bottom, DropEffect::Copy);
+    assert!((after(&mut env) - held).abs() < 0.5, "let go");
+}
+
+#[gpui_kit::test]
+fn a_folder_tile_opens_under_held_files_and_takes_a_drop_right_after(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk(0);
+    let inner = r"C:\x\docs";
+    disk.folder(inner, vec![folder(inner, "deeper")]);
+    let mut env = env(cx, &disk, plain());
+    let files = Dragging::new(&[r"C:\other\ملف.txt"]);
+    let (docs, _) = spots(&mut env, 0);
+    files.over(&mut env, docs, true);
+    env.visual.executor().advance_clock(Duration::from_millis(500));
+    env.settle(|env| env.path() == inner);
+    // The folder in it is under the pointer now.
+    assert_eq!(files.over(&mut env, docs, false), under("docs"));
+    assert_eq!(drop_over(&env), Some(DropOver::Pane));
+    files.drop_at(&mut env, docs, DropEffect::Copy);
+    assert!(
+        matches!(disk.ops().as_slice(), [FileOp::Copy { dest, .. }] if dest == Path::new(inner)),
+        "{:?}",
+        disk.ops()
     );
 }
 
@@ -1757,7 +2094,7 @@ mod scrubbing {
     fn videos() -> FakeDisk {
         let disk = FakeDisk::new();
         let mut locked = file("C:\\x", "locked.mp4", 5, 3);
-        locked.attrs |= glint_model::entries::attr::ENCRYPTED;
+        locked.attrs |= glint_model::entries::attr::IN_ARCHIVE | glint_model::entries::attr::ENCRYPTED;
         disk.folder(
             "C:\\x",
             vec![
@@ -1933,6 +2270,25 @@ fn a_folder_read_ahead_says_what_it_holds_under_its_tile(cx: &mut TestAppContext
     env.settle(|env| env.explorer.read_with(&env.visual, |e, _| !e.peeks().is_empty()));
     let words = said(&mut env).expect("the folder's tile says what it holds");
     assert!(words.starts_with("1 file"), "{words}");
+}
+
+#[gpui_kit::test]
+fn a_tile_leaves_out_whole_facts_of_what_a_folder_holds(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (disk, docs) = (disk(0), "C:\\x\\docs");
+    let mut items = vec![folder(docs, "a"), folder(docs, "b")];
+    items.extend((0..13).map(|n| file(docs, &format!("{n}.txt"), 1_024, 0)));
+    disk.folder(docs, items);
+    let mut env = env(cx, &disk, plain());
+    env.explorer
+        .update(&mut env.visual, |e, cx| e.prefetch_folder(docs, cx));
+    env.settle(|env| env.explorer.read_with(&env.visual, |e, _| !e.peeks().is_empty()));
+    let drawn = drawn_instead(&mut env.visual, ("file-grid-peek", 0_usize));
+    let drawn = drawn.expect("there is no room for all of it");
+    assert!(
+        ["2 folders · 13 files…", "2 folders…"].contains(&drawn.as_str()),
+        "{drawn}"
+    );
 }
 
 /// The wheel turned with Ctrl held over the middle of tile `tile`: three lines is a notch.
@@ -2136,15 +2492,19 @@ mod marked_tiles {
 
     const ARABIC: &str = "تقرير الربع.pdf";
 
-    /// The grid on `C:\x` (docs, a.jpg, b.txt, the Arabic pdf) whose marks are `items`, before any is read.
-    fn marked_env(cx: &mut TestAppContext, items: &[(&str, Marks)]) -> Env {
-        let backend = fake::MarksBackend::with(items);
+    /// Has the marks read from `backend`, for the grid opened next.
+    pub(super) fn read_from(cx: &mut TestAppContext, backend: &Arc<fake::MarksBackend>) {
         let media = fake::Media::with(vec![]);
-        let (backend, source): (Arc<dyn tags::Backend>, Arc<dyn row_facts::MediaSource>) = (backend, media);
+        let (backend, source): (Arc<dyn tags::Backend>, Arc<dyn row_facts::MediaSource>) = (backend.clone(), media);
         cx.update(|cx| {
             tags::init_with(cx, backend);
             row_facts::init_with(cx, source);
         });
+    }
+
+    /// The grid on `C:\x` (docs, a.jpg, b.txt, the Arabic pdf) whose marks are `items`, before any is read.
+    fn marked_env(cx: &mut TestAppContext, items: &[(&str, Marks)]) -> Env {
+        read_from(cx, &fake::MarksBackend::with(items));
         env(cx, &disk(0), plain())
     }
 
@@ -2166,6 +2526,26 @@ mod marked_tiles {
         assert_eq!(pill_of(&mut env, 0), None);
         let path = IconName::StickyNote.path();
         assert!(matches!(AllAssets.load(&path), Ok(Some(_))), "{path} is not embedded");
+    }
+
+    #[gpui_kit::test]
+    fn a_labeled_folder_is_in_its_labels_color_until_the_label_is_taken_off(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let red = marks(Some("Red"), &[], None);
+        let backend = fake::MarksBackend::with(&[("C:\\x\\a.jpg", red.clone())]);
+        read_from(cx, &backend);
+        let disk = disk(0);
+        let mut env = env(cx, &disk, plain());
+        let is_red = |env: &mut Env| testing::has_id(&mut env.visual, labeled_in(theme::label_tone(0x00ef_4444)));
+        env.settle(|env| pill_of(env, 1).is_some());
+        assert!(!is_red(&mut env), "no folder has a label");
+        let listed = disk.listed();
+        env.visual.update(|_, cx| backend.change("C:\\x\\docs", red, cx));
+        env.settle(|env| is_red(env) && pill_of(env, 0).is_some());
+        env.visual
+            .update(|_, cx| backend.change("C:\\x\\docs", Marks::default(), cx));
+        env.settle(|env| !is_red(env) && pill_of(env, 0).is_none());
+        assert_eq!(disk.listed(), listed, "nothing was listed again for it");
     }
 
     #[gpui_kit::test]

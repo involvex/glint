@@ -1,9 +1,9 @@
 //! Which of a pane's views is on screen. The window keeps every view of a pane for its whole life, draws the one
 //! named here, and only that one follows the pane's tab: a view kept out of sight opens no rename box, so it never
-//! takes the keyboard from the one drawn.
+//! takes the keyboard from the one drawn. [`choose_view`] is how a person's choice of a view brings the files back.
 
 use crate::components::{disk_usage, time_machine};
-use crate::explorer;
+use crate::explorer::{self, LoadState, Tab, TabId};
 use crate::kit::prelude::*;
 use glint_model::store::ViewMode;
 
@@ -12,6 +12,8 @@ use glint_model::store::ViewMode;
 pub enum Shown {
     /// This PC's drives and folders.
     ThisPc,
+    /// A page that a plugin has for a tab.
+    Plugin,
     /// The map of what fills the folder.
     DiskUsage,
     /// Time Machine's moments of the folder.
@@ -44,15 +46,43 @@ pub fn shown_in(pane: usize, cx: &App) -> Option<Shown> {
     // A search of every drive is run from This PC: its results are rows, not the This PC page.
     Some(if tab.shows_this_pc() {
         Shown::ThisPc
-    } else if disk_usage::visible(cx, tab.id) {
-        Shown::DiskUsage
-    } else if time_machine::visible(cx, tab.id) {
-        Shown::TimeMachine
-    } else if tab.view == ViewMode::Grid {
+    } else if tab.plugin_place().is_some() {
+        Shown::Plugin
+    } else if let Some(cover) = cover(tab.id, cx) {
+        cover
+    } else if tab.view == ViewMode::Grid && !has_only_a_reason(tab) {
         Shown::Grid
     } else if tab.view == ViewMode::Columns {
         Shown::Columns
     } else {
         Shown::List
     })
+}
+
+/// What stands in the place of the files of `tab`: the map, Time Machine or nothing.
+#[must_use]
+pub fn cover(tab: TabId, cx: &App) -> Option<Shown> {
+    if disk_usage::visible(cx, tab) {
+        return Some(Shown::DiskUsage);
+    }
+    time_machine::visible(cx, tab).then_some(Shown::TimeMachine)
+}
+
+/// Has the files of the tab in front on screen: the map or Time Machine that it shows in their place goes.
+pub fn show_files(cx: &mut App) {
+    let tab = explorer::explorer(cx).read(cx).active_tab_id();
+    disk_usage::set(cx, tab, false);
+    time_machine::set(cx, tab, false);
+}
+
+/// Shows the files of the tab in front in `view`: a map or Time Machine it showed goes first.
+pub fn choose_view(view: ViewMode, cx: &mut App) {
+    show_files(cx);
+    explorer::explorer(cx).update(cx, |e, cx| e.set_view(view, None, cx));
+}
+
+/// Whether all there is to show of `tab` is why its folder can't be: the list says that, with what can be done.
+fn has_only_a_reason(tab: &Tab) -> bool {
+    let has_items = tab.listing.is_some() || tab.find.is_some();
+    !has_items && (tab.is_closed() || matches!(tab.load, LoadState::Failed(_)))
 }

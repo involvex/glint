@@ -78,6 +78,14 @@ impl SettingsView {
                 t,
             ),
             Self::flag(
+                "double-click-up",
+                t!("Double-click an empty part to go up"),
+                Some(t!("Beside the files, in the list and the grid. Alt+Up does the same")),
+                s.list.double_click_up,
+                |s, v| s.list.double_click_up = v,
+                t,
+            ),
+            Self::flag(
                 "list-thumbnails",
                 t!("Thumbnails in the list"),
                 Some(t!(
@@ -151,10 +159,49 @@ impl SettingsView {
         widgets::section("grid", t!("The grid"), None, rows, t)
     }
 
+    /// Which files have Windows' icons.
+    pub(super) fn file_icons(&self, s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let mut rows = vec![Self::flag(
+            "windows-icons",
+            t!("Windows' icons for files"),
+            Some(t!(
+                "The ones File Explorer shows, from the programs that open the files. Folders keep Glint's, and so do the types that have only a blank page in Windows"
+            )),
+            s.windows_icons.on,
+            |s, v| s.windows_icons.on = v,
+            t,
+        )];
+        if s.windows_icons.on {
+            let words = div()
+                .text_size(theme::size::XS)
+                .text_start()
+                .text_color(t.muted_foreground)
+                .child(t!("Only for these types of files"));
+            let types = col()
+                .gap(space(3.))
+                .p(space(4.))
+                .child(words)
+                .child(self.icon_types.clone());
+            rows.push(types.into_any_element());
+        }
+        widgets::section("file-icons", t!("File icons"), None, rows, t)
+    }
+
     /// The sidebar's places, folders and tiles.
     pub(super) fn sidebar(s: &Settings, t: &theme::Tokens) -> AnyElement {
         let rows = vec![
             Self::edit_sidebar(t),
+            Self::explorers_pins(t),
+            Self::flag(
+                "sidebar-opens-on-hover",
+                t!("Expand the sidebar on hover"),
+                Some(t!(
+                    "A strip of icons until the pointer is on it, so the files have more room. Quick access is a list then, and the preview is beside the files"
+                )),
+                s.rail.opens_on_hover,
+                |s, v| s.rail.opens_on_hover = v,
+                t,
+            ),
             Self::flag(
                 "folder-tree",
                 t!("Folders in the sidebar"),
@@ -184,8 +231,18 @@ impl SettingsView {
                     "Two places to a line in the sidebar. Off, one to a line, each opening its folders with its arrow"
                 )),
                 s.sidebar.sidebar_tiles,
-                false,
+                s.rail.opens_on_hover,
                 |on, _, cx| state::update(cx, |s| s.sidebar.sidebar_tiles = on),
+                t,
+            )
+            .into_any_element(),
+            widgets::switch_row(
+                "pinned-tiles",
+                t!("Pinned as tiles"),
+                None,
+                s.pinned.tiles,
+                s.rail.opens_on_hover,
+                |on, _, cx| state::update(cx, |s| s.pinned.tiles = on),
                 t,
             )
             .into_any_element(),
@@ -207,14 +264,26 @@ impl SettingsView {
     fn edit_sidebar(t: &theme::Tokens) -> AnyElement {
         let edit = widgets::button("edit-sidebar", t!("Edit sidebar"), Some(IconName::SlidersHorizontal)).on_click(
             |_, window, cx| {
-                window.close_dialog(cx);
-                window.dispatch_action(Box::new(actions::EditSidebar), cx);
+                crate::dialogs::hand_over(Box::new(actions::EditSidebar), window, cx);
             },
         );
         setting_row(
             t!("What the sidebar shows"),
             Some(t!("Hide sections and places, or put them in another order")),
             vec![edit.into_any_element()],
+            t,
+        )
+    }
+
+    /// The way to have what is pinned in File Explorer here too, which happens in the sidebar itself.
+    fn explorers_pins(t: &theme::Tokens) -> AnyElement {
+        let add = widgets::button("explorers-pins", t!("Add them"), Some(IconName::Pin)).on_click(|_, window, cx| {
+            crate::dialogs::hand_over(Box::new(actions::AddExplorersPins), window, cx);
+        });
+        setting_row(
+            t!("Folders pinned in File Explorer"),
+            Some(t!("Pins them in the sidebar as well, after your own")),
+            vec![add.into_any_element()],
             t,
         )
     }
@@ -232,6 +301,19 @@ impl SettingsView {
             t,
         )];
         widgets::section("panes", t!("Panes"), None, rows, t)
+    }
+
+    /// What is over the drives.
+    pub(super) fn this_pc(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![Self::flag(
+            "this-pc-folders",
+            t!("Folders in This PC"),
+            Some(t!("Home, Desktop, Documents and the others, over the drives")),
+            s.this_pc.folders,
+            |s, v| s.this_pc.folders = v,
+            t,
+        )];
+        widgets::section("this-pc", t!("This PC"), None, rows, t)
     }
 
     /// The gallery's folders besides Pictures and Videos.
@@ -283,14 +365,7 @@ impl SettingsView {
                     .py(space(1.5))
                     .text_size(theme::size::SM)
                     .child(Glyph::Folder.picture(across, false, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_start()
-                            .child(isolate(folder.clone())),
-                    )
+                    .child(widgets::path_line(folder.clone().into()))
                     .child(
                         Button::new(widgets::id(&["settings-gallery-remove", &i.to_string()]))
                             .ghost()
@@ -348,9 +423,7 @@ impl SettingsView {
                 named(
                     "preview-place",
                     t!("Where the preview pane is"),
-                    Some(t!(
-                        "In the sidebar it keeps its place under the folders, and the files have the whole width"
-                    )),
+                    Some(where_the_preview_is(s)),
                 ),
                 &s.preview_place,
                 vec![
@@ -429,14 +502,26 @@ impl SettingsView {
 
     /// What deleting asks first.
     pub(super) fn deleting(s: &Settings, t: &theme::Tokens) -> AnyElement {
-        let rows = vec![Self::flag(
-            "confirm-delete",
-            t!("Ask before moving to the Recycle Bin"),
-            Some(t!("Deleting permanently (Shift+Del) always asks")),
-            s.file_ops.confirm_delete,
-            |s, v| s.file_ops.confirm_delete = v,
-            t,
-        )];
+        let rows = vec![
+            Self::flag(
+                "confirm-delete",
+                t!("Ask before moving to the Recycle Bin"),
+                None,
+                s.file_ops.confirm_delete,
+                |s, v| s.file_ops.confirm_delete = v,
+                t,
+            ),
+            Self::flag(
+                "confirm-delete-for-good",
+                t!("Ask before deleting for good"),
+                Some(t!(
+                    "Without it, Shift+Del deletes at once, and nothing brings it back. Glint still asks in the Recycle Bin, and about what is too big for it"
+                )),
+                s.for_good.confirm,
+                |s, v| s.for_good.confirm = v,
+                t,
+            ),
+        ];
         widgets::section("deleting", t!("Deleting"), None, rows, t)
     }
 
@@ -444,6 +529,16 @@ impl SettingsView {
     pub(super) fn file_explorer(&self, t: &theme::Tokens) -> AnyElement {
         let rows = vec![self.integration.clone().into_any_element()];
         widgets::section("file-explorer", t!("File Explorer"), None, rows, t)
+    }
+}
+
+/// What is under the choice of the preview pane's place. A sidebar that opens on hover has no room for the pane, so the choice
+/// waits for one that stays open.
+pub(super) fn where_the_preview_is(s: &Settings) -> SharedString {
+    if s.rail.opens_on_hover {
+        t!("Beside the files for as long as the sidebar expands on hover")
+    } else {
+        t!("In the sidebar it keeps its place under the folders, and the files have the whole width")
     }
 }
 

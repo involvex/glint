@@ -15,8 +15,12 @@
 //! in [`Persistence`].
 
 use crate::unheard::{Unheard, unheard};
-use glint_model::store::{AppState, PinnedSet, Session, Settings};
+use glint_model::location::Moves;
+use glint_model::plugins::Agreed;
+use glint_model::store::{AppState, PinnedSet, Session, Settings, ThemeMemory};
+use glint_model::style::ThemeFile;
 use gpui_kit::{App, Global};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -362,9 +366,9 @@ pub fn hand_to_keepers(cx: &mut App, tags_before: &[String]) {
 
 /// What a secondary window holds once the main window saved `theirs`, when it last took `base` and holds `mine`: the
 /// main window's state, but for each part that only the window changed since `base`. A part is a field of the state,
-/// or one setting as it is saved. The window's tabs and last folder are always its own. The parts the main window
-/// keeps for every window ([`changes_what_main_keeps`]) are never the window's to change, so they are the main
-/// window's.
+/// one setting as it is saved, or one allowed plugin. The window's tabs and last folder are always its own. The parts
+/// the main window keeps for every window ([`changes_what_main_keeps`]) are never the window's to change, so they are
+/// the main window's.
 fn followed(base: &AppState, mine: AppState, theirs: AppState) -> AppState {
     /// The window's part when only it changed it since `base`, else the main window's.
     fn pick<T: PartialEq>(base: &T, mine: T, theirs: T) -> T {
@@ -387,6 +391,7 @@ fn followed(base: &AppState, mine: AppState, theirs: AppState) -> AppState {
         pinned,
         pin_names,
         quick_pins,
+        pinned_files,
         saved_searches,
         remotes,
         last_folder,
@@ -398,6 +403,8 @@ fn followed(base: &AppState, mine: AppState, theirs: AppState) -> AppState {
         recent_tags,
         notices,
         file_dialogs,
+        allowed_plugins,
+        theme_memory,
     } = mine;
     AppState {
         query: pick(&base.query, query, theirs.query),
@@ -409,6 +416,7 @@ fn followed(base: &AppState, mine: AppState, theirs: AppState) -> AppState {
         pinned: pick(&base.pinned, pinned, theirs.pinned),
         pin_names: pick(&base.pin_names, pin_names, theirs.pin_names),
         quick_pins: pick(&base.quick_pins, quick_pins, theirs.quick_pins),
+        pinned_files: pick(&base.pinned_files, pinned_files, theirs.pinned_files),
         saved_searches: pick(&base.saved_searches, saved_searches, theirs.saved_searches),
         remotes: pick(&base.remotes, remotes, theirs.remotes),
         last_folder,
@@ -420,7 +428,25 @@ fn followed(base: &AppState, mine: AppState, theirs: AppState) -> AppState {
         recent_tags: pick(&base.recent_tags, recent_tags, theirs.recent_tags),
         notices: pick(&base.notices, notices, theirs.notices),
         file_dialogs: pick(&base.file_dialogs, file_dialogs, theirs.file_dialogs),
+        allowed_plugins: followed_plugins(&base.allowed_plugins, allowed_plugins, theirs.allowed_plugins),
+        theme_memory: pick(&base.theme_memory, theme_memory, theirs.theme_memory),
     }
+}
+
+/// The plugins a secondary window may run once the main window saved `theirs`, when it last took `base` and holds
+/// `mine`: the main window's, with those that only the window was allowed since `base`.
+fn followed_plugins(
+    base: &BTreeMap<String, Agreed>,
+    mine: BTreeMap<String, Agreed>,
+    mut theirs: BTreeMap<String, Agreed>,
+) -> BTreeMap<String, Agreed> {
+    for (plugin, agreed) in mine {
+        let was = base.get(&plugin);
+        if was != Some(&agreed) && theirs.get(&plugin) == was {
+            theirs.insert(plugin, agreed);
+        }
+    }
+    theirs
 }
 
 /// The settings a secondary window uses once the main window saved `theirs`, when it last took `base` and uses
@@ -449,9 +475,37 @@ fn followed_settings(base: &Settings, mine: &Settings, theirs: &Settings) -> Res
     serde_json::from_value(serde_json::Value::Object(merged)).map_err(SettingsPartError::Decode)
 }
 
+/// The settings that taking `put` back gives: those of `before`, but for each one that was changed since, which stays as
+/// it is in `live`.
+#[must_use]
+pub fn settings_taken_back(put: &Settings, before: &Settings, live: &Settings) -> Settings {
+    followed_settings(put, before, live).unwrap_or_else(|_| before.clone())
+}
+
+/// The look that is saved while another is only tried on ([`hold_look`]).
+#[derive(Default)]
+pub struct HeldLook(Option<ThemeFile>);
+
+impl Global for HeldLook {}
+
+/// Saves `look` from now on, whatever look there is: that one is only tried on, and should Glint end meanwhile, it starts
+/// with this one again. `None`: the look there is, which stays.
+pub fn hold_look(cx: &mut App, look: Option<ThemeFile>) {
+    cx.set_global(HeldLook(look));
+    sync(cx);
+}
+
+/// The look that is saved while another is only tried on. `None` while the one there is stays.
+pub fn held_look(cx: &App) -> Option<&ThemeFile> {
+    cx.try_global::<HeldLook>()?.0.as_ref()
+}
+
 /// Copies the live settings into the saved state; true if they had changed.
 fn sync_quietly(cx: &mut App) -> bool {
-    let live = crate::state::settings(cx).clone();
+    let mut live = crate::state::settings(cx).clone();
+    if let Some(look) = held_look(cx) {
+        look.put_on(&mut live);
+    }
     if !cx.has_global::<Persistence>() {
         return false;
     }
@@ -536,9 +590,26 @@ fn try_update_app_if(cx: &mut App, change: impl FnOnce(&mut AppState) -> bool) -
     Ok(true)
 }
 
+/// The places kept in the saved state go along to where the items in `moves` are now. In a secondary window they stay, as
+/// the main window keeps them.
+pub(crate) fn follow(cx: &mut App, moves: &Moves) {
+    if let Err(why) = try_update_app_if(cx, |app| app.follow(moves)) {
+        note_refused(why);
+    }
+}
+
+/// Whether anything that is saved is of the folder at `path` or of what is in it, other than what `back` would take away.
+pub(crate) fn knows(cx: &App, path: &Path, back: &Moves) -> bool {
+    let away = Moves::from_iter([(path, "")]);
+    app(cx).cloned().is_some_and(|mut app| {
+        app.follow(back);
+        app.follow(&away)
+    })
+}
+
 /// Whether `after` changes, past `before`, what the main window keeps for every window: all but a secondary window's
-/// own parts, which are its last search and the search switches, the views and visits of its folders, its tabs and
-/// its last folder. A secondary window keeps those as long as it is open.
+/// own parts, which are its last search and the search switches, the views and visits of its folders, its tabs, its last
+/// folder and the plugins it was allowed to run. A secondary window keeps those as long as it is open.
 fn changes_what_main_keeps(before: &AppState, after: &AppState) -> bool {
     // Every part is named, so a new one has to be placed.
     let AppState {
@@ -550,11 +621,13 @@ fn changes_what_main_keeps(before: &AppState, after: &AppState) -> bool {
         folder_views: _,
         last_folder: _,
         session: _,
+        allowed_plugins: _,
         history,
         settings,
         pinned,
         pin_names,
         quick_pins,
+        pinned_files,
         saved_searches,
         remotes,
         workspaces,
@@ -562,12 +635,14 @@ fn changes_what_main_keeps(before: &AppState, after: &AppState) -> bool {
         recent_tags,
         notices,
         file_dialogs,
+        theme_memory,
     } = after;
     *history != before.history
         || *settings != before.settings
         || *pinned != before.pinned
         || *pin_names != before.pin_names
         || *quick_pins != before.quick_pins
+        || *pinned_files != before.pinned_files
         || *saved_searches != before.saved_searches
         || *remotes != before.remotes
         || *workspaces != before.workspaces
@@ -575,6 +650,7 @@ fn changes_what_main_keeps(before: &AppState, after: &AppState) -> bool {
         || *recent_tags != before.recent_tags
         || *notices != before.notices
         || *file_dialogs != before.file_dialogs
+        || *theme_memory != before.theme_memory
 }
 
 /// Notes in the log that a change to the saved state wasn't made, once a run: the window says nothing of it.
@@ -635,6 +711,23 @@ pub fn set_recent_tags(cx: &mut App, tags: Vec<String>) {
         }
     });
     if let Err(why) = kept {
+        note_refused(why);
+    }
+}
+
+/// What is remembered of the themes: the favorites, and those worn lately.
+pub fn theme_memory(cx: &App) -> ThemeMemory {
+    app(cx).map(|app| app.theme_memory.clone()).unwrap_or_default()
+}
+
+/// Changes what is remembered of the themes with `change` (saved soon). A secondary window keeps the main window's.
+pub fn change_theme_memory(cx: &mut App, change: impl FnOnce(&mut ThemeMemory)) {
+    let changed = try_update_app_if(cx, |app| {
+        let before = app.theme_memory.clone();
+        change(&mut app.theme_memory);
+        app.theme_memory != before
+    });
+    if let Err(why) = changed {
         note_refused(why);
     }
 }

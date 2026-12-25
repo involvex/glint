@@ -1,13 +1,29 @@
 //! The columns drawn: the rows of a side column, its list, the frames and headers, and the three columns.
 
 use super::{
-    AnyElement, App, ClickEvent, ColumnsView, Context, Div, DragMoveEvent, DropOver, ExternalPaths, FileEntry,
-    FluentBuilder as _, FontWeight, IconName, InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton,
-    MouseDownEvent, NEXT_WIDTH, PARENT_WIDTH, ParentElement as _, Path, Range, Role, ScrollableElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Which, Window, calm,
-    col, div, format_count, i18n, icon, into_text, isolate, rems, row_start, same_item, space, t, theme, uniform_list,
+    AnyElement, App, ClickEvent, ColumnsView, Context, Div, DropOver, FileEntry, FluentBuilder as _, FontWeight,
+    IconName, InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent, NEXT_WIDTH,
+    PARENT_WIDTH, ParentElement as _, Path, Range, Role, ScrollableElement as _, SharedString, Spinner, Stateful,
+    StatefulInteractiveElement, Styled, TestSupportExt as _, Which, Window, calm, col, div, explorer, faded,
+    format_count, i18n, icon, into_text, isolate, rems, row_start, same_item, space, state, t, theme, uniform_list,
 };
+use crate::components::file_grid::thumbnail::picture_of;
+use crate::components::file_list::name_line::name_line;
+use crate::components::held_files::spring_bar;
 use crate::components::menus::tooltip_under;
+use crate::kit::{LineAt, ReadOut as _, edge_line};
+use crate::theme::{Region, region};
+use glint_model::file_types::kind_of;
+
+/// What sets a row apart from the others.
+struct Marks {
+    /// The keyboard is on it.
+    under_cursor: bool,
+    /// It is the folder that the tab shows.
+    current: bool,
+    /// How faint it is, if at all: a hidden item, or one that was cut.
+    faint: Option<f32>,
+}
 
 impl ColumnsView {
     /// The rows `range` of a side column.
@@ -19,54 +35,78 @@ impl ColumnsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = theme::tokens(cx).clone();
+        let cut = explorer(cx).read(cx).cut_paths().clone();
         let side = self.side(which);
         let has_keyboard = side.focus.is_focused(window);
         range
             .filter_map(|index| {
                 let entry = side.entry(index)?;
-                let under_cursor = has_keyboard && side.cursor == index;
-                Some(self.row(which, index, entry, under_cursor, &t, cx))
+                let marks = Marks {
+                    under_cursor: has_keyboard && side.cursor == index,
+                    current: which == Which::Parent && self.holds_the_tab(entry),
+                    faint: faded(entry, &cut, None),
+                };
+                // What is marked with a whole color is made in the colors that go with that.
+                if marks.current && theme::marks_are_solid(cx) {
+                    let row = region::on(Region::Mark, || {
+                        let t = theme::tokens(cx).clone();
+                        self.row(which, (index, entry), &marks, &t, cx)
+                    });
+                    return Some(row.into_any_element());
+                }
+                Some(self.row(which, (index, entry), &marks, &t, cx))
             })
             .collect()
     }
 
-    /// One row of a side column: the item's picture and name, and what clicking, pressing and hovering it do.
+    /// Whether `entry` is the folder the tab shows.
+    fn holds_the_tab(&self, entry: &FileEntry) -> bool {
+        self.tab_location
+            .as_ref()
+            .is_some_and(|open| same_item(&entry.path, Path::new(&open.os_text())))
+    }
+
+    /// One row of a side column: the item's picture and name.
     fn row(
         &self,
         which: Which,
-        index: usize,
-        entry: &FileEntry,
-        under_cursor: bool,
+        (index, entry): (usize, &FileEntry),
+        &Marks {
+            under_cursor,
+            current,
+            faint,
+        }: &Marks,
         t: &theme::Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let art_px = (theme::rem_size(cx) * 1.125).round();
         let rtl = i18n::is_rtl();
-        let current = which == Which::Parent
-            && self
-                .tab_location
-                .as_ref()
-                .is_some_and(|open| same_item(&entry.path, Path::new(&open.os_text())));
         let lit = self.drop_over == Some(DropOver::Row(which, index));
         let name = entry.name.clone();
         let label = match which {
             Which::Parent => t!("{name}, in the folder above", name = name),
             Which::Next => t!("{name}, in the focused folder", name = name),
         };
-        let tip = isolate(name.clone());
         let id = match which {
             Which::Parent => ("columns-parent-row", index),
             Which::Next => ("columns-next-row", index),
         };
-        let glyph = crate::art::kind(glint_model::file_types::kind_of(entry), art_px, cx);
+        let glyph = picture_of(entry, art_px, cx);
+        let here = theme::selected_mark(false, cx);
+        let view = cx.entity();
         let (accent, ring, primary, muted) = (t.accent, t.ring, t.primary, t.muted_foreground);
-        row_start()
-            .id(id)
+        let opening = lit && self.held.waits_for() == Some(entry.path.as_path());
+        let (name, tip) = name_line(name.into(), move |cx, away| {
+            let side = view.read(cx).side(which);
+            Some(side.entry(index.checked_add_signed(away)?)?.name.as_str())
+        });
+        Self::pressable(row_start().id(id), which, index, cx)
             .role(Role::ListBoxOption)
             .aria_selected(current)
+            .when(under_cursor, StatefulInteractiveElement::aria_active_descendant)
             .aria_label(label)
             .aria_description(SharedString::from(into_text(entry.path.clone())))
-            .tooltip(move |window, cx| tooltip_under(tip.clone(), window, cx))
+            .tooltip(tip)
             .test_support()
             .h(space(7.))
             .w_full()
@@ -84,39 +124,18 @@ impl ColumnsView {
             .cursor_pointer()
             .hover(move |style| style.bg(accent))
             .when(current, |row| {
-                row.bg(primary.opacity(0.15)).font_weight(FontWeight::MEDIUM)
+                row.bg(here.fill)
+                    .font_weight(FontWeight::MEDIUM)
+                    .children(here.line.map(|line| edge_line(line, LineAt::Start)))
             })
+            .when(current && !under_cursor, |row| row.border_color(here.edge))
             .when(lit, |row| row.bg(primary.opacity(0.3)).border_color(primary))
             .when(!entry.dir, |row| row.text_color(muted))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let side = this.side_mut(which);
-                side.cursor = index;
-                side.focus.focus(window, cx);
-                this.open_row(which, index, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    this.row_pressed(which, index, event.position);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.row_menu(which, index, event.position, window, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.middle_down(which, Some(index), event.position, window, cx);
-                }),
-            )
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                this.rest_on_row(which, index, *hovered, cx);
-            }))
+            .when_some(theme::name_tone(kind_of(entry), cx), Styled::text_color)
+            .when_some(faint, Styled::opacity)
+            .when(opening, |row| row.child(spring_bar("columns-spring", primary)))
             .child(glyph)
-            .child(div().min_w_0().flex_1().truncate().child(isolate(name)))
+            .child(name.flex_1())
             .when(entry.dir, |row| {
                 row.child(
                     icon(if rtl {
@@ -132,14 +151,99 @@ impl ColumnsView {
             .into_any_element()
     }
 
-    /// A side column's list: virtualized, with its scrollbar, and the cursor keys.
-    pub(super) fn list(&mut self, which: Which, label: SharedString, cx: &mut Context<Self>) -> AnyElement {
+    /// What clicking, pressing and hovering the row `index` do.
+    fn pressable(row: Stateful<Div>, which: Which, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.row_clicked(which, index, event, window, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                this.row_pressed(which, index, event.position);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.row_menu(which, index, event.position, window, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.middle_down(which, Some(index), event.position, window, cx);
+            }),
+        )
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            this.rest_on_row(which, index, *hovered, cx);
+        }))
+    }
+
+    /// What a column says where it has no rows: that its folder is still read, why it can't be, or that nothing is in it.
+    /// The same looks as the list's and the grid's messages.
+    fn message(&self, which: Which, cx: &App) -> Option<AnyElement> {
+        let t = theme::tokens(cx);
+        let side = self.side(which);
+        let message = if let Some(why) = side.failure.clone() {
+            // A folder that cannot be read is not an empty one, as the list says.
+            calm::centered(t, "columns-failed")
+                .tells(Role::Alert, t!("Can't open this folder"))
+                .aria_description(why.clone())
+                .test_support()
+                .child(icon(IconName::TriangleAlert).size(rems(1.5)).text_color(t.destructive))
+                .child(calm::title(t, t!("Can't open this folder")))
+                .child(div().max_w(rems(24.)).child(isolate(why)))
+                .into_any_element()
+        } else if side.is_reading() {
+            let reading = row_start()
+                .gap(space(2.))
+                .child(Spinner::new().color(t.primary))
+                .child(t!("Loading…"));
+            let reading = calm::centered(t, "columns-loading")
+                .role(Role::Status)
+                .aria_label(t!("Loading…"))
+                .test_support()
+                .child(reading);
+            calm::after_a_beat("columns-loading", reading, cx.reduce_motion())
+        } else if which == Which::Next && side.raw.is_some() && side.shown.is_empty() {
+            let only_hidden = side.raw.as_ref().is_some_and(|raw| !raw.is_empty());
+            let (picture, text) = if only_hidden {
+                (IconName::EyeOff, t!("This folder only has hidden items."))
+            } else {
+                (IconName::Folder, t!("It's empty"))
+            };
+            calm::centered(t, "columns-empty")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .test_support()
+                .child(calm::faded(t, picture))
+                .child(calm::title(t, text))
+                .into_any_element()
+        } else {
+            return None;
+        };
+        Some(div().absolute().inset_0().child(message).into_any_element())
+    }
+
+    /// A side column's list: virtualized, with its scrollbar, and the cursor keys. It is there without rows too, so that
+    /// the keyboard isn't lost while a folder is read, and files can be dropped.
+    pub(super) fn list(&mut self, which: Which, cx: &mut Context<Self>) -> AnyElement {
         let side = self.side(which);
         let count = side.shown.len();
-        let scroll = side.scroll.clone();
-        let (id, list_id) = match which {
-            Which::Parent => ("columns-parent-box", "columns-parent-list"),
-            Which::Next => ("columns-next-box", "columns-next-list"),
+        let (scroll, typed) = (side.scroll.clone(), side.typed.clone());
+        let (id, list_id, drop_id, label) = match which {
+            Which::Parent => (
+                "columns-parent-box",
+                "columns-parent-list",
+                "columns-parent-drop",
+                t!("Items in the folder above"),
+            ),
+            Which::Next => (
+                "columns-next-box",
+                "columns-next-list",
+                "columns-next-drop",
+                t!("Items in the focused folder"),
+            ),
         };
         let list = uniform_list(
             list_id,
@@ -150,21 +254,9 @@ impl ColumnsView {
         .size_full();
         let focus = side.focus.clone();
         let (ring, dropping) = (theme::tokens(cx).ring, self.drop_over == Some(DropOver::Column(which)));
-        // Files dragged over the list, and dropped on it: the folder under the pointer takes them, else the column's.
-        let drop_id = match which {
-            Which::Parent => "columns-parent-drop",
-            Which::Next => "columns-next-drop",
-        };
-        let list = div()
-            .id(drop_id)
+        let list = Self::takes_files(div().id(drop_id), which, cx)
             .test_support()
             .size_full()
-            .on_drag_move::<ExternalPaths>(cx.listener(
-                move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| this.files_over(which, event, window, cx),
-            ))
-            .on_drop::<ExternalPaths>(cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
-                this.files_dropped(which, dropped, window, cx);
-            }))
             .child(list);
         div()
             .id(id)
@@ -195,6 +287,8 @@ impl ColumnsView {
             .flex_1()
             .p(space(1.))
             .child(list)
+            .children(self.message(which, cx))
+            .child(typed)
             .vertical_scrollbar(&scroll)
             .into_any_element()
     }
@@ -253,8 +347,9 @@ impl ColumnsView {
             name if name.is_empty() => path.clone(),
             name => name.into_owned(),
         };
-        let header = Self::header("columns-parent-header", name.clone(), path, cx).test_support();
-        let list = self.list(Which::Parent, t!("Items in the folder above"), cx);
+        let is_headed = !state::settings(cx).hides.column_heads;
+        let header = is_headed.then(|| Self::header("columns-parent-header", name.clone(), path, cx).test_support());
+        let list = self.list(Which::Parent, cx);
         Some(
             Self::frame(
                 "columns-parent",
@@ -263,7 +358,7 @@ impl ColumnsView {
                 true,
                 cx,
             )
-            .child(header)
+            .children(header)
             .child(list)
             .test_support()
             .into_any_element(),
@@ -275,57 +370,27 @@ impl ColumnsView {
         let label = t!("What's in the focused folder");
         let body: AnyElement = match self.focused.clone() {
             Some(entry) if entry.dir => {
-                let count = self.next.raw.as_ref().map(|_| self.next.shown.len());
-                let failure = self.next.failure.clone();
                 let mut title = entry.name.clone();
-                if let Some(count) = count {
-                    title = format!("{title} ({})", format_count(count));
+                if self.next.raw.is_some() {
+                    title = format!("{title} ({})", format_count(self.next.shown.len()));
                 }
+                let is_headed = !state::settings(cx).hides.column_heads;
                 // The tip shows the folder's path as text.
-                let header = Self::header("columns-next-header", title, into_text(entry.path), cx).test_support();
-                let failed = failure.is_some();
-                let empty = count == Some(0) && !failed;
-                let list = self.list(Which::Next, t!("Items in the focused folder"), cx);
+                let path = into_text(entry.path);
+                let header = is_headed.then(|| Self::header("columns-next-header", title, path, cx).test_support());
                 col()
                     .size_full()
-                    .child(header)
-                    .when(empty, |column| {
-                        // The same look as the list's and the grid's message: a picture, one line, centred.
-                        column.child(
-                            div().flex_1().min_h_0().child(
-                                calm::centered(&t, "columns-empty")
-                                    .role(Role::Status)
-                                    .aria_label(t!("It's empty"))
-                                    .test_support()
-                                    .child(calm::faded(&t, IconName::Folder))
-                                    .child(calm::title(&t, t!("It's empty"))),
-                            ),
-                        )
-                    })
-                    .when_some(failure, |column, why| {
-                        // A folder that cannot be read is not an empty one, as the list says.
-                        column.child(
-                            div().flex_1().min_h_0().child(
-                                calm::centered(&t, "columns-failed")
-                                    .role(Role::Alert)
-                                    .aria_label(t!("Can't open this folder"))
-                                    .aria_description(why.clone())
-                                    .test_support()
-                                    .child(icon(IconName::TriangleAlert).size(rems(1.5)).text_color(t.destructive))
-                                    .child(calm::title(&t, t!("Can't open this folder")))
-                                    .child(div().max_w(rems(24.)).child(isolate(why))),
-                            ),
-                        )
-                    })
-                    .when(!empty && !failed, |column| column.child(list))
+                    .children(header)
+                    .child(self.list(Which::Next, cx))
                     .into_any_element()
             }
             Some(entry) => self.inspector(&entry, window, cx),
-            None => div()
-                .id("columns-hint")
+            // A folder of this column that opened under held files left the column with this.
+            None => Self::takes_files(div().id("columns-hint"), Which::Next, cx)
                 .role(Role::Status)
                 .aria_label(t!("← and → move between the columns."))
                 .test_support()
+                .size_full()
                 .p(space(3.))
                 .text_size(theme::size::XS)
                 .text_color(t.muted_foreground)

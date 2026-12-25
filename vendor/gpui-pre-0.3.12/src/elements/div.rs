@@ -1352,11 +1352,13 @@ pub trait InteractiveElement: Sized {
     }
 }
 
-/// Glint: `text` without the controls that set the direction of a part of it (embeddings, overrides and isolates). They
-/// are for text that is drawn: a screen reader reads a name in its logical order, and some pass each control on to a
-/// braille display as a cell of its own.
+/// Glint: `text` without the controls that set its direction (marks) or that of a part of it (embeddings, overrides and
+/// isolates). They are for text that is drawn: a screen reader reads a name in its logical order, and some pass each
+/// control on to a braille display as a cell of its own.
 fn without_direction_controls(text: SharedString) -> SharedString {
-    let is_control = |ch: char| matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let is_control = |ch: char| {
+        matches!(ch, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
     // All of them start with this byte, which most names don't have.
     if text.as_bytes().contains(&0xE2) && text.chars().any(is_control) {
         text.chars()
@@ -2414,6 +2416,9 @@ impl Interactivity {
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             window.set_focus_handle(focus_handle, cx);
+            if focus_handle.is_focused(window) {
+                window.next_frame.focused_bounds = Some(bounds);
+            }
 
             if window.a11y.is_active() {
                 if let Some(global_id) = global_id {
@@ -2476,11 +2481,29 @@ impl Interactivity {
                     window.with_content_mask(
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
-                            let hitbox = if self.should_insert_hitbox(&style, window, cx) {
+                            // Glint: an element with a node has a hitbox too, for what a screen reader asks of it.
+                            let node_id = global_id
+                                .filter(|_| window.a11y.is_active())
+                                .map(|global_id| global_id.accesskit_node_id())
+                                .filter(|node_id| window.a11y.nodes.has_node(*node_id));
+                            // And one that had a hover style, to note that the pointer has left it.
+                            let had_hover_style = element_state
+                                .as_ref()
+                                .is_some_and(|state| state.hover_state.is_some());
+                            let hitbox = if node_id.is_some()
+                                || had_hover_style
+                                || self.should_insert_hitbox(&style, window, cx)
+                            {
                                 Some(window.insert_hitbox(bounds, self.hitbox_behavior))
                             } else {
                                 None
                             };
+                            if let (Some(node_id), Some(hitbox)) = (node_id, &hitbox) {
+                                window
+                                    .a11y
+                                    .node_hitboxes
+                                    .insert(node_id, hitbox.clone());
+                            }
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
@@ -2950,17 +2973,19 @@ impl Interactivity {
             })
         }
 
+        // Glint: an element that has no hover style for now goes on to note whether the pointer is over it. It noted
+        // nothing, so one that the pointer had left meanwhile was drawn as hovered when its hover style came back.
+        let hover_state = element_state
+            .as_ref()
+            .and_then(|state| state.hover_state.as_ref())
+            .cloned();
         if self.hover_style.is_some()
+            || hover_state.is_some()
             || self.base_style.mouse_cursor.is_some()
             || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
         {
             let hitbox = hitbox.clone();
-            let hover_state = self.hover_style.as_ref().and_then(|_| {
-                element_state
-                    .as_ref()
-                    .and_then(|state| state.hover_state.as_ref())
-                    .cloned()
-            });
+            let has_hover_style = self.hover_style.is_some();
             let current_view = window.current_view();
 
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -2971,7 +2996,9 @@ impl Interactivity {
                 if phase == DispatchPhase::Capture && hovered != was_hovered {
                     if let Some(hover_state) = &hover_state {
                         hover_state.borrow_mut().element = hovered;
-                        cx.notify(current_view);
+                        if has_hover_style {
+                            cx.notify(current_view);
+                        }
                     }
                 }
             });

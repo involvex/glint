@@ -3,14 +3,16 @@
 use super::STAGE_ROOT;
 use super::actions::{sizes_failure, tree_size};
 use super::archives::{archive_failure, archive_refusal, contents_of, send_progress, wait_stage};
-use super::operations::{DiskError, apply, copy_tree, entry_of, make_numbered, numbered, own_name, remove_tree, taken};
+use super::operations::{
+    DiskError, apply, as_operation, copy_tree, entry_of, is_away, make_numbered, numbered, own_name, remove_tree, taken,
+};
 use super::search::walk;
 use super::{
-    BIN_STORE, FakeDisk, FindCall, Folder, OPEN_ROOT, SizeCall, StageCall, VERSION_ROOT, core_error, empty_folder,
-    failure, held_and_stopped, key,
+    BIN_STORE, FakeDisk, FindCall, Folder, OPEN_ROOT, SizeCall, StageCall, State, VERSION_ROOT, core_error,
+    empty_folder, failure, held_and_stopped, key,
 };
 use crate::explorer::actions_types::{Measured, PinState, QuarterTurn};
-use crate::explorer::archive_types::{OpenHow, ProgressSink, Skipped, StagePurpose, Staged};
+use crate::explorer::archive_types::{OpenHow, ProgressSink, Promise, Skipped, StagePurpose, Staged};
 use crate::explorer::errors::{
     AccessError, ArchiveError, ClipboardError, CreateError, EjectError, FileOpError, FindError, InsideError,
     MountError, NewMenuError, OpenError, OpenWithError, QueueError, ResolveError, RevealError, ShellError, SizesError,
@@ -19,17 +21,23 @@ use crate::explorer::errors::{
 use crate::explorer::find_types::{FindOptions, Found, SearchIndex};
 use crate::explorer::nav::same_item;
 use crate::explorer::ops_types::{ClipboardFiles, ClipboardMode, FileOp, JobKind, NewItem, NewKind, Performed};
-use crate::explorer::source::{CompressRequest, Effect, Fut, Resolved, Source};
+use crate::explorer::source::{CompressRequest, DriveList, Effect, Fut, Resolved, Source};
 use crate::explorer::types::{Drive, DriveKind, KnownFolder, ListError, ListKind, Listed};
 use glint_core::access::Access;
+use glint_core::fsx::Fingerprint;
 use glint_core::host::async_runtime::JoinError;
-use glint_core::shell::{Mover, WindowsError};
+use glint_core::host::ipc::Channel;
+use glint_core::index::Elsewhere;
+use glint_core::plugins::{Carried, Step};
+use glint_core::shell::{Done, Mover, WindowsError};
+use glint_model::better_names::Told;
 use glint_model::covers::{Covers, covers};
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::paths::{RECYCLE_BIN, into_text, parent_path};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::E_FAIL;
 
 impl Source for FakeDisk {
@@ -90,14 +98,19 @@ impl Source for FakeDisk {
         Box::pin(async move { state.borrow().folders.get(&key(&path)).map(|f| f.stamp) })
     }
 
-    fn drives(&self) -> Fut<Result<Vec<Drive>, JoinError>> {
+    fn drives(&self) -> Fut<Result<DriveList, JoinError>> {
         let state = self.state.clone();
         Box::pin(async move {
             let gate = state.borrow().drives_gate.clone();
             if let Some(gate) = gate {
                 let _ = gate.recv().await;
             }
-            Ok(state.borrow().drives.clone())
+            let state = state.borrow();
+            let late = state.late_drives.clone();
+            Ok(DriveList {
+                drives: state.drives.clone(),
+                late: late.unwrap_or_else(|| async_channel::unbounded().1),
+            })
         })
     }
 
@@ -135,12 +148,13 @@ impl Source for FakeDisk {
         })
     }
 
-    fn watch(&self, folders: Vec<PathBuf>) -> bool {
+    fn watch(&self, folders: Vec<PathBuf>, again: bool) -> bool {
         let mut state = self.state.borrow_mut();
         if !state.window {
             return false;
         }
         state.watched.push(folders);
+        state.looks += usize::from(again);
         true
     }
 
@@ -159,6 +173,42 @@ impl Source for FakeDisk {
             state.ops.push(op.clone());
             state.movers.push(mover);
             apply(&mut state, &op).map_err(shell_failure)
+        })
+    }
+
+    /// One after another, until one fails.
+    fn carry_out(
+        &self,
+        steps: Vec<(usize, Step)>,
+        mover: Mover,
+        stop: Arc<AtomicBool>,
+        at: Channel<usize>,
+    ) -> Fut<Carried> {
+        let disk = self.clone();
+        Box::pin(async move {
+            let mut carried = Carried::default();
+            for (number, step) in steps {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (op, change) = as_operation(step);
+                match disk.file_op(op, mover).await {
+                    Ok(performed) => {
+                        let done = performed.items.into_iter().map(|item| Done {
+                            from: item.from,
+                            to: item.to,
+                        });
+                        carried.changes.push(change(done.collect()));
+                        carried.done.push(number);
+                    }
+                    Err(error) => {
+                        carried.trouble = Some(error.to_string());
+                        break;
+                    }
+                }
+                let _ = at.send(carried.done.len());
+            }
+            carried
         })
     }
 
@@ -381,6 +431,38 @@ impl Source for FakeDisk {
         })
     }
 
+    fn clipboard_promises(&self) -> bool {
+        !self.state.borrow().promised.is_empty()
+    }
+
+    fn stage_promised(&self, _: Promise, lane: &str, progress: ProgressSink) -> Fut<Result<Staged, ArchiveError>> {
+        let state = self.state.clone();
+        let lane = lane.to_string();
+        Box::pin(async move {
+            send_progress(&state, &progress);
+            wait_stage(&state, &lane).await?;
+            let mut state = state.borrow_mut();
+            state.arch.stage_seq += 1;
+            let folder = format!("{STAGE_ROOT}{}", state.arch.stage_seq);
+            state.folders.insert(key(&folder), empty_folder());
+            let (mut paths, mut skipped) = (Vec::new(), Vec::new());
+            for name in state.promised.clone() {
+                if let Some(reason) = state.arch.skip.get(&key(&name)).cloned() {
+                    skipped.push(Skipped { path: name, reason });
+                    continue;
+                }
+                let made = make_numbered(&mut state, &folder, &name, NewItem::File).map_err(archive_failure)?;
+                paths.push(into_text(made));
+            }
+            Ok(Staged {
+                folder,
+                paths,
+                skipped,
+                bytes: 1,
+            })
+        })
+    }
+
     fn compress(
         &self,
         request: CompressRequest,
@@ -520,6 +602,10 @@ impl Source for FakeDisk {
         self.state.borrow_mut().arch.stopped.push(lane.to_string());
     }
 
+    fn is_staged(&self, path: &Path) -> bool {
+        into_text(path).starts_with(STAGE_ROOT)
+    }
+
     fn unstage(&self, folder: &Path) -> Fut<Result<(), ArchiveError>> {
         let state = self.state.clone();
         let folder = folder.to_path_buf();
@@ -611,7 +697,7 @@ impl Source for FakeDisk {
         let state = self.state.clone();
         Box::pin(async move {
             let state = state.borrow();
-            paths.iter().all(|p| entry_of(&state, p).is_some())
+            paths.iter().all(|path| is_there(&state, path))
         })
     }
 
@@ -619,7 +705,50 @@ impl Source for FakeDisk {
         let state = self.state.clone();
         Box::pin(async move {
             let state = state.borrow();
-            paths.into_iter().filter(|p| entry_of(&state, p).is_none()).collect()
+            let gone = |path: &PathBuf| !is_there(&state, path) && !is_away(&state, path);
+            paths.into_iter().filter(gone).collect()
+        })
+    }
+
+    fn elsewhere(&self, path: PathBuf) -> Fut<Option<Elsewhere>> {
+        let known = self.state.borrow().elsewhere.clone();
+        Box::pin(async move { known.filter(|known| path.starts_with(&known.item)) })
+    }
+
+    fn folders_among(&self, paths: Vec<PathBuf>) -> Fut<Vec<PathBuf>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let gates: Vec<_> = {
+                let state = state.borrow();
+                let gate = |path: &PathBuf| state.row_gates.get(&key(path)).cloned();
+                paths.iter().filter_map(gate).collect()
+            };
+            for gate in gates {
+                let _ = gate.recv().await;
+            }
+            let state = state.borrow();
+            let is_folder = |path: &PathBuf| entry_of(&state, path).is_some_and(|entry| entry.dir);
+            paths.into_iter().filter(is_folder).collect()
+        })
+    }
+
+    fn fingerprints(&self, paths: Vec<PathBuf>) -> Fut<Vec<Option<Fingerprint>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let state = state.borrow();
+            let of = |entry: FileEntry| {
+                let date = entry.modified.unsigned_abs();
+                if entry.dir {
+                    // What comes and goes in a folder doesn't change its date here, so that is when it was made.
+                    Fingerprint::Folder { made: date }
+                } else {
+                    Fingerprint::File {
+                        size: entry.size,
+                        written: date,
+                    }
+                }
+            };
+            paths.iter().map(|path| entry_of(&state, path).map(of)).collect()
         })
     }
 
@@ -726,6 +855,11 @@ impl Source for FakeDisk {
             let held = state.folders.get(&key(&folder));
             covers(held.into_iter().flat_map(|held| held.entries.iter().cloned()))
         })
+    }
+
+    fn told(&self, path: &Path) -> Fut<Told> {
+        let told = self.state.borrow().told.get(path).cloned();
+        Box::pin(async move { told.unwrap_or_default() })
     }
 
     fn reveal(&self, paths: Vec<PathBuf>) -> Fut<Result<(), RevealError>> {
@@ -846,6 +980,11 @@ impl Source for FakeDisk {
     }
 }
 
+/// Whether something is at `path`. No folder lists a drive, which is there.
+fn is_there(state: &State, path: &Path) -> bool {
+    path.parent().is_none() || entry_of(state, path).is_some()
+}
+
 /// A fake operation's failure as core gives it: one that stopped partway keeps what it did.
 fn shell_failure(why: DiskError) -> FileOpError {
     fn kept(why: DiskError) -> glint_core::shell::Error {
@@ -853,7 +992,7 @@ fn shell_failure(why: DiskError) -> FileOpError {
             DiskError::Stopped { done, why } => glint_core::shell::Error::Incomplete {
                 done: done
                     .into_iter()
-                    .map(|item| glint_core::shell::Done {
+                    .map(|item| Done {
                         from: item.from,
                         to: item.to,
                     })

@@ -1,10 +1,12 @@
 //! One item's preview with its name, actions and details; Quick Look shows it large, with a close button.
 //!
 //! The chosen view is shared by the pane and Quick Look and kept from file to file ([`chosen`]). A password that opens
-//! something makes the body be built again.
+//! something makes the body be built again. A search's line pressed in the list ([`Spot`]) shows this one file as text,
+//! until a view is chosen.
 //!
-//! The header's room changes with the place: the pane at the side is narrow, and Quick Look is in a narrow window. A
-//! double-click on it shows the item larger: the pane's in Quick Look, Quick Look's over the whole window.
+//! The header's room changes with the place: the pane at the side is narrow, and so is Quick Look for a high picture or
+//! in a narrow window. A double-click on it shows the item larger: the pane's in Quick Look, Quick Look's over the whole
+//! window. Quick Look's box is dragged by it.
 //!
 //! Compare works on the pair the explorer would compare (Ctrl+M: [`crate::components::command_bar::Facts`]'s
 //! `pair`): two files selected, or one against the other pane's. It is read when the selection moves.
@@ -12,9 +14,9 @@
 mod find;
 mod menu;
 
-use super::choose::{Body, View, choose, effective_view, views};
+use super::choose::{Body, View, ViewChoice, choose, effective_view, views};
 use super::details::{DetailsCard, DetailsLine, Reading, brief, has_details, rows};
-use super::look;
+use super::look::{self, Shape};
 use super::marks::MarksBlock;
 use super::more;
 use super::pane::is_in_sidebar;
@@ -22,6 +24,7 @@ use super::picture::release_retired;
 use super::previewer::AnyPreviewer;
 use super::sources::{Media, sources};
 use super::toolbar::ZoomCommand;
+use super::{FoundAt, Spot};
 use crate::components::command_bar::{Facts, Pair};
 #[cfg(test)]
 use crate::components::menus::Node;
@@ -31,22 +34,30 @@ use crate::components::segments::{Segment, segmented_small};
 use crate::dialogs::compare_files;
 use crate::dialogs::password::{Unlocks, unlocks};
 use crate::explorer::{self, ExplorerEvent};
+use crate::kit::joined::body_fill;
 use crate::kit::prelude::*;
+use crate::plugins::{self, Known};
 use crate::{actions, state, t, theme};
 use find::FindBar;
 use glint_model::entries::{FileEntry, is_recycled};
 use glint_model::format::format_count;
+use glint_model::num::nearest_f32;
 use glint_model::paths::into_text;
+use glint_model::style::SheetShape;
 use gpui_kit::accesskit::Live;
-use gpui_kit::{Subscription, Task, canvas};
+use gpui_kit::{IsZero as _, MouseButton, Subscription, Task, canvas, size};
 use std::cell::Cell;
 use std::rc::Rc;
 
 /// The least width the marks keep beside the details, in spacing units: what their three buttons take at rest.
 const MARKS_LEAST: f32 = 56.;
 
-/// A preview narrower than this, in rems, leaves the folder an item is in out of its strip.
+/// A preview narrower than this, in rems, leaves the folder an item is in out of its strip, and Quick Look leaves
+/// maximize to the menu.
 const NARROW: f32 = 24.;
+
+/// The width under which Quick Look's header has no room for everything in one line, in rem.
+const ONE_LINE: f32 = 40.;
 
 /// The height of the header's first line, as [`space`] counts.
 pub(super) const HEADER: f32 = 10.;
@@ -112,13 +123,19 @@ pub enum EntryEvent {
     Close,
     /// A double-click on the header, or the maximize button: larger, or back to its size.
     ToggleMaximize,
+    /// A press at this place in the window, on the header or on what has no other use for it: Quick Look's box is dragged
+    /// by it.
+    Hold(Point<Pixels>),
+    /// Something is done in the strip under the preview, which may be higher then: Quick Look's box keeps it where it is.
+    InStrip,
 }
 
 impl EventEmitter<EntryEvent> for EntryView {}
 
-/// The view chosen for files that have it.
+/// The view chosen for files that have it. None is chosen where each shows as it does by itself.
+#[derive(Default)]
 pub struct Chosen {
-    pub view: View,
+    pub view: Option<View>,
 }
 
 struct SharedChosen(Entity<Chosen>);
@@ -130,9 +147,50 @@ pub fn chosen(cx: &mut App) -> Entity<Chosen> {
     if let Some(shared) = cx.try_global::<SharedChosen>() {
         return shared.0.clone();
     }
-    let chosen = cx.new(|_| Chosen { view: View::File });
+    let chosen = cx.new(|_| Chosen::default());
     cx.set_global(SharedChosen(chosen.clone()));
     chosen
+}
+
+/// What decides about an item's previewer, beside the item.
+struct Deciding {
+    chosen: Entity<Chosen>,
+    unlocks: Entity<Unlocks>,
+    known: Entity<Known>,
+    /// What shows the thing that a search found in the item, if that is why it is shown.
+    for_found: Option<Body>,
+}
+
+impl Deciding {
+    /// The views that `entry` has.
+    fn views(&self, entry: &FileEntry, cx: &App) -> Vec<ViewChoice> {
+        views(entry, self.known.read(cx))
+    }
+
+    /// What `entry` calls for now, in the view chosen if it has it, or in the one that shows what was found.
+    fn key(&self, entry: &FileEntry, cx: &App) -> Key {
+        let views = self.views(entry, cx);
+        let shows_found = |view: &View| self.for_found == Some(choose(entry, *view));
+        let mut there = views.iter().map(|choice| choice.view);
+        let view = there
+            .find(shows_found)
+            .unwrap_or_else(|| effective_view(&views, self.chosen.read(cx).view));
+        Key {
+            body: choose(entry, view),
+            view,
+            unlocks: self.unlocks.read(cx).count(),
+        }
+    }
+}
+
+/// What shows the thing that a search found in `entry`, if there is one to be shown in `place`.
+fn body_for_found(entry: &FileEntry, place: Place, cx: &App) -> Option<Body> {
+    let found = Spot::waiting(&into_text(entry.path.clone()), place, cx)?;
+    Some(match found {
+        FoundAt::Line { .. } => Body::Text,
+        FoundAt::Page(_) => Body::Pdf,
+        FoundAt::Row(_) => Body::Sheet,
+    })
 }
 
 /// What a previewer was built for: another is built when any of it changes.
@@ -142,18 +200,6 @@ struct Key {
     view: View,
     /// How many passwords have been given: one more may open what was locked.
     unlocks: usize,
-}
-
-impl Key {
-    /// What `entry` calls for now, in the view chosen if it has it.
-    fn of(entry: &FileEntry, chosen: &Entity<Chosen>, unlocks: &Entity<Unlocks>, cx: &App) -> Self {
-        let view = effective_view(entry, chosen.read(cx).view);
-        Key {
-            body: choose(entry, view),
-            view,
-            unlocks: unlocks.read(cx).count(),
-        }
-    }
 }
 
 /// The previewer on screen.
@@ -181,8 +227,7 @@ impl Built {
 pub struct EntryView {
     entry: FileEntry,
     place: Place,
-    chosen: Entity<Chosen>,
-    unlocks: Entity<Unlocks>,
+    deciding: Deciding,
     built: Built,
     media: Option<Media>,
     /// What the details read is in (or nothing was asked for): the rows are all there.
@@ -195,8 +240,11 @@ pub struct EntryView {
     announced: bool,
     /// The two files Compare would open, when there are two.
     pair: Option<Pair>,
-    /// Where the previewer was drawn last, in the window.
+    /// Where all of it was drawn last in the window, and the previewer in it.
+    whole: Rc<Cell<Bounds<Pixels>>>,
     body: Rc<Cell<Bounds<Pixels>>>,
+    /// How wide Quick Look's box is now.
+    across: Option<Pixels>,
     /// The Marks block above the details, for an item whose marks can be read where it is.
     marks: Option<Entity<MarksBlock>>,
     /// The item's menu while it is open.
@@ -210,16 +258,40 @@ pub struct EntryView {
 impl EntryView {
     /// The preview of `entry`.
     pub fn new(entry: FileEntry, place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let chosen = chosen(cx);
-        let unlocks = unlocks(cx);
+        let deciding = Deciding {
+            chosen: chosen(cx),
+            unlocks: unlocks(cx),
+            known: plugins::known(cx),
+            for_found: body_for_found(&entry, place, cx),
+        };
         let sources = sources(cx);
         let explorer = explorer::explorer(cx);
         // Marks are kept by the path as text.
         let marks = takes_marks(&entry)
             .then(|| cx.new(|cx| MarksBlock::new(vec![into_text(entry.path.clone())], place.prefix(), window, cx)));
         let mut subscriptions = vec![
-            cx.observe_in(&chosen, window, |this, _, window, cx| this.rebuild(window, cx)),
-            cx.observe_in(&unlocks, window, |this, _, window, cx| this.rebuild(window, cx)),
+            cx.observe_in(&deciding.chosen, window, |this, _, window, cx| {
+                this.deciding.for_found = None;
+                // Another view was asked for, which the other place shows too.
+                if cx.has_global::<Spot>() {
+                    cx.remove_global::<Spot>();
+                }
+                this.rebuild(window, cx);
+            }),
+            cx.observe_global_in::<Spot>(window, |this, window, cx| {
+                if let Some(body) = body_for_found(&this.entry, this.place, cx) {
+                    this.deciding.for_found = Some(body);
+                    this.rebuild(window, cx);
+                }
+            }),
+            cx.observe_in(&deciding.unlocks, window, |this, _, window, cx| {
+                this.rebuild(window, cx);
+            }),
+            cx.observe_in(&deciding.known, window, |this, _, window, cx| {
+                this.rebuild(window, cx);
+                // The item can have other views, whichever of them is shown.
+                cx.notify();
+            }),
             // The pair Compare opens follows the selection (and the other pane's).
             cx.subscribe(&explorer, |this, _, event: &ExplorerEvent, cx| {
                 if matches!(
@@ -249,20 +321,21 @@ impl EntryView {
                 .ok();
             })
         });
-        let key = Key::of(&entry, &chosen, &unlocks, cx);
+        let key = deciding.key(&entry, cx);
         EntryView {
             built: Built::new(key, &entry, place, window, cx),
             entry,
             place,
-            chosen,
-            unlocks,
+            deciding,
             media: None,
             media_done: media.is_none(),
             maximized: false,
             position: None,
             announced: false,
             pair,
+            whole: Rc::default(),
             body: Rc::default(),
+            across: None,
             marks,
             menu: None,
             find: None,
@@ -274,7 +347,7 @@ impl EntryView {
     /// The two files Compare would open now.
     fn pair_of(cx: &App) -> Option<Pair> {
         let explorer = explorer::try_explorer(cx)?;
-        Facts::read(explorer.read(cx), false, state::settings(cx)).pair
+        Facts::read(explorer.read(cx), None, state::settings(cx)).pair
     }
 
     fn read_pair(&mut self, cx: &mut Context<Self>) {
@@ -323,8 +396,7 @@ impl EntryView {
         self.ready(cx) || self.built.previewer.is_native(cx)
     }
 
-    /// The Marks block above the details, when the item has one (tests).
-    #[cfg(test)]
+    /// The Marks block above the details, when the item has one.
     #[must_use]
     pub fn marks(&self) -> Option<&Entity<MarksBlock>> {
         self.marks.as_ref()
@@ -338,7 +410,7 @@ impl EntryView {
 
     /// Shows `entry`, which is its file written since, when its previewer can in place. Returns whether it does.
     pub(super) fn renew(&mut self, entry: &FileEntry, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let key = Key::of(entry, &self.chosen, &self.unlocks, cx);
+        let key = self.deciding.key(entry, cx);
         if key != self.built.key || !self.built.previewer.renew(entry, window, cx) {
             return false;
         }
@@ -350,7 +422,7 @@ impl EntryView {
         true
     }
 
-    /// Ctrl+G: has the number of a line to go to typed in the previewer. Returns false for one that has no such lines.
+    /// Ctrl+G: has the line, the page or the offset to go to typed in the previewer. Returns false for one without any.
     pub fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.built.previewer.go_to_line(window, cx)
     }
@@ -366,6 +438,32 @@ impl EntryView {
     #[must_use]
     pub fn body_view(&self) -> AnyView {
         self.built.previewer.view()
+    }
+
+    /// What Quick Look's box takes the shape of: the picture or the video shown, once it is known how large that is.
+    pub(super) fn shape(&self, window: &Window, cx: &App) -> Option<Shape> {
+        let framed = self.built.previewer.framed(window, cx)?;
+        // The details have it before the file is decoded.
+        let told = || {
+            let (width, height) = self
+                .media
+                .as_ref()?
+                .pixels
+                .filter(|pixels| pixels.0.min(pixels.1) > 0)?;
+            let density = window.scale_factor();
+            Some(size(width, height).map(|side| px(nearest_f32(side) / density)))
+        };
+        let whole = self.whole.get().size;
+        Some(Shape {
+            own: framed.own.or_else(told)?,
+            around: (!whole.is_zero() && !framed.space.is_zero()).then(|| whole - framed.space),
+        })
+    }
+
+    /// Quick Look's box is so wide now. It is told before each frame, so that the header is right in the very frame that
+    /// the box has another shape in.
+    pub(super) fn set_across(&mut self, across: Pixels) {
+        self.across = Some(across);
     }
 
     /// Quick Look's maximize state, for the button.
@@ -387,7 +485,7 @@ impl EntryView {
         self.announced = true;
     }
 
-    /// Quick Look opened over it: what plays in it stops.
+    /// What plays in it pauses: Quick Look opened over it, or the window goes to the tray.
     pub fn suspend(&self, cx: &mut App) {
         self.built.previewer.suspend(cx);
     }
@@ -420,9 +518,15 @@ impl EntryView {
         self.built.previewer.zoom_with(command, cx)
     }
 
+    /// Whether the previewer has the keyboard and leaves Quick Look its keys.
+    #[must_use]
+    pub fn leaves_keys(&self, window: &Window, cx: &App) -> bool {
+        self.built.previewer.leaves_keys(window, cx)
+    }
+
     /// Builds the previewer again when something else is called for than what is on screen.
     fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = Key::of(&self.entry, &self.chosen, &self.unlocks, cx);
+        let key = self.deciding.key(&self.entry, cx);
         if self.built.key != key {
             self.built = Built::new(key, &self.entry, self.place, window, cx);
             self.begin_find(window, cx);
@@ -434,14 +538,16 @@ impl EntryView {
 impl EntryView {
     /// The switch between the views of the entry (text, hex, …), when there is more than one.
     fn views_switch(&self, prefix: &'static str, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let choices = views(&self.entry);
-        if choices.len() < 2 {
+        let choices = self.deciding.views(&self.entry, cx);
+        let first = choices.first()?.view;
+        // With little room the switch isn't there, unless another view than the file's own was chosen: the way back.
+        if choices.len() < 2 || self.place.has_little_room(cx) && self.built.key.view == first {
             return None;
         }
         let options = choices
             .into_iter()
             .map(|choice| Segment::new(choice.view, choice.label).hinted(choice.title));
-        let chosen = self.chosen.clone();
+        let chosen = self.deciding.chosen.clone();
         let switch = segmented_small(
             &format!("{prefix}-views"),
             t!("Show"),
@@ -449,7 +555,7 @@ impl EntryView {
             options.collect(),
             move |view, _, cx| {
                 chosen.update(cx, |chosen, cx| {
-                    chosen.view = view;
+                    chosen.view = Some(view).filter(|view| *view != first);
                     cx.notify();
                 });
             },
@@ -458,9 +564,9 @@ impl EntryView {
         Some(row_start().flex_none().ms(2.).child(switch))
     }
 
-    /// The header's buttons: compare, restore, open, the item's menu, maximize and close, as far as each applies. A
-    /// `narrow` header leaves maximize to the menu.
-    fn header_buttons(&self, prefix: &'static str, narrow: bool, t: &theme::Tokens, cx: &mut Context<Self>) -> Div {
+    /// The header's buttons: compare, restore, open, the item's menu, maximize and close, as far as each applies. One in
+    /// a narrow window leaves maximize to the menu.
+    fn header_buttons(&self, prefix: &'static str, t: &theme::Tokens, cx: &mut Context<Self>) -> Div {
         let entry = &self.entry;
         let recycled = is_recycled(entry);
         // Compare reads the file itself: not a folder, nothing in an archive or a closed folder or the bin.
@@ -506,7 +612,8 @@ impl EntryView {
             header_action(prefix, "open", IconName::ExternalLink, t!("Open"), t!("Open (Enter)"))
                 .on_click(cx.listener(|this, _, _, cx| this.open(cx)))
         });
-        let maximize = (self.place == Place::QuickLook && !narrow).then(|| {
+        let has_room = self.across.is_some_and(|across| across >= theme::rem_size(cx) * NARROW);
+        let maximize = (self.place == Place::QuickLook && has_room).then(|| {
             let label = if self.maximized {
                 t!("Restore size")
             } else {
@@ -541,22 +648,15 @@ impl EntryView {
     }
 
     /// The header: the name, where it is in Quick Look's list, the views and the buttons.
-    fn header(
-        &self,
-        prefix: &'static str,
-        t: &theme::Tokens,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        // With little room the switch isn't there, unless another view than the file's own was chosen: the way back.
-        let choose = !self.place.has_little_room(cx) || self.built.key.view != View::File;
-        let show = choose.then(|| self.views_switch(prefix, cx)).flatten();
+    fn header(&self, prefix: &'static str, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let show = self.views_switch(prefix, cx);
         let name = self.entry.name.clone();
         let path = self.entry.original_path().unwrap_or_else(|| self.entry.path.clone());
         let path = SharedString::from(into_text(path));
         // In the pane at the side there is rarely room for the name, the views and the buttons in one line (the
         // name was the one to give way, down to nothing): the views get a line of their own under the name.
-        let narrow = self.place == Place::Pane || look::is_narrow(window, self.maximized, cx);
+        let one_line = theme::rem_size(cx) * ONE_LINE;
+        let narrow = self.place == Place::Pane || self.across.is_some_and(|across| across < one_line);
         let (beside, below) = if narrow { (None, show) } else { (show, None) };
         let position = self.position.map(|position| {
             div()
@@ -569,13 +669,24 @@ impl EntryView {
                 .text_color(t.muted_foreground)
                 .child(position.text())
         });
+        let id = SharedString::from(format!("{prefix}-header"));
         col()
-            .id(format!("{prefix}-header"))
+            .id(id.clone())
+            .test_support()
             .flex_none()
             .border_b_1()
             .border_color(t.border)
-            .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, event: &MouseDownEvent, window, cx| {
+                    // The buttons keep a press to themselves, and one on the switch between the views is the switch's.
+                    if !window.default_prevented() {
+                        cx.emit(EntryEvent::Hold(event.position));
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |_, event: &ClickEvent, window, cx| {
+                if window.clicks_on(id.clone(), event.click_count()) == 2 {
                     cx.emit(EntryEvent::ToggleMaximize);
                 }
             }))
@@ -604,7 +715,7 @@ impl EntryView {
                     .children(position)
                     .child(div().flex_1())
                     .children(beside)
-                    .child(self.header_buttons(prefix, narrow, t, cx)),
+                    .child(self.header_buttons(prefix, t, cx)),
             )
             .children(below.map(|views| row_start().pe(3.).ps(1.).pb(space(2.)).child(views)))
     }
@@ -631,9 +742,9 @@ impl Render for EntryView {
         release_retired(window);
         let t = theme::tokens(cx).clone();
         let prefix = self.place.prefix();
-        let header = self.header(prefix, &t, window, cx);
+        let header = self.header(prefix, &t, cx);
         let find = self.find_bar(&t, cx);
-        let body = self.body.clone();
+        let (whole, body) = (self.whole.clone(), self.body.clone());
 
         col()
             .id(format!("{prefix}-entry"))
@@ -658,9 +769,11 @@ impl Render for EntryView {
                     this.open_menu(event.position(), Opens::Down, window, cx);
                 }
             }))
+            .relative()
             .size_full()
             .min_h_0()
             .min_w_0()
+            .child(measured(whole))
             .child(header)
             .children(find)
             .child(
@@ -669,18 +782,29 @@ impl Render for EntryView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .bg(t.card)
+                    .bg(body_fill(cx))
                     .overflow_hidden()
-                    .child(
-                        canvas(move |bounds, _, _| body.set(bounds), |_, (), _, _| {})
-                            .absolute()
-                            .size_full(),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if this.built.previewer.holds_box(event.position, cx) {
+                                cx.emit(EntryEvent::Hold(event.position));
+                            }
+                        }),
                     )
+                    .child(measured(body))
                     .child(self.built.previewer.view()),
             )
             .child(self.strip(prefix, &t, cx))
             .children(self.menu_layer())
     }
+}
+
+/// Keeps in `bounds` where what it is in is drawn in the window.
+fn measured(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(move |drawn, _, _| bounds.set(drawn), |_, (), _, _| {})
+        .absolute()
+        .size_full()
 }
 
 impl EntryView {
@@ -702,7 +826,9 @@ impl EntryView {
             }),
         );
         let little = self.place.has_little_room(cx);
-        let across = self.body.get().size.width;
+        let shape = theme::sheet(cx);
+        let grounded = matches!(shape, SheetShape::Joined | SheetShape::Islands) && !theme::has_something_under(cx);
+        let across = self.across.unwrap_or_else(|| self.body.get().size.width);
         let line = line
             .alone(little)
             .narrow(across > px(0.) && across < theme::rem_size(cx) * NARROW);
@@ -733,13 +859,20 @@ impl EntryView {
         col()
             .id(format!("{prefix}-below"))
             .test_support()
+            .capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(EntryEvent::InStrip)))
+            .capture_key_down(cx.listener(|_, _, _, cx| cx.emit(EntryEvent::InStrip)))
             .flex_none()
             .max_h(relative(0.5))
             // Marks taller than half the frame, as a comment being written in a low pane is, are scrolled to.
             .overflow_y_scroll()
             .border_t_1()
             .border_color(t.stroke)
-            .bg(t.glass)
+            // On the window itself, on a card and over what a theme draws there it has no ground of its own, and on an
+            // island the island's corners.
+            .when(grounded, |strip| strip.bg(t.glass))
+            .when(shape == SheetShape::Islands && self.place == Place::Pane, |strip| {
+                strip.rounded_b(theme::size::RADIUS_SHEET - px(1.))
+            })
             .children(rows)
             .child(
                 row_start()
@@ -765,9 +898,12 @@ impl EntryView {
         } else {
             Reading::Pending
         };
+        let in_gallery = explorer::try_explorer(cx)
+            .and_then(|explorer| explorer.read(cx).active_tab())
+            .is_some_and(explorer::Tab::is_gallery);
         DetailsCard::new(
             prefix,
-            rows(&self.entry, self.media.as_ref()),
+            rows(&self.entry, self.media.as_ref(), in_gallery),
             reading,
             cx.listener(|this, _, _, cx| this.open_location(cx)),
         )

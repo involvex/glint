@@ -1,17 +1,18 @@
 //! Reading a picture: its format from its first bytes, then its pixels or its shapes, an EPS drawing as stet draws it,
-//! and Windows' thumbnail of what can't be read here.
+//! and by Windows' codecs what can't be read here: its thumbnail first, and all of it when more is wanted.
 //!
 //! A picture is read [`Whole`] and then made as large as it is drawn, which is all the GPU has to hold of it.
 
+use super::movie::{Plan, Source};
 use super::reduce::Reduced;
-use crate::components::preview::sources::{Drawable, Sources};
+use crate::components::preview::sources::{Codecs, Drawable, Sources};
 use crate::core_bridge;
 use crate::kit::Picture;
 use async_channel::{Receiver, Sender};
 use glint_core::archive::gunzip;
-use glint_core::{postscript, psd};
+use glint_core::{postscript, psd, shell};
 use glint_model::entries::FileEntry;
-use glint_model::file_types::{is_photoshop, is_postscript};
+use glint_model::file_types::{is_codec_picture, is_photoshop, is_postscript};
 use glint_model::num::{nearest_f32, saturating_i32, saturating_u32, usize_from_u64};
 use gpui_kit::{
     BackgroundExecutor, DevicePixels, ImageFormat, ParsedSvg, Pixels, RenderImage, Size, SvgRenderer, SvgSize, px, size,
@@ -23,8 +24,9 @@ use std::fs::File;
 use std::io::{self, Cursor, Read as _};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-/// The biggest file read here; a bigger one is shown from Windows' thumbnail if it has one.
+/// The biggest file read here. Windows' codecs read a bigger one.
 pub(crate) const MAX_BYTES: u64 = 64 << 20;
 /// The most memory a picture takes as it is decoded: a file of a few bytes can say it is one of 16 GB.
 const MAX_DECODED: u64 = 512 << 20;
@@ -39,28 +41,56 @@ const MAX_DRAWING_SIDE: f64 = 4096.;
 const TO_A_POINT: f64 = 96. / 72.;
 /// How many pictures are decoded at once ([`Permits`]).
 const AT_ONCE: usize = 2;
+/// How long a picture is on screen before Windows' codecs read all of it, so that they don't for one passed by with an
+/// arrow key held down.
+const PASSED_BY: Duration = Duration::from_millis(150);
 
 /// Leave to decode pictures, two at a time: each takes hundreds of megabytes for a moment, and an arrow key held down
 /// in a folder of photos asks for dozens. A decoder can't be stopped, so there are two for the picture wanted now not
 /// to wait for the one just passed by.
 #[derive(Clone)]
 pub(crate) struct Permits {
-    /// Has room for as many messages as there are permits. Each permit taken is one, and a full channel makes the
-    /// next sender wait.
-    taken: Sender<()>,
-    returned: Receiver<()>,
+    any: Lane,
+    /// Windows' codecs take seconds for a RAW file, so they have one at most of the two.
+    codec: Lane,
+    /// To ask those codecs for a picture's size, which takes little memory but can't be stopped either. It has permits of
+    /// its own, as the thumbnail isn't shown before the size is known.
+    size: Lane,
 }
 
 impl Default for Permits {
     fn default() -> Self {
-        let (taken, returned) = async_channel::bounded(AT_ONCE);
-        Self { taken, returned }
+        Self {
+            any: Lane::of(AT_ONCE),
+            codec: Lane::of(1),
+            size: Lane::of(AT_ONCE),
+        }
     }
 }
 
 impl Permits {
     /// Waits for a permit. It is returned when it is dropped.
     pub(crate) async fn take(&self) -> Permit {
+        self.any.take().await
+    }
+}
+
+/// So many permits.
+#[derive(Clone)]
+struct Lane {
+    /// Has room for as many messages as there are permits. Each permit taken is one, and a full channel makes the
+    /// next sender wait.
+    taken: Sender<()>,
+    returned: Receiver<()>,
+}
+
+impl Lane {
+    fn of(permits: usize) -> Self {
+        let (taken, returned) = async_channel::bounded(permits);
+        Self { taken, returned }
+    }
+
+    async fn take(&self) -> Permit {
         // Sending fails only once the channel is closed, and `self` holds both its ends.
         self.taken.send(()).await.ok();
         Permit(self.returned.clone())
@@ -104,6 +134,9 @@ pub(crate) struct Whole {
 enum MadeOf {
     Pixels {
         picture: DynamicImage,
+        // Keep the original GIF until the foreground preview asks for motion.
+        // Embedded pictures and wallpaper stills keep using the normal path.
+        gif: Option<Vec<u8>>,
         /// How many pixels it has by itself, each way. Those of a large Photoshop document are fewer here.
         own: (u32, u32),
         turn: Orientation,
@@ -114,8 +147,12 @@ enum MadeOf {
     },
     /// An EPS drawing, which stet draws.
     Drawing(Box<dyn Drawable>),
-    /// Windows' thumbnail of it, which is all there is.
-    Thumbnail(Arc<RenderImage>),
+    /// Windows' thumbnail of it.
+    Thumbnail {
+        image: Arc<RenderImage>,
+        /// How many pixels the picture has by itself, each way. None when the thumbnail is all there is.
+        own: Option<(u32, u32)>,
+    },
 }
 
 /// Why there is no picture of a file.
@@ -161,13 +198,14 @@ pub(crate) struct Decoded {
 }
 
 /// Reads the picture `entry` whole from `path` (a temp copy for one in an archive), off the UI thread and until the
-/// future is dropped. What can't be read here (HEIC, AVIF, RAW…), or is bigger than [`MAX_BYTES`], comes from Windows'
-/// own thumbnail of it, large. A Photoshop document is read whatever its size: most of it is its layers, which are
-/// passed over. An EPS drawing is not read here: stet does that, and without it there is the small picture saved in it.
+/// future is dropped. What can't be read here (HEIC, AVIF, RAW…), or is bigger than [`MAX_BYTES`], comes from Windows: its
+/// large thumbnail, which is there soon, or all of the picture when `all` says so and its codecs read it. A Photoshop
+/// document is read whatever its size: most of it is its layers, which are passed over. An EPS drawing is not read here:
+/// stet does that, and without it there is the small picture saved in it.
 ///
 /// # Errors
 ///
-/// Why it can't be read here, when Windows has no thumbnail of it either.
+/// Why it can't be read here, when Windows doesn't read it either.
 pub(crate) async fn open(
     path: &Path,
     entry: &FileEntry,
@@ -175,8 +213,13 @@ pub(crate) async fn open(
     sources: &Sources,
     renderer: SvgRenderer,
     background: &BackgroundExecutor,
+    all: bool,
 ) -> Result<Whole, NoPicture> {
     let is_photoshop = is_photoshop(entry);
+    let is_theirs = is_codec_picture(entry) && {
+        let (path, ext) = (path.to_path_buf(), entry.ext().to_string());
+        background.spawn(async move { is_for_codecs(&path, &ext) }).await
+    };
     let why = if is_postscript(entry) {
         let permit = permits.take().await;
         let (path, drawing) = (path.to_path_buf(), sources.drawing.clone());
@@ -187,7 +230,11 @@ pub(crate) async fn open(
             });
         }
         NoPicture::NoneInside
-    } else if is_photoshop || entry.size <= MAX_BYTES {
+    } else if !is_photoshop && entry.size > MAX_BYTES {
+        NoPicture::TooBig
+    } else if is_theirs {
+        NoPicture::Unknown
+    } else {
         let permit = permits.take().await;
         let (path, ext) = (path.to_path_buf(), entry.ext().to_string());
         let reading = while_waited_for(background, move |waited_for| {
@@ -201,30 +248,107 @@ pub(crate) async fn open(
             Ok(whole) => return Ok(whole),
             Err(why) => why,
         }
-    } else {
-        NoPicture::TooBig
     };
-    let Ok(answer) = (sources.thumbnail)(path, entry.modified, entry.size).await else {
-        return Err(why);
+    if all {
+        background.timer(PASSED_BY).await;
+        if let Some(whole) = by_codecs(path, permits, &sources.codecs, background).await {
+            return Ok(whole);
+        }
+    }
+    let own = {
+        let (path, size, permits) = (path.to_path_buf(), sources.codecs.size.clone(), permits.size.clone());
+        background.spawn(async move {
+            // Where the codecs had their turn already, the thumbnail is all there is.
+            if all {
+                return None;
+            }
+            let _permit = permits.take().await;
+            size(&path).ok()
+        })
     };
-    let thumbnail = background.spawn(async move { core_bridge::picture(answer.pixels.as_deref()?) });
+    let thumbnail = match (sources.thumbnail)(path, entry.modified, entry.size).await {
+        Ok(answer) => {
+            background
+                .spawn(async move { core_bridge::picture(answer.pixels.as_deref()?) })
+                .await
+        }
+        Err(_) => None,
+    };
+    let small = thumbnail.as_deref().map(pixels_of);
+    let has_more = |own: &(u32, u32)| small.is_some_and(|small| nearest_f32(own.0) > small.width);
+    let own = own.await.filter(has_more);
+    // One of another shape, as a camera's RAW file may have it, would be drawn out of shape.
+    let stands_for_it = small.is_some_and(|small| own.is_none_or(|own| is_as_wide_for_its_height(small, own)));
+    if !all
+        && !stands_for_it
+        && let Some(whole) = by_codecs(path, permits, &sources.codecs, background).await
+    {
+        return Ok(whole);
+    }
+    let image = thumbnail.ok_or(why)?;
     Ok(Whole {
-        made_of: MadeOf::Thumbnail(thumbnail.await.ok_or(why)?),
+        made_of: MadeOf::Thumbnail {
+            image,
+            own: own.filter(|_| stands_for_it),
+        },
         permit: None,
     })
+}
+
+/// All of the picture at `path`, by Windows' codecs. None when they don't read it.
+async fn by_codecs(path: &Path, permits: &Permits, codecs: &Codecs, background: &BackgroundExecutor) -> Option<Whole> {
+    let alone = permits.codec.take().await;
+    let permit = permits.take().await;
+    let (path, read) = (path.to_path_buf(), codecs.read.clone());
+    let reading = background.spawn(async move {
+        let _until_it_is_read = alone;
+        let shell::Decoded { own, mut pixels } = read(&path).ok()?;
+        for [blue, _, red, _] in pixels.bgra.as_chunks_mut::<4>().0 {
+            std::mem::swap(blue, red);
+        }
+        let picture = RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)?;
+        Some(Whole {
+            made_of: MadeOf::Pixels {
+                picture: picture.into(),
+                gif: None,
+                own,
+                turn: Orientation::NoTransforms,
+            },
+            permit: Some(permit),
+        })
+    });
+    reading.await
+}
+
+/// Whether the picture at `path`, of a kind for Windows' codecs by its extension `ext`, is one by its first bytes too,
+/// which are read here. A camera's RAW file may begin as a TIFF does: the picture read here would be the stamp in front
+/// of the photo.
+pub(crate) fn is_for_codecs(path: &Path, ext: &str) -> bool {
+    let mut head = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(1024).read_to_end(&mut head));
+    read.is_ok() && matches!(sniff(&head, ext), None | Some(ImageFormat::Tiff))
+}
+
+/// Whether a thumbnail of `small` pixels has the shape of a picture of `own`, give or take a hundredth and a pixel.
+fn is_as_wide_for_its_height(small: Size<f32>, own: (u32, u32)) -> bool {
+    let height = small.width * nearest_f32(own.1) / nearest_f32(own.0);
+    (height - small.height).abs() <= 1. + small.height / 100.
 }
 
 impl Whole {
     /// The picture whose file is `bytes`, with the extension `ext`. Its pixels are decoded here, which is work for a
     /// background thread. None when it isn't of a kind read here, is broken, or would take more than [`MAX_DECODED`].
     pub(crate) fn of(bytes: Vec<u8>, ext: &str, renderer: SvgRenderer, permit: Permit) -> Option<Self> {
-        let made_of = if sniff(&bytes, ext)? == ImageFormat::Svg {
+        let format = sniff(&bytes, ext)?;
+        let made_of = if format == ImageFormat::Svg {
             MadeOf::Shapes {
                 shapes: Box::new(drawing(&bytes, MAX_BYTES, &renderer)?),
                 renderer,
             }
         } else {
-            let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+            let reader = ImageReader::new(Cursor::new(bytes.as_slice()))
+                .with_guessed_format()
+                .ok()?;
             let mut decoder = reader.into_decoder().ok()?;
             let (width, height) = decoder.dimensions();
             // The decoder's own limits leave out the memory for what it hands over. Of an animation that is the first
@@ -236,6 +360,7 @@ impl Whole {
                 own: (width, height),
                 turn: decoder.orientation().unwrap_or(Orientation::NoTransforms),
                 picture: DynamicImage::from_decoder(decoder).ok()?,
+                gif: (format == ImageFormat::Gif).then_some(bytes),
             }
         };
         Some(Self {
@@ -266,6 +391,7 @@ impl Whole {
         Ok(Self {
             made_of: MadeOf::Pixels {
                 picture: picture.into(),
+                gif: None,
                 own: pixels.own,
                 turn: Orientation::NoTransforms,
             },
@@ -294,11 +420,47 @@ impl Whole {
                     shapes: true,
                 }
             }
-            MadeOf::Thumbnail(image) => OwnSize {
-                size: pixels_of(image),
+            MadeOf::Thumbnail { image, own } => OwnSize {
+                size: own.map_or_else(
+                    || pixels_of(image),
+                    |(width, height)| size(nearest_f32(width), nearest_f32(height)),
+                ),
                 shapes: false,
             },
         }
+    }
+
+    /// Return frame zero without waiting for the animation. The remaining work
+    /// and the decode permit travel together to the background worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the first picture could not be drawn, or
+    /// [`NoPicture::Unknown`] if the preview is no longer wanted.
+    pub(super) fn preview(
+        mut self,
+        drawn: Size<f32>,
+        waited_for: &dyn Fn() -> bool,
+    ) -> Result<(Decoded, Option<Source>), NoPicture> {
+        if !waited_for() {
+            return Err(NoPicture::Unknown);
+        }
+        if let MadeOf::Pixels {
+            gif: Some(bytes), own, ..
+        } = &self.made_of
+            && let Some(plan) = Plan::of(bytes, *own)
+            && let MadeOf::Pixels {
+                gif: Some(bytes),
+                picture,
+                ..
+            } = self.made_of
+        {
+            let (first, source) = plan
+                .first(picture, bytes, self.permit.take())
+                .ok_or(NoPicture::Unknown)?;
+            return Ok((first, Some(source)));
+        }
+        self.at(drawn, waited_for).map(|still| (still, None))
     }
 
     /// The picture to draw at `drawn`, in the screen's own pixels. It has at least as many as that, while there are so
@@ -326,10 +488,10 @@ impl Whole {
                 })
             }
             MadeOf::Drawing(drawing) => drawn_by_stet(&*drawing, drawn, waited_for),
-            MadeOf::Thumbnail(image) => Ok(Decoded {
+            MadeOf::Thumbnail { image, own } => Ok(Decoded {
                 see_through: is_see_through(&image),
                 image,
-                sharpest: true,
+                sharpest: own.is_none(),
             }),
         }
     }
@@ -569,6 +731,7 @@ mod tests {
         let read = Whole {
             made_of: MadeOf::Pixels {
                 picture: RgbaImage::new(40, 30).into(),
+                gif: None,
                 own: (4000, 3000),
                 turn: Orientation::Rotate90,
             },
@@ -825,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn an_animation_is_read_as_its_first_frame() {
+    fn embedded_pictures_keep_their_first_frame() {
         for (animation, own) in [
             (gif((100, 80), (100, 80), 8, &[]), size(100., 80.)),
             // What is broken after its first frame doesn't matter.
@@ -837,6 +1000,33 @@ mod tests {
             let decoded = animation.at(own, &|| true).expect("its first frame is shown");
             assert_eq!(decoded.image.frame_count(), 1);
         }
+    }
+
+    #[test]
+    fn preview_plays_a_gif_but_leaves_single_frames_and_webp_alone() {
+        let bytes = gif((100, 80), (100, 80), 8, &[]);
+        let slide = whole(bytes.clone()).unwrap();
+        let own = slide.own_size().size;
+        let (first, movie) = slide.preview(own, &|| true).unwrap();
+        let source = movie.unwrap();
+        let movie = source.clip.clone();
+        assert!(Arc::ptr_eq(&first.image, &movie.first));
+        assert_eq!(movie.rest.len(), 7);
+        assert_eq!(movie.delays.len(), 8);
+        assert!(movie.delays.iter().all(|&ms| ms > 0));
+        assert!(
+            movie.rest.iter().all(|frame| frame.get().is_none()),
+            "frame zero must be independent of later frames"
+        );
+        source.fill(|| true).unwrap();
+        assert!(movie.rest.iter().all(|frame| frame.get().is_some()));
+        assert!(whole(bytes).unwrap().preview(own, &|| false).is_err());
+        for still in [gif((10, 10), (10, 10), 1, &[]), webp((4, 4), 3)] {
+            assert!(whole(still).unwrap().preview(own, &|| true).unwrap().1.is_none());
+        }
+        let long = gif((2, 2), (2, 2), 601, &[]);
+        let (_, movie) = whole(long).unwrap().preview(own, &|| true).unwrap();
+        assert!(movie.is_none(), "a long sequence should never loop only its beginning");
     }
 
     #[test]

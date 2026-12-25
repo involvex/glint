@@ -27,29 +27,36 @@ pub(in crate::components::preview) fn bar(t: &Tokens) -> Div {
         .text_size(theme::size::XS)
 }
 
-/// The end of the bar.
+/// The end of the bar: on a line of its own where it has no room beside the rest, and never wider than that line.
 pub(in crate::components::preview) fn bar_end() -> Div {
-    align_row(1.).ms(0.).flex_1().pack_end()
+    align_row(1.).ms(0.).flex_auto().min_w_0().pack_end()
 }
 
-/// How many columns and rows `table` has ("3 columns · 1,200 rows"), and how many of those the filter leaves, `shown`,
-/// while there is one ("3 columns · 40 of 1,200 rows").
+/// Whether `table` has more rows than were read, which are all that the filter and the sorting go over.
+pub(super) fn is_cut(table: &TablePreview) -> bool {
+    table.goes_on || table.total_rows > table.rows.len() as u64
+}
+
+/// How many columns and rows `table` has ("3 columns · 1,200 rows"). While there is a filter, how many rows it leaves,
+/// `shown`, and of how many that it went over ("3 columns · 40 of the first 1,000 rows").
 fn counts(table: &TablePreview, shown: Option<usize>) -> SharedString {
     let total = usize_from_u64(table.total_rows);
     let rows = plural(total, "row");
-    let rows = match (shown, table.goes_on) {
-        (None, false) => rows,
-        (None, true) => t!("at least {rows}", rows = rows).to_string(),
-        (Some(shown), false) => plural_sentence(
+    let rows = match shown {
+        None if table.goes_on => t!("at least {rows}", rows = rows).to_string(),
+        None => rows,
+        // For translators: how many of a big table's rows the filter leaves. Only its first {n} rows are read, and the
+        // filter goes over those alone. {n} and {shown} are numbers: "40 of the first 1,000 rows".
+        Some(shown) if is_cut(table) => plural_sentence(
+            table.rows.len(),
+            "{shown} of the first {n} row",
+            "{shown} of the first {n} rows",
+            &[("shown", &format_count(shown))],
+        ),
+        Some(shown) => plural_sentence(
             total,
             "{shown} of {n} row",
             "{shown} of {n} rows",
-            &[("shown", &format_count(shown))],
-        ),
-        (Some(shown), true) => plural_sentence(
-            total,
-            "{shown} of at least {n} row",
-            "{shown} of at least {n} rows",
             &[("shown", &format_count(shown))],
         ),
     };
@@ -60,9 +67,8 @@ fn counts(table: &TablePreview, shown: Option<usize>) -> SharedString {
 /// How much of `table` there is to see ("First 1,000 rows"). None when that is all of it.
 fn part_shown(table: &TablePreview) -> Option<String> {
     let (rows, columns) = (table.rows.len(), table.columns.len());
-    let some_rows = table.goes_on || table.total_rows > rows as u64;
     let some_columns = table.total_columns > columns as u64;
-    let rows = some_rows.then(|| plural_sentence(rows, "First row", "First {n} rows", &[]));
+    let rows = is_cut(table).then(|| plural_sentence(rows, "First row", "First {n} rows", &[]));
     let columns = some_columns.then(|| plural_sentence(columns, "First column", "First {n} columns", &[]));
     let parts: Vec<String> = rows.into_iter().chain(columns).collect();
     (!parts.is_empty()).then(|| i18n::join(&parts, Separator::Dot))
@@ -113,18 +119,22 @@ impl Table {
         )
     }
 
-    /// The box that filters the rows.
+    /// The box that filters the rows. In a narrow pane it gives way to what is beside it.
     pub(in crate::components::preview) fn filter_box(&self, cx: &App) -> impl IntoElement + use<> {
         let magnifier = icon(IconName::Search)
             .size_3()
             .text_color(theme::tokens(cx).muted_foreground);
-        div().w(space(40.)).on_key_down(clears_on_escape(&self.filter)).child(
-            Input::new(&self.filter)
-                .small()
-                .cleanable(true)
-                .aria_label(t!("Filter rows…"))
-                .prefix(magnifier),
-        )
+        div()
+            .w(space(40.))
+            .min_w_0()
+            .on_key_down(clears_on_escape(&self.filter))
+            .child(
+                Input::new(&self.filter)
+                    .small()
+                    .cleanable(true)
+                    .aria_label(t!("Filter rows…"))
+                    .prefix(magnifier),
+            )
     }
 
     /// How much of the table is shown, and where the rest is. None when that is all of it.
@@ -161,10 +171,12 @@ mod tests {
     fn the_counts_say_how_many_rows_there_are_and_how_many_the_filter_leaves() {
         let said = |rows, columns, goes_on, shown| counts(&part_of(rows, columns, goes_on), shown).to_string();
         assert_eq!(said(1200, 3, false, None), "3 columns · 1,200 rows");
-        assert_eq!(said(1200, 3, false, Some(40)), "3 columns · 40 of 1,200 rows");
+        assert_eq!(said(2, 3, false, Some(1)), "3 columns · 1 of 2 rows");
         assert_eq!(said(1, 1, false, None), "1 column · 1 row");
         assert_eq!(said(20_000, 2, true, None), "2 columns · at least 20,000 rows");
-        assert_eq!(said(20_000, 2, true, Some(7)), "2 columns · 7 of at least 20,000 rows");
+        // Of what isn't read nobody knows whether it matches.
+        assert_eq!(said(1200, 3, false, Some(1)), "3 columns · 1 of the first 2 rows");
+        assert_eq!(said(2, 2, true, Some(0)), "2 columns · 0 of the first 2 rows");
     }
 
     #[test]

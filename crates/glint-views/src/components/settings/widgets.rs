@@ -6,6 +6,7 @@
 
 use crate::components::segments::{self, Segment};
 use crate::kit::prelude::*;
+use crate::kit::{NotificationType, breaks_at_folders, one_line};
 use crate::theme;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -53,7 +54,7 @@ pub fn marked_at() -> Option<Bounds<Pixels>> {
     MARKED_AT.with(Cell::get)
 }
 
-fn marked(label: &str) -> bool {
+pub(super) fn marked(label: &str) -> bool {
     MARKED.with(|marked| marked.borrow().as_deref() == Some(label))
 }
 
@@ -104,6 +105,16 @@ pub fn divided(rows: Vec<AnyElement>, t: &theme::Tokens) -> impl Iterator<Item =
             .when(i > 0, |this| this.child(div().mx(space(4.)).h(px(1.)).bg(line)))
             .child(row)
     })
+}
+
+/// The box of the `at`th of a card's `count` rows, for one that is pressed as a whole: at the card's ends it is as round as
+/// the card is, whose corners its fill and the keyboard's ring would cover otherwise.
+#[must_use]
+pub fn pressed_row(at: usize, count: usize) -> Div {
+    let corner = theme::size::RADIUS_LG - px(1.);
+    row_start()
+        .when(at == 0, |row| row.rounded_t(corner))
+        .when(at + 1 == count, |row| row.rounded_b(corner))
 }
 
 /// The title over a card, with a `sign` before it if it has one and what can be done about all of it at the other end. It
@@ -173,7 +184,7 @@ fn label_block(label: SharedString, hint: Option<SharedString>, muted: bool, t: 
                 .text_size(theme::size::XS)
                 .text_start()
                 .text_color(t.muted_foreground)
-                .child(hint)
+                .child(breaks_at_folders(hint))
         }))
 }
 
@@ -237,6 +248,22 @@ pub fn stacked_row(
         .into_any_element()
 }
 
+/// The two sides, or the two and the middle, in the order they are on the screen: where text runs from the right, the
+/// start is the right one.
+pub(crate) fn side_names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<(T, SharedString)> {
+    let mut sides: Vec<_> = all
+        .iter()
+        .map(|one| (*one, crate::i18n::translate(name(*one))))
+        .collect();
+    if crate::i18n::is_rtl() {
+        let names: Vec<SharedString> = sides.iter().rev().map(|(_, name)| name.clone()).collect();
+        for (side, name) in sides.iter_mut().zip(names) {
+            side.1 = name;
+        }
+    }
+    sides
+}
+
 /// The sign at the end of a line that opens something.
 #[must_use]
 pub fn leads_on(t: &theme::Tokens) -> impl IntoElement + use<> {
@@ -268,7 +295,7 @@ pub fn switch_row(
     disabled: bool,
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     t: &theme::Tokens,
-) -> Div {
+) -> AnyElement {
     let on_change: OnChange<bool> = Rc::new(on_change);
     let toggled = on_change.clone();
     let switch_id = id(&["settings-switch", slot]);
@@ -277,8 +304,8 @@ pub fn switch_row(
         .disabled(disabled)
         .accessibility_label(label.clone())
         .on_click(move |value, window, cx| on_change(*value, window, cx));
-    let marked_label = label.clone();
-    let text = label_block(label, hint, disabled, t)
+    let name = label.clone();
+    let text = label_block(label, hint.clone(), disabled, t)
         .id(id(&["settings-label", slot]))
         .test_support()
         .flex_1()
@@ -289,6 +316,12 @@ pub fn switch_row(
             }
         });
     let row = row_start()
+        .id(id(&["settings-row", slot]))
+        // The switch has the name already: a group around it is only there for the hint.
+        .when_some(hint, |row, hint| {
+            row.role(Role::Group).aria_label(name.clone()).aria_description(hint)
+        })
+        .test_support()
         .relative()
         .justify_between()
         .gap(space(6.))
@@ -296,9 +329,10 @@ pub fn switch_row(
         .py(space(3.))
         .min_h(ROW_MIN)
         .items_center();
-    with_mark(row, &marked_label, t)
+    with_mark(row, &name, t)
         .child(text)
         .child(div().flex_none().child(switch))
+        .into_any_element()
 }
 
 /// A small outlined button, with an icon when it has one.
@@ -344,13 +378,22 @@ pub fn icon_button(slot: &str, sign: IconName, name: SharedString) -> Button {
         .accessibility_label(name)
 }
 
+/// The path or name in a row of a list, on one line that takes the row's room. A tooltip has all of one that is cut.
+#[must_use]
+pub fn path_line(path: SharedString) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .text_start()
+        .child(one_line("path", isolate(path)))
+}
+
 /// Why what is typed in a box can't be kept, under it.
 #[must_use]
 pub fn refusal(slot: &[&str], words: SharedString, t: &theme::Tokens) -> AnyElement {
     div()
         .id(id(slot))
-        .role(Role::Alert)
-        .aria_label(words.clone())
+        .tells(Role::Alert, words.clone())
         .test_support()
         .text_size(theme::size::XS)
         .text_start()
@@ -412,7 +455,12 @@ pub fn chip(
 
 /// Says something went well: a title, and a line under it when there's more to say.
 pub fn good(window: &mut Window, cx: &mut App, title: SharedString, description: Option<SharedString>) {
-    let note = Notification::success(description.unwrap_or_default()).title(title);
+    let note = Notification::new().with_type(NotificationType::Success).title(title);
+    let note = match description {
+        Some(description) => note.message(description),
+        // Not one of nothing, which would be an empty line.
+        None => note,
+    };
     window.push_notification(note, cx);
 }
 

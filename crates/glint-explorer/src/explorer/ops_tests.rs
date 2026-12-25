@@ -5,12 +5,14 @@
 
 use super::errors::FileOpError;
 use super::fake::*;
+use super::ops::{gone_along, placed, takes_back};
 use super::*;
 use crate::testing;
 use glint_core::shell::Mover;
 use glint_model::columns::ColumnId;
 use glint_model::entries::{Sort, SortKey};
 use glint_model::location::Location;
+use glint_model::paths::into_text;
 use gpui_kit::{Entity, TestAppContext};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -76,8 +78,8 @@ impl Harness {
     /// The undo offered by the newest notice that offers one.
     fn last_undo(&self) -> Option<UndoId> {
         self.said().into_iter().rev().find_map(|n| match n {
-            OpNotice::Copied { undo, .. } => undo,
-            OpNotice::Moved { undo, .. }
+            OpNotice::Copied { undo, .. }
+            | OpNotice::Moved { undo, .. }
             | OpNotice::Synced { undo, .. }
             | OpNotice::Renamed { undo, .. }
             | OpNotice::Recycled { undo, .. }
@@ -155,7 +157,7 @@ fn pasting_copies_into_the_open_folder_selects_the_copies_and_offers_undo(cx: &m
     h.read(cx, |e| assert!(e.flashed().contains(Path::new("C:\\b\\one.txt"))));
     assert!(h.said().iter().any(|n| matches!(
         n,
-        OpNotice::Copied { count: 2, dest, undo: Some(_) } if dest == "C:\\b"
+        OpNotice::Copied { count: 2, dest, .. } if dest == "C:\\b"
     )));
     assert!(matches!(
         &h.disk.ops()[..],
@@ -177,6 +179,60 @@ fn pasting_copies_into_the_open_folder_selects_the_copies_and_offers_undo(cx: &m
         what: UndoWhat::Copy(2)
     }));
     assert_eq!(h.next_undo(cx), None);
+}
+
+#[gpui_kit::test]
+fn a_copy_pasted_beside_its_original_is_what_is_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let both = ["C:\\a\\sub", "C:\\a\\one.txt"];
+    h.run(cx, |e, cx| e.select_only(Some(Path::new(both[1])), cx));
+    h.disk.set_clipboard(&both, ClipboardMode::Copy);
+    h.task(cx, |e, cx| e.paste(None, cx));
+    assert_eq!(h.selected(cx), ["sub - Copy", "one - Copy.txt"]);
+
+    // One that is stopped before it copied anything selects nothing else.
+    h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\a\\two.txt")), cx));
+    h.disk.cancel_next();
+    h.task(cx, |e, cx| e.paste(None, cx));
+    assert_eq!(h.selected(cx), ["two.txt"]);
+}
+
+#[test]
+fn an_original_that_wasnt_copied_isnt_taken_for_its_copy() {
+    let [one, two, copy] = ["C:\\a\\one.txt", "C:\\a\\two.txt", "C:\\a\\one - Copy.txt"].map(PathBuf::from);
+    let stopped = Performed {
+        completed: false,
+        items: vec![ItemResult {
+            from: one.clone(),
+            to: Some(copy.clone()),
+        }],
+        uncarried: Vec::new(),
+    };
+    let sources = [one, two];
+    assert_eq!(placed(&stopped, &sources, Path::new("C:\\a")), [copy.as_path()]);
+    // Elsewhere an item has its own name.
+    assert_eq!(
+        placed(&stopped, &sources, Path::new("C:\\b")),
+        [copy, "C:\\b\\two.txt".into()]
+    );
+    // One that went in its folder isn't the item of its name that is there.
+    let (sub, deep) = (PathBuf::from("C:\\a\\sub"), PathBuf::from("C:\\a\\sub\\deep.txt"));
+    let moved = Performed {
+        completed: true,
+        items: vec![ItemResult {
+            from: sub.clone(),
+            to: Some("C:\\b\\sub".into()),
+        }],
+        uncarried: Vec::new(),
+    };
+    let sources = [deep.clone(), sub];
+    assert_eq!(placed(&moved, &sources, Path::new("C:\\b")), [Path::new("C:\\b\\sub")]);
+    // Nothing goes along with a folder that can't go into itself.
+    let sources = [PathBuf::from("C:\\a"), deep.clone()];
+    let along = |dest: &str| gone_along(&sources, Path::new(dest))(&deep);
+    assert_eq!(["C:\\b", "C:\\a", "C:\\a\\to"].map(along), [true, false, false]);
 }
 
 #[gpui_kit::test]
@@ -456,6 +512,76 @@ fn the_basket_drops_what_was_moved_or_deleted_meanwhile(cx: &mut TestAppContext)
     assert_eq!(h.read(cx, |e| e.basket().to_vec()), ["C:\\a\\one.txt"]);
 }
 
+/// A look into the basket on the train emptied it of all that was on the share at work.
+#[gpui_kit::test]
+fn the_basket_keeps_what_is_on_a_drive_that_is_away(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    let held = ["C:\\a\\one.txt", "C:\\b\\b1.txt"];
+    h.run(cx, |e, cx| e.add_to_basket(held.map(String::from).into(), cx));
+    h.disk.set_away(Some("C:\\b"));
+    h.task(cx, Explorer::prune_basket);
+    assert_eq!(h.read(cx, |e| e.basket().to_vec()), held);
+}
+
+/// Its own Batch rename emptied the basket.
+#[gpui_kit::test]
+fn the_basket_goes_along_with_what_is_renamed_and_comes_back_with_undo(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let held = ["C:\\a\\one.txt", "C:\\a\\sub\\deep.txt"];
+    h.run(cx, |e, cx| e.add_to_basket(held.map(String::from).into(), cx));
+    for (item, name) in [("one.txt", "first.txt"), ("sub", "below")] {
+        h.run(cx, |e, cx| e.begin_rename(Some(&Path::new("C:\\a").join(item)), cx));
+        h.task(cx, |e, cx| e.commit_rename(name, cx));
+    }
+    let basket = |cx: &TestAppContext| h.read(cx, |e| e.basket().to_vec());
+    assert_eq!(basket(cx), ["C:\\a\\first.txt", "C:\\a\\below\\deep.txt"]);
+    h.task(cx, Explorer::prune_basket);
+    assert_eq!(basket(cx).len(), 2);
+    h.task(cx, |e, cx| e.undo(None, cx));
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert_eq!(basket(cx), held);
+}
+
+/// The step was thrown away when Ctrl+Z was pressed while the stick it was about was out.
+#[gpui_kit::test]
+fn a_step_on_a_drive_that_is_away_can_be_taken_back_once_it_is_there_again(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let one = vec![PathBuf::from("C:\\a\\one.txt")];
+    h.run(cx, |_, cx| {
+        Explorer::drop_files(one, Path::new("C:\\b"), DropAction::Move, cx).detach();
+    });
+    let moved = h.next_undo(cx).expect("the move can be taken back");
+    let is_here = |cx: &TestAppContext| h.names(cx).contains(&"one.txt".to_owned());
+    h.disk.set_away(Some("C:\\b"));
+    h.task(cx, |e, cx| e.undo(None, cx));
+    let said = h.said();
+    let last = said.last();
+    assert!(
+        matches!(last, Some(OpNotice::UndoFailed { again: Some(_), .. })),
+        "{last:?}"
+    );
+    assert_eq!(h.next_undo(cx), Some(moved));
+    h.disk.set_away(None);
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert!(is_here(cx));
+
+    h.disk.set_away(Some("C:\\b"));
+    h.task(cx, Explorer::redo);
+    match h.said().last() {
+        Some(OpNotice::RedoFailed { message, .. }) => assert!(message.contains("can't be reached"), "{message}"),
+        said => panic!("{said:?}"),
+    }
+    assert!(is_here(cx));
+    h.disk.set_away(None);
+    h.task(cx, Explorer::redo);
+    assert!(!is_here(cx));
+}
+
 #[gpui_kit::test]
 fn move_here_and_copy_here_queue_the_basket_into_the_folder_shown(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -487,8 +613,13 @@ fn move_here_and_copy_here_queue_the_basket_into_the_folder_shown(cx: &mut TestA
         "a copy keeps the basket for the next folder"
     );
 
-    // Into C:, what is already there is not moved onto itself.
+    // A copy beside its original is Windows' own, which gives it another name.
     assert!(h.go(cx, "C:\\b"));
+    h.task(cx, |e, cx| e.basket_to_here(JobKind::Copy, cx));
+    assert_eq!(h.disk.queued().len(), 1);
+    assert_eq!(h.selected(cx), ["one.txt", "two.txt", "b1 - Copy.txt"]);
+
+    // What is already there is not moved onto itself.
     h.task(cx, |e, cx| e.basket_to_here(JobKind::Move, cx));
     let queued = h.disk.queued();
     assert_eq!(queued.len(), 2);
@@ -518,7 +649,7 @@ fn a_moved_item_leaves_the_basket_once_the_queue_says_it_arrived(cx: &mut TestAp
         vec![JobView {
             id: 1,
             kind: JobKind::Move,
-            sources: vec![one.into(), two.into()],
+            sources: [one.to_owned(), two.to_owned()].into(),
             dest: "C:\\c".into(),
             state,
             made,
@@ -529,12 +660,75 @@ fn a_moved_item_leaves_the_basket_once_the_queue_says_it_arrived(cx: &mut TestAp
     Harness::queue_says(cx, job(JobState::Copying, Vec::new()));
     assert_eq!(h.read(cx, |e| e.basket().to_vec()), [one, two], "nothing arrived yet");
     // Cancelled once one.txt had arrived.
-    let arrived = Made {
+    let arrived = || Made {
         from: one.into(),
         to: "C:\\c\\one.txt".into(),
     };
-    Harness::queue_says(cx, job(JobState::Cancelled, vec![arrived]));
+    let mut on_the_way = job(JobState::Copying, Vec::new());
+    on_the_way[0].went = vec![arrived()];
+    Harness::queue_says(cx, on_the_way);
     assert_eq!(h.read(cx, |e| e.basket().to_vec()), [two]);
+    Harness::queue_says(cx, job(JobState::Cancelled, vec![arrived()]));
+    assert_eq!(h.read(cx, |e| e.basket().to_vec()), [two]);
+    // The next move copies two.txt, whose original can't be deleted: it is still to be moved.
+    let copied = Made {
+        from: two.into(),
+        to: "C:\\c\\two.txt".into(),
+    };
+    for (state, made) in [(JobState::Copying, Vec::new()), (JobState::Failed, vec![copied])] {
+        let mut again = job(state, made);
+        again[0].id = 2;
+        Harness::queue_says(cx, again);
+    }
+    assert_eq!(h.read(cx, |e| e.basket().to_vec()), [two]);
+
+    // What the basket holds of a folder goes with it. It is done with when the basket had the folder too.
+    let (sub, deep) = ("C:\\a\\sub", "C:\\a\\sub\\deep.txt");
+    for (id, held, left) in [
+        (3, vec![deep, sub], vec![]),
+        (4, vec![deep], vec!["C:\\c\\sub\\deep.txt"]),
+    ] {
+        h.run(cx, |e, cx| {
+            e.empty_basket(cx);
+            e.add_to_basket(held.into_iter().map(String::from).collect(), cx);
+        });
+        let mut went = job(JobState::Copying, Vec::new());
+        went[0].id = id;
+        went[0].went = vec![Made {
+            from: sub.into(),
+            to: "C:\\c\\sub".into(),
+        }];
+        Harness::queue_says(cx, went);
+        assert_eq!(h.read(cx, |e| e.basket().to_vec()), left);
+    }
+}
+
+/// The queue doesn't say what it skipped, so what it was given is looked for on disk.
+#[gpui_kit::test]
+fn a_searchs_results_lose_what_the_queue_moved(cx: &mut TestAppContext) {
+    use glint_core::queue::{JobState, JobView};
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    h.task(cx, |e, cx| e.run_find("txt", &Wider::default(), cx));
+    assert_eq!(h.names(cx), ["deep.txt", "one.txt", "two.txt"]);
+    let job = |state: JobState| {
+        vec![JobView {
+            id: 1,
+            kind: JobKind::Move,
+            sources: ["sub", "one.txt", "two.txt"]
+                .map(|name| format!("C:\\a\\{name}"))
+                .into(),
+            dest: "C:\\b".into(),
+            state,
+            ..JobView::default()
+        }]
+    };
+    Harness::queue_says(cx, job(JobState::Copying));
+    h.disk.folder("C:\\a", vec![file("C:\\a", "two.txt", 200, 20)]);
+    h.disk.remove("C:\\a\\sub");
+    Harness::queue_says(cx, job(JobState::Done));
+    assert_eq!(h.names(cx), ["two.txt"], "it was skipped");
 }
 
 /// A move the queue won't take moves nothing: the basket keeps what it holds. It was emptied all the same.
@@ -573,6 +767,61 @@ fn the_baskets_batch_rename_opens_with_what_it_holds_and_an_empty_basket_opens_n
         "C:\\a\\one.txt".into(),
         "C:\\b\\b1.txt".into()
     ])));
+}
+
+/// Every file goes into every folder, but not into the one that it is in, nor a folder into itself.
+#[gpui_kit::test]
+fn a_paste_into_each_folder_copies_all_into_every_one_as_one_step(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let folders = ["C:\\a\\sub", "C:\\c"].map(PathBuf::from);
+    h.task(cx, |e, cx| e.paste_into_each(&folders, cx));
+    assert_eq!(h.said(), [OpNotice::NoFilesOnClipboard]);
+
+    let cut = ["C:\\a\\one.txt", "C:\\a\\sub\\deep.txt", "C:\\c"];
+    h.disk.set_clipboard(&cut, ClipboardMode::Cut);
+    let before = ["C:\\a\\sub", "C:\\c"].map(|folder| h.disk.names(folder));
+    h.task(cx, |e, cx| e.paste_into_each(&folders, cx));
+    let mut made = before.clone();
+    made[0].extend(["one.txt", "c"].map(String::from));
+    made[1].extend(["one.txt", "deep.txt"].map(String::from));
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    let there = || ["C:\\a\\sub", "C:\\c"].map(|folder| sorted(h.disk.names(folder)));
+    assert_eq!(there(), made.map(sorted));
+    assert!(cut.iter().all(|path| h.disk.exists(path)), "copies, though it was cut");
+    assert!(h.disk.clipboard().is_some(), "it can still be moved somewhere");
+    let Some((undo, UndoWhat::Copy(4))) = h.next_undo(cx) else {
+        panic!("{:?}", h.next_undo(cx));
+    };
+    assert!(h.said().contains(&OpNotice::CopiedIntoEach { count: 4, undo }));
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert_eq!(there(), before.map(sorted));
+}
+
+#[gpui_kit::test]
+fn a_paste_into_each_folder_takes_files_that_have_no_path_and_lets_windows_say_why_not(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let folders = ["C:\\a\\sub", "C:\\c"].map(PathBuf::from);
+    h.disk.promise_files(&["mail.pdf"]);
+    h.task(cx, |e, cx| e.paste_into_each(&folders, cx));
+    assert!(h.disk.exists("C:\\a\\sub\\mail.pdf") && h.disk.exists("C:\\c\\mail.pdf"));
+    assert_eq!(h.disk.unstaged().len(), 1, "what they were written to first is gone");
+
+    // The folder that it is in can't go into one: Windows is asked all the same, as it says why.
+    h.disk.set_clipboard(&["C:\\a"], ClipboardMode::Copy);
+    h.disk
+        .fail_next("The destination folder is a subfolder of the source folder");
+    h.task(cx, |e, cx| e.paste_into_each(&["C:\\a\\sub".into()], cx));
+    assert!(
+        matches!(h.said().last(), Some(OpNotice::Failed { what: Failing::Paste, message })
+        if message.contains("subfolder of the source"))
+    );
 }
 
 #[gpui_kit::test]
@@ -705,6 +954,18 @@ fn paste_queued_adds_the_clipboard_to_the_copy_queue_and_a_cut_empties_it(cx: &m
     assert_eq!(h.disk.queued()[1].2, Path::new("C:\\c"));
     assert_eq!(h.disk.clipboard(), None);
 
+    // A copy beside its original is Windows' own, which gives it another name.
+    h.disk.set_clipboard(&["C:\\b\\b1.txt"], ClipboardMode::Copy);
+    h.task(cx, |e, cx| e.paste_queued(None, cx));
+    assert_eq!(h.disk.queued().len(), 2);
+    assert_eq!(h.selected(cx), ["b1 - Copy.txt"]);
+
+    // Bug: a cut one went to the queue all the same, which deleted an empty folder there.
+    h.disk.set_clipboard(&["C:\\b\\b1.txt"], ClipboardMode::Cut);
+    h.task(cx, |e, cx| e.paste_queued(None, cx));
+    assert_eq!(h.disk.queued().len(), 2);
+    assert!(h.disk.exists("C:\\b\\b1.txt"));
+
     // Settings → verify copies is passed on.
     cx.update(|cx| crate::state::update(cx, |s| s.file_ops.verify_copies = false));
     h.disk.set_clipboard(&["C:\\a\\one.txt"], ClipboardMode::Copy);
@@ -771,8 +1032,10 @@ fn with_the_copy_queue_on_settings_send_pastes_and_drops_to_the_queue(cx: &mut T
     let h = harness(cx);
     cx.update(|cx| crate::state::update(cx, |s| s.file_ops.copy_queue = true));
     assert!(h.go(cx, "C:\\b"));
+    h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\b\\b1.txt")), cx));
     h.disk.set_clipboard(&["C:\\a\\one.txt"], ClipboardMode::Cut);
     h.task(cx, |e, cx| e.paste(None, cx));
+    assert_eq!(h.selected(cx), ["b1.txt"], "nothing has arrived yet");
     assert_eq!(h.disk.queued().len(), 1);
     assert_eq!(h.disk.queued()[0].0, JobKind::Move);
     assert_eq!(h.disk.ops(), []);
@@ -849,7 +1112,7 @@ fn a_finished_queue_job_counts_items_that_left_their_marks_apart(cx: &mut TestAp
         vec![JobView {
             id,
             kind: JobKind::Move,
-            sources: vec!["C:\\a\\one.txt".into(), "C:\\a\\two.txt".into()],
+            sources: ["C:\\a\\one.txt".to_owned(), "C:\\a\\two.txt".to_owned()].into(),
             dest: "C:\\b".into(),
             state,
             errors,
@@ -910,7 +1173,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
         vec![JobView {
             id: 7,
             kind: JobKind::Copy,
-            sources: vec!["C:\\a\\one.txt".into(), "C:\\a\\two.txt".into()],
+            sources: ["C:\\a\\one.txt".to_owned(), "C:\\a\\two.txt".to_owned()].into(),
             dest: "C:\\b".into(),
             state,
             errors: vec![Failure {
@@ -918,6 +1181,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
                 kind: FailureKind::NotDone,
                 error: "Access is denied".into(),
             }],
+            left_out: 1,
             made: vec![Made {
                 from: "C:\\a\\one.txt".into(),
                 to: "C:\\b\\one.txt".into(),
@@ -929,7 +1193,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
         vec![JobView {
             id: 8,
             kind: JobKind::Move,
-            sources: vec!["C:\\a\\two.txt".into()],
+            sources: ["C:\\a\\two.txt".to_owned()].into(),
             dest: "C:\\b".into(),
             state,
             made,
@@ -954,7 +1218,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
     Harness::queue_says(cx, job(JobState::Done));
     assert!(h.said().iter().any(|n| matches!(
         n,
-        OpNotice::Copied { count: 1, dest, undo: Some(_) } if dest == "C:\\b"
+        OpNotice::Partly { did: (JobKind::Copy, 1), of: 2, dest, .. } if dest == "C:\\b"
     )));
     assert!(h.said().contains(&OpNotice::QueueErrors {
         kind: JobKind::Copy,
@@ -967,6 +1231,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
         ["b1.txt", "one.txt"],
         "the folder it went into is read again"
     );
+    assert_eq!(h.selected(cx), ["one.txt"], "nothing else was selected");
     assert_eq!(h.next_undo(cx).map(|(_, what)| what), Some(UndoWhat::Copy(1)));
 
     // Told again (the queue repeats every job in each event): nothing new happens.
@@ -980,6 +1245,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
     assert_eq!(h.names(cx), ["b1.txt"]);
 
     // A finished move can be taken back.
+    h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\b\\b1.txt")), cx));
     Harness::queue_says(cx, moving(JobState::Copying, Vec::new()));
     h.disk.folder(
         "C:\\b",
@@ -999,6 +1265,7 @@ fn a_finished_queue_job_offers_undo_reports_errors_and_reads_the_folder_again(cx
     );
     assert!(h.said().iter().any(|n| matches!(n, OpNotice::Moved { count: 1, .. })));
     assert_eq!(h.next_undo(cx).map(|(_, what)| what), Some(UndoWhat::Move(1)));
+    assert_eq!(h.selected(cx), ["b1.txt"], "what was selected meanwhile stays so");
     h.task(cx, |e, cx| e.undo(None, cx));
     assert!(matches!(h.disk.ops().last(), Some(FileOp::MoveBack { items })
         if items.len() == 1 && items[0].folder == Path::new("C:\\a") && items[0].name == "two.txt"));
@@ -1076,10 +1343,9 @@ fn a_delete_that_ends_while_another_folder_opens_leaves_the_tab_there(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn deleting_for_good_asks_windows_when_settings_say_and_offers_no_undo(cx: &mut TestAppContext) {
+fn deleting_for_good_asks_and_offers_no_undo(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let h = harness(cx);
-    cx.update(|cx| crate::state::update(cx, |s| s.file_ops.confirm_delete = true));
     assert!(h.go(cx, "C:\\a"));
     h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\a\\two.txt")), cx));
     h.task(cx, |e, cx| {
@@ -1102,6 +1368,28 @@ fn deleting_for_good_asks_windows_when_settings_say_and_offers_no_undo(cx: &mut 
     );
     assert_eq!(h.next_undo(cx), None);
     assert!(!h.said().iter().any(|n| matches!(n, OpNotice::Recycled { .. })));
+}
+
+#[gpui_kit::test]
+fn each_way_to_delete_asks_as_its_own_setting_says(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let asked = |cx: &mut TestAppContext, path: &str, how| {
+        h.task(cx, |e, cx| e.delete_paths(vec![path.into()], how, None, cx));
+        match h.disk.ops().last() {
+            Some(FileOp::Delete { confirm, .. }) => *confirm,
+            other => panic!("{other:?}"),
+        }
+    };
+    cx.update(|cx| {
+        crate::state::update(cx, |s| {
+            s.file_ops.confirm_delete = true;
+            s.for_good.confirm = false;
+        });
+    });
+    assert_eq!(asked(cx, "C:\\a\\one.txt", Deleting::ForGood), Confirmation::Skip);
+    assert_eq!(asked(cx, "C:\\a\\two.txt", Deleting::ToRecycleBin), Confirmation::Ask);
 }
 
 #[gpui_kit::test]
@@ -1176,6 +1464,10 @@ fn a_searchs_results_lose_what_went_and_keep_what_was_too_big_for_the_recycle_bi
     assert!(h.go(cx, "C:\\a"));
     h.task(cx, |e, cx| e.run_find("t", &Wider::default(), cx));
     assert_eq!(h.names(cx), ["deep.txt", "one.txt", "two.txt"]);
+    h.run(cx, |e, cx| {
+        e.select_only(Some(Path::new("C:\\a\\one.txt")), cx);
+        e.toggle_selected(Path::new("C:\\a\\two.txt"), cx);
+    });
     h.task(cx, |e, cx| {
         e.delete_paths(
             vec!["C:\\a\\one.txt".into(), "C:\\a\\two.txt".into()],
@@ -1455,6 +1747,9 @@ fn a_drop_does_something_only_outside_the_items_folder_and_above_its_destination
     assert!(!drops("C:\\a", "C:\\a\\sub"));
     assert!(drops("C:\\ab", "C:\\a\\sub"));
     assert!(drops("D:\\photos", "C:\\"));
+    // The top of a drive, and what is further down in the destination.
+    assert!(!drops("C:\\x.txt", "C:\\"));
+    assert!(drops("C:\\a\\sub\\x.txt", "C:\\a") && drops("C:\\a\\sub\\x.txt", "C:\\"));
     // Into a share, and not in among them.
     assert!(drops("C:\\a\\x.txt", "\\\\nas\\photos") && !drops("C:\\a\\x.txt", "\\\\nas"));
     // A name with an unpaired surrogate is compared unit for unit.
@@ -1465,27 +1760,28 @@ fn a_drop_does_something_only_outside_the_items_folder_and_above_its_destination
 }
 
 #[gpui_kit::test]
-fn a_drop_on_another_folder_says_it_copied_and_a_drop_on_the_recycle_bin_recycles(cx: &mut TestAppContext) {
+fn a_drop_on_another_folder_says_once_that_it_copied_and_a_drop_on_the_recycle_bin_recycles(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let h = harness(cx);
     assert!(h.go(cx, "C:\\b"));
+    let copied = |h: &Harness| {
+        let said = h.said().into_iter();
+        said.filter(|n| matches!(n, OpNotice::Copied { dest, .. } if dest == "C:\\c"))
+            .count()
+    };
     // The folder isn't on screen: it can only be said.
     h.task(cx, |_, cx| {
         Explorer::drop_files(vec!["C:\\a\\one.txt".into()], Path::new("C:\\c"), DropAction::Copy, cx)
     });
     assert!(h.disk.exists("C:\\c\\one.txt"));
-    let copied: Vec<_> = h
-        .said()
-        .into_iter()
-        .filter(|n| matches!(n, OpNotice::Copied { dest, .. } if dest == "C:\\c"))
-        .collect();
-    assert_eq!(
-        copied.len(),
-        2,
-        "Windows' copy offers Undo, and the drop says it too, as the web app did"
-    );
-    assert!(matches!(copied[1], OpNotice::Copied { undo: None, .. }));
+    assert_eq!(copied(&h), 1);
     assert_eq!(h.names(cx), ["b1.txt"], "this tab isn't showing it");
+    // The copy queue says it once it has copied, not when it is asked to.
+    cx.update(|cx| crate::state::update(cx, |s| s.file_ops.copy_queue = true));
+    h.task(cx, |_, cx| {
+        Explorer::drop_files(vec!["C:\\a\\two.txt".into()], Path::new("C:\\c"), DropAction::Copy, cx)
+    });
+    assert_eq!((h.disk.queued().len(), copied(&h)), (1, 1));
 
     // On the Recycle Bin: recycled, with Windows asking where Settings say.
     h.task(cx, |_, cx| {
@@ -1527,6 +1823,28 @@ fn two_panes(h: &Harness, cx: &mut TestAppContext) {
     h.run(cx, |e, cx| e.focus_pane(0, cx));
 }
 
+/// Going through a folder and moving some of it away is one key after the other: the next arrow goes on from there.
+#[gpui_kit::test]
+fn the_keyboard_stays_where_what_was_moved_away_was(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    two_panes(&h, cx);
+    let at = |cx: &TestAppContext| {
+        let focus = h.read(cx, |e| Some(e.active_tab()?.selection.focus()?.to_path_buf()));
+        focus.map(|path| into_text(path.file_name().unwrap()))
+    };
+    assert_eq!(h.names(cx), ["sub", "one.txt", "two.txt", "تقرير.pdf"]);
+    for (moved, next) in [("one.txt", "two.txt"), ("تقرير.pdf", "two.txt"), ("two.txt", "sub")] {
+        h.run(cx, |e, cx| e.select_only(Some(&Path::new("C:\\a").join(moved)), cx));
+        h.task(cx, |e, cx| e.copy_to_other_pane(JobKind::Move, None, cx));
+        assert!(!h.names(cx).contains(&moved.into()));
+        assert_eq!((at(cx).as_deref(), h.selected(cx)), (Some(next), vec![]), "{moved}");
+        // Also once the folder was read again for something else.
+        changed_on_disk(cx, "C:\\a");
+        assert_eq!((at(cx).as_deref(), h.selected(cx)), (Some(next), vec![]), "{moved}");
+    }
+}
+
 #[gpui_kit::test]
 fn copying_to_the_other_pane_copies_the_selection_and_shows_it_there(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1548,12 +1866,67 @@ fn copying_to_the_other_pane_copies_the_selection_and_shows_it_there(cx: &mut Te
     });
     assert!(h.disk.exists("C:\\b\\two.txt") && !h.disk.exists("C:\\a\\two.txt"));
     assert_eq!(h.names(cx), ["sub", "one.txt", "تقرير.pdf"]);
-    // An item already in that folder isn't copied onto itself.
+    // An item already in that folder isn't copied onto itself, which is said.
     let before = h.disk.ops().len();
     h.task(cx, |e, cx| {
         e.copy_to_other_pane(JobKind::Copy, Some(vec!["C:\\b\\b1.txt".into()]), cx)
     });
     assert_eq!(h.disk.ops().len(), before);
+    assert_eq!(h.said().last(), Some(&OpNotice::OtherPane(OtherPane::Same)));
+    // The folder that is open there isn't in itself.
+    h.task(cx, |e, cx| {
+        e.copy_to_other_pane(JobKind::Copy, Some(vec!["C:\\b".into()]), cx)
+    });
+    assert_eq!(h.disk.ops().len(), before);
+    let said = OpNotice::Failed {
+        what: Failing::CopyOrMove {
+            kind: JobKind::Copy,
+            count: 1,
+        },
+        message: "“C:\\b” can't go into itself".into(),
+    };
+    assert_eq!(h.said().last(), Some(&said));
+}
+
+#[gpui_kit::test]
+fn a_selected_item_that_the_filter_hides_is_neither_moved_nor_renamed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    two_panes(&h, cx);
+    let [one, two] = ["C:\\a\\one.txt", "C:\\a\\two.txt"].map(Path::new);
+    h.run(cx, |e, cx| {
+        e.select_only(Some(one), cx);
+        e.toggle_selected(two, cx);
+        e.set_filter("one", None, cx);
+    });
+    h.run(cx, |e, cx| e.begin_rename(None, cx));
+    assert_eq!(h.renaming(cx).as_deref(), Some(one));
+    h.run(cx, |e, cx| {
+        e.cancel_rename(cx);
+        e.toggle_selected(two, cx);
+    });
+    h.task(cx, |e, cx| e.copy_to_other_pane(JobKind::Move, None, cx));
+    assert!(h.disk.exists("C:\\b\\one.txt") && h.disk.exists("C:\\a\\two.txt"));
+}
+
+#[gpui_kit::test]
+fn a_copy_that_ends_leaves_the_other_pane_in_the_folder_it_went_on_to(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    two_panes(&h, cx);
+    let ops = h.disk.hold_ops();
+    let one = Some(vec!["C:\\a\\one.txt".into()]);
+    let copying = h
+        .explorer
+        .update(cx, |e, cx| e.copy_to_other_pane(JobKind::Copy, one, cx));
+    cx.run_until_parked();
+    h.run(cx, |e, cx| e.focus_pane(1, cx));
+    assert!(h.go(cx, "C:\\c"));
+    ops.close();
+    cx.foreground_executor().block_test(copying);
+    cx.run_until_parked();
+    assert!(h.disk.exists("C:\\b\\one.txt"));
+    assert_eq!(h.path(cx), "C:\\c");
 }
 
 #[gpui_kit::test]
@@ -1651,6 +2024,38 @@ fn f2_renames_the_focused_item_and_enter_commits_the_new_name(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_better_name_comes_of_what_the_file_says_unless_it_is_taken_or_only_online(cx: &mut TestAppContext) {
+    use glint_model::better_names::{Origin, Told};
+    use glint_model::entries::attr;
+    let _guard = testing::lock();
+    let h = harness(cx);
+    let names = ["scan0001.pdf", "scan0002.pdf", "The plan.pdf"];
+    let mut online = file("C:\\x", "scan0003.pdf", 5, 0);
+    online.attrs |= attr::RECALL_ON_DATA_ACCESS;
+    let files = names.map(|name| file("C:\\x", name, 5, 0));
+    let others = [online, folder("C:\\x", "my%20things")];
+    h.disk.folder("C:\\x", files.into_iter().chain(others).collect());
+    let says = |name: &str, title: &str| {
+        let names = vec![(title.to_owned(), Origin::Text)];
+        h.disk.on_told(format!("C:\\x\\{name}"), Told { names, taken: None });
+    };
+    says("scan0001.pdf", "Minutes: May");
+    says("scan0002.pdf", "the plan");
+    says("scan0003.pdf", "Not here");
+    assert!(h.go(cx, "C:\\x"));
+    let mut better = |name: &str| {
+        let path = Path::new("C:\\x").join(name);
+        let ideas = h.task(cx, |e, cx| e.better_names(e.active_tab_id(), &path, cx));
+        Vec::from_iter(ideas.into_iter().map(|idea| idea.name))
+    };
+    assert_eq!(better("scan0001.pdf"), ["Minutes - May.pdf"]);
+    assert_eq!(better("scan0002.pdf"), [""; 0], "another file is called that");
+    assert_eq!(better("scan0003.pdf"), [""; 0], "it would have to be downloaded");
+    assert_eq!(better("my%20things"), ["my things"]);
+    assert_eq!(better("gone.pdf"), [""; 0]);
+}
+
+#[gpui_kit::test]
 fn renaming_to_nothing_the_same_name_or_a_bad_one_renames_nothing(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let h = harness(cx);
@@ -1658,20 +2063,31 @@ fn renaming_to_nothing_the_same_name_or_a_bad_one_renames_nothing(cx: &mut TestA
     for typed in ["", "  ", "one.txt", "one.txt . ", "a/b", "what?"] {
         h.run(cx, |e, cx| e.begin_rename(Some(Path::new("C:\\a\\one.txt")), cx));
         assert_eq!(h.renaming(cx).as_deref(), Some(Path::new("C:\\a\\one.txt")));
-        let renamed = h.task(cx, |e, cx| e.commit_rename(typed, cx));
-        assert!(!renamed, "{typed:?}");
-        assert_eq!(h.renaming(cx), None, "the box closes whatever comes of it");
+        let closed = h.task(cx, |e, cx| e.commit_rename(typed, cx));
+        assert_eq!(closed, h.renaming(cx).is_none(), "{typed:?}");
+        assert_eq!(
+            closed,
+            !typed.contains(['/', '?']),
+            "a bad name stays in the box: {typed:?}"
+        );
     }
     assert_eq!(h.said(), [OpNotice::InvalidName, OpNotice::InvalidName]);
     assert_eq!(h.disk.ops(), []);
-    // A name that's taken is Windows' to refuse, and is told.
+    // A name that's taken is the engine's to refuse, and is told. The box stays for another one.
     h.run(cx, |e, cx| e.begin_rename(Some(Path::new("C:\\a\\one.txt")), cx));
     assert!(!h.task(cx, |e, cx| e.commit_rename("two.txt", cx)));
+    assert_eq!(h.renaming(cx).as_deref(), Some(Path::new("C:\\a\\one.txt")));
     assert!(h.said().iter().any(|n| matches!(
         n,
         OpNotice::Failed { what: Failing::Rename { name }, .. } if name == "one.txt"
     )));
     assert!(h.disk.exists("C:\\a\\one.txt"));
+    // Leaving the box closes it, with a bad name in it as well.
+    for typed in ["two.txt", "a/b"] {
+        h.run(cx, |e, cx| e.begin_rename(Some(Path::new("C:\\a\\one.txt")), cx));
+        assert!(!h.task(cx, |e, cx| e.leave_rename_in(e.active_tab_id(), typed, cx)));
+        assert_eq!(h.renaming(cx), None);
+    }
     // With no box open there is nothing to commit.
     assert!(!h.task(cx, |e, cx| e.commit_rename("x.txt", cx)));
 }
@@ -1687,7 +2103,7 @@ fn a_folder_whose_name_ends_in_a_space_or_a_dot_is_renamed_only_to_another_name(
     for (name, new) in [("foo ", "space"), ("foo.", "dot")] {
         let path = Path::new("C:\\b").join(name);
         h.run(cx, |e, cx| e.begin_rename(Some(&path), cx));
-        assert!(!h.task(cx, |e, cx| e.commit_rename(name, cx)));
+        assert!(h.task(cx, |e, cx| e.commit_rename(name, cx)));
         assert_eq!(h.renaming(cx), None);
         assert_eq!(h.disk.ops().len(), usize::from(name == "foo."), "nothing to rename");
         h.run(cx, |e, cx| e.begin_rename(Some(&path), cx));
@@ -1858,6 +2274,28 @@ fn a_tab_rename_that_fails_stays_in_place_and_does_not_move_on(cx: &mut TestAppC
     assert_eq!(h.renaming(cx).as_deref(), Some(Path::new("C:\\a\\two.txt")));
 }
 
+/// The folder is read again under the new name before the box goes on to the next item. What is typed while the box is
+/// closed would go to the list.
+#[gpui_kit::test]
+fn the_box_stays_open_until_a_tab_rename_goes_on_to_the_next_item(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    h.run(cx, |e, cx| e.begin_rename(Some(Path::new("C:\\a\\one.txt")), cx));
+    let open = Rc::new(RefCell::new(Vec::new()));
+    let _watching = cx.update(|cx| {
+        let open = open.clone();
+        cx.observe(&h.explorer, move |e, cx| {
+            let tab = e.read(cx).active_tab().expect("a tab");
+            open.borrow_mut().push(tab.renaming.is_some());
+        })
+    });
+    assert!(step(&h, cx, "uno.txt", RenameStep::Next));
+    assert_eq!(h.renaming(cx).as_deref(), Some(Path::new("C:\\a\\two.txt")));
+    let open = open.borrow();
+    assert!(!open.is_empty() && !open.contains(&false), "{open:?}");
+}
+
 #[gpui_kit::test]
 fn escape_while_a_tab_rename_runs_leaves_the_box_closed(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1878,6 +2316,52 @@ fn escape_while_a_tab_rename_runs_leaves_the_box_closed(cx: &mut TestAppContext)
     assert_eq!(h.renaming(cx), None);
 }
 
+/// The item can go while its box is open: another program deletes it, or an older notice's Undo takes it back. A box with
+/// no item would have the keyboard still, and nobody would see it.
+#[gpui_kit::test]
+fn the_box_closes_once_its_item_is_gone_from_the_folder(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    h.run(cx, |e, cx| e.begin_rename(Some(Path::new("C:\\a\\one.txt")), cx));
+    assert!(h.task(cx, |e, cx| e.commit_rename("uno.txt", cx)));
+    let renamed = Some(PathBuf::from("C:\\a\\uno.txt"));
+    h.run(cx, |e, cx| e.begin_rename(renamed.as_deref(), cx));
+    h.task(cx, |e, cx| e.reload(None, cx));
+    assert_eq!(h.renaming(cx), renamed, "it is there when the folder is read again");
+    let undo = h.last_undo();
+    h.task(cx, |e, cx| e.undo(undo, cx));
+    assert!(h.disk.exists("C:\\a\\one.txt"));
+    assert_eq!(h.renaming(cx), None);
+
+    // The folder's listing says nothing of an item deeper down, which the disk usage map shows.
+    let deep = Some(PathBuf::from("C:\\a\\sub\\deep.txt"));
+    h.run(cx, |e, cx| e.begin_rename(deep.as_deref(), cx));
+    h.task(cx, |e, cx| e.reload(None, cx));
+    assert_eq!(h.renaming(cx), deep);
+}
+
+#[gpui_kit::test]
+fn a_rename_that_ends_leaves_a_box_opened_since_as_it_is(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let two = Path::new("C:\\a\\two.txt");
+    // One that works, and one whose name is taken.
+    for (from, to) in [("one.txt", "uno.txt"), ("uno.txt", "sub")] {
+        let from = Path::new("C:\\a").join(from);
+        h.run(cx, |e, cx| e.begin_rename(Some(&from), cx));
+        let running = h.explorer.update(cx, |e, cx| e.commit_rename(to, cx));
+        h.explorer.update(cx, |e, cx| e.begin_rename(Some(two), cx));
+        assert!(!h.read(cx, |e| e.rename_busy(e.active_tab_id())));
+        cx.foreground_executor().block_test(running);
+        cx.run_until_parked();
+        assert_eq!(h.renaming(cx).as_deref(), Some(two), "after {to}");
+        h.run(cx, Explorer::cancel_rename);
+    }
+    assert!(h.disk.exists("C:\\a\\uno.txt"));
+}
+
 #[gpui_kit::test]
 fn the_recycle_bin_cant_be_renamed_in(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1891,6 +2375,38 @@ fn the_recycle_bin_cant_be_renamed_in(cx: &mut TestAppContext) {
     h.run(cx, |e, cx| e.begin_rename(Some(&bin_path), cx));
     assert_eq!(h.renaming(cx), None);
     assert!(h.notices().contains(&Notice::InRecycleBin));
+}
+
+#[gpui_kit::test]
+fn a_second_click_renames_the_only_item_selected_and_is_silent_where_nothing_can_be(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    let one = Path::new("C:\\a\\one.txt");
+    let clicked = |cx: &mut TestAppContext, path: &Path| {
+        h.run(cx, |e, cx| e.rename_clicked(0, path, cx));
+        h.renaming(cx)
+    };
+    assert!(h.go(cx, "C:\\a"));
+    assert_eq!(clicked(cx, one), None, "it isn't selected");
+    h.run(cx, |e, cx| e.select_only(Some(one), cx));
+    assert_eq!(clicked(cx, one).as_deref(), Some(one));
+    h.run(cx, Explorer::cancel_rename);
+    h.run(cx, |e, cx| e.toggle_selected(Path::new("C:\\a\\two.txt"), cx));
+    assert_eq!(clicked(cx, one), None, "another one is selected too");
+
+    let (nas, pack) = ("\\\\nas", "C:\\a\\pack.zip");
+    h.disk.folder(nas, vec![folder(nas, "photos")]);
+    h.disk.archive_folder(pack, pack, vec![file(pack, "readme.txt", 1, 1)]);
+    h.task(cx, |e, cx| {
+        e.delete_paths(vec!["C:\\a\\one.txt".into()], Deleting::ToRecycleBin, None, cx)
+    });
+    for place in [nas, pack, glint_model::paths::RECYCLE_BIN] {
+        assert!(h.go(cx, place));
+        let item = h.read(cx, |e| e.active_tab().expect("tab").entries()[0].path.clone());
+        h.run(cx, |e, cx| e.select_only(Some(&item), cx));
+        assert_eq!(clicked(cx, &item), None, "{place}");
+    }
+    assert_eq!(h.notices(), []);
 }
 
 #[gpui_kit::test]
@@ -1924,8 +2440,138 @@ fn a_new_folder_is_made_selected_and_named_in_place(cx: &mut TestAppContext) {
     assert_eq!(h.disk.bin_names(), ["New Text Document.txt"]);
 }
 
-/// Something that makes an item in the open folder and names it in place.
-type Make = fn(&mut Explorer, &mut gpui_kit::Context<Explorer>) -> gpui_kit::Task<()>;
+#[gpui_kit::test]
+fn a_folder_made_over_results_leaves_them_to_whoever_went_on_in_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    h.task(cx, |e, cx| e.run_find("t", &Wider::default(), cx));
+    let making = h.explorer.update(cx, |e, cx| e.new_item(NewItem::Folder, cx));
+    h.explorer
+        .update(cx, |e, cx| e.select_only(Some(Path::new("C:\\a\\sub\\deep.txt")), cx));
+    cx.foreground_executor().block_test(making);
+    cx.run_until_parked();
+    assert!(h.disk.exists("C:\\a\\New folder"));
+    assert!(h.read(cx, |e| e.active_tab().is_some_and(|tab| tab.find.is_some())));
+    assert_eq!(h.selected(cx), ["deep.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_new_folder_named_with_others_in_it_gets_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\c"));
+    h.task(cx, |e, cx| e.new_item(NewItem::Folder, cx));
+    assert!(h.task(cx, |e, cx| e.commit_rename("2024\\Q3\\drafts", cx)));
+    assert_eq!(h.disk.names("C:\\c"), ["2024"]);
+    assert_eq!(h.disk.names("C:\\c\\2024"), ["Q3"]);
+    assert_eq!(h.disk.names("C:\\c\\2024\\Q3"), ["drafts"]);
+    assert_eq!(h.selected(cx), ["2024"]);
+    assert!(matches!(&h.said()[..], [OpNotice::Renamed { to, .. }] if to == "C:\\c\\2024"));
+    // One that has its name already is given another, and no path.
+    h.run(cx, |e, cx| e.begin_rename(None, cx));
+    assert!(!h.task(cx, |e, cx| e.commit_rename("2025\\Q3", cx)));
+    assert_eq!(h.said().last(), Some(&OpNotice::InvalidName));
+    h.run(cx, Explorer::cancel_rename);
+    // Undo takes its name back, and then all of it.
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert_eq!(h.disk.names("C:\\c"), ["New folder"]);
+    h.task(cx, |e, cx| e.undo(None, cx));
+    assert_eq!(h.disk.names("C:\\c"), Vec::<String>::new());
+    assert_eq!(h.disk.bin_names(), ["New folder"]);
+    // One that keeps the name it was made with.
+    h.task(cx, |e, cx| e.new_item(NewItem::Folder, cx));
+    assert!(h.task(cx, |e, cx| e.commit_rename("New folder\\Q3", cx)));
+    assert_eq!(h.disk.names("C:\\c\\New folder"), ["Q3"]);
+    assert_eq!((h.selected(cx), h.renaming(cx)), (vec!["New folder".to_owned()], None));
+}
+
+/// Something a person does in the open folder, which is read again after it.
+type Operation = fn(&mut Explorer, &mut gpui_kit::Context<Explorer>) -> gpui_kit::Task<()>;
+
+/// A change in `folder` on disk, as core's watcher tells of it.
+fn changed_on_disk(cx: &mut TestAppContext, folder: &str) {
+    cx.update(|cx| crate::core_bridge::emit(cx, crate::core_bridge::CoreEvent::DirChanged(folder.into())));
+    cx.run_until_parked();
+}
+
+/// An operation changes the folder itself, and the watcher tells of it while the folder is read again to select what
+/// the operation did. The read for that change comes after: at once, it would take the place of the one that selects,
+/// and a new folder would get no rename box.
+#[gpui_kit::test]
+fn a_change_on_disk_waits_for_the_read_that_selects_what_an_operation_did(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    let changed_meanwhile = |cx: &mut TestAppContext, operation: Operation| {
+        let gate = h.disk.hold("C:\\a");
+        let operating = h.explorer.update(cx, operation);
+        cx.run_until_parked();
+        changed_on_disk(cx, "C:\\a");
+        let reads = h.disk.listed().len();
+        drop(gate);
+        cx.foreground_executor().block_test(operating);
+        cx.run_until_parked();
+        assert_eq!(h.disk.listed().len(), reads + 2, "the change is read after it");
+    };
+    changed_meanwhile(cx, |e, cx| e.new_item(NewItem::Folder, cx));
+    assert_eq!(h.selected(cx), ["New folder"]);
+    assert_eq!(h.renaming(cx).as_deref(), Some(Path::new("C:\\a\\New folder")));
+    h.run(cx, Explorer::cancel_rename);
+
+    h.disk.set_clipboard(&["C:\\b\\b1.txt"], ClipboardMode::Copy);
+    changed_meanwhile(cx, |e, cx| e.paste(None, cx));
+    assert_eq!(h.selected(cx), ["b1.txt"]);
+
+    h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\a\\one.txt")), cx));
+    changed_meanwhile(cx, |e, cx| {
+        let paths = vec!["C:\\a\\one.txt".into()];
+        e.delete_paths(paths, Deleting::ToRecycleBin, Some("C:\\a\\two.txt".into()), cx)
+    });
+    assert_eq!(h.selected(cx), ["two.txt"], "the next item");
+}
+
+#[gpui_kit::test]
+fn a_change_on_disk_that_waited_is_read_when_the_read_after_an_operation_fails(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\c"));
+    let gate = h.disk.hold("C:\\c");
+    let making = h.explorer.update(cx, |e, cx| e.new_item(NewItem::Folder, cx));
+    cx.run_until_parked();
+    changed_on_disk(cx, "C:\\c");
+    h.disk.fail_listing("C:\\c", ListKind::Other, "The device is not ready");
+    // One read goes on, and fails. The next one waits here.
+    gate.try_send(()).unwrap();
+    cx.foreground_executor().block_test(making);
+    cx.run_until_parked();
+    assert_eq!((h.names(cx).len(), h.renaming(cx)), (0, None));
+    h.disk.folder("C:\\c", vec![file("C:\\c", "new.txt", 1, 1)]);
+    drop(gate);
+    cx.run_until_parked();
+    assert_eq!(h.names(cx), ["new.txt"]);
+}
+
+/// A place that shows at once overtakes the read that selects: a change on disk doesn't go on waiting for that read.
+#[gpui_kit::test]
+fn a_change_on_disk_waits_no_more_once_the_person_went_back_to_a_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    h.task(cx, |e, cx| e.run_find("one", &Wider::default(), cx));
+    h.run(cx, |e, cx| e.go_back(cx).detach());
+    let gate = h.disk.hold("C:\\a");
+    let making = h.run(cx, |e, cx| e.new_item(NewItem::Folder, cx));
+    h.run(cx, |e, cx| e.go_forward(cx).detach());
+    assert_eq!(h.names(cx), ["one.txt"]);
+    h.run(cx, |e, cx| e.go_back(cx).detach());
+    drop(gate);
+    cx.foreground_executor().block_test(making);
+    cx.run_until_parked();
+    let read = h.disk.listed().len();
+    changed_on_disk(cx, "C:\\a");
+    assert_eq!(h.disk.listed().len(), read + 1);
+}
 
 /// The folder is read again before a new item is named in place. A person who moved on meanwhile gets no rename box on
 /// what they turned to: not for a new folder, a file pasted from the clipboard, or an archive made.
@@ -1934,7 +2580,7 @@ fn a_person_who_moved_on_while_the_folder_was_read_gets_no_rename_box(cx: &mut T
     let _guard = testing::lock();
     let h = harness(cx);
     h.disk.set_paste_file(Some("Pasted text 2026-11-10.txt"));
-    let makes: [Make; 3] = [
+    let makes: [Operation; 3] = [
         |e, cx| e.new_item(NewItem::Folder, cx),
         |e, cx| e.paste(None, cx),
         |e, cx| e.compress(vec!["C:\\c\\New folder".into()], CompressFormat::Zip, None, cx),
@@ -1944,7 +2590,8 @@ fn a_person_who_moved_on_while_the_folder_was_read_gets_no_rename_box(cx: &mut T
         let gate = h.disk.hold("C:\\c");
         let making = h.explorer.update(cx, make);
         cx.run_until_parked();
-        // While C:\c is read again, the person opens C:\b and picks its file.
+        // While C:\c is read again and changes once more, the person opens C:\b and picks its file.
+        changed_on_disk(cx, "C:\\c");
         assert!(h.go(cx, "C:\\b"));
         h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\b\\b1.txt")), cx));
         drop(gate);
@@ -1957,6 +2604,110 @@ fn a_person_who_moved_on_while_the_folder_was_read_gets_no_rename_box(cx: &mut T
         h.disk.names("C:\\c"),
         ["New folder", "New folder.zip", "Pasted text 2026-11-10.txt"]
     );
+}
+
+/// Work that takes a while ends in a folder where somebody has gone on to another item since, and is naming it.
+#[gpui_kit::test]
+fn what_an_operation_made_takes_nobody_from_the_item_they_went_on_to(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    h.disk.set_paste_file(Some("Pasted.png"));
+    let (one, two) = (Path::new("C:\\a\\one.txt"), Path::new("C:\\a\\two.txt"));
+    assert!(h.go(cx, "C:\\a"));
+    let pdf = vec![PathBuf::from("C:\\a\\تقرير.pdf")];
+    h.task(cx, |e, cx| e.delete_paths(pdf, Deleting::ToRecycleBin, None, cx));
+    let works: [(Operation, &str); 4] = [
+        (|e, cx| e.undo(None, cx), "تقرير.pdf"),
+        (
+            |_, cx| Explorer::drop_files(vec!["C:\\b\\b1.txt".into()], Path::new("C:\\a"), DropAction::Copy, cx),
+            "b1.txt",
+        ),
+        (|e, cx| e.paste(None, cx), "Pasted.png"),
+        (
+            |e, cx| e.compress(vec!["C:\\a\\one.txt".into()], CompressFormat::Zip, None, cx),
+            "one.zip",
+        ),
+    ];
+    for (work, made) in works {
+        h.run(cx, |e, cx| e.select_only(Some(one), cx));
+        let gate = h.disk.hold("C:\\a");
+        let working = h.explorer.update(cx, work);
+        cx.run_until_parked();
+        h.run(cx, |e, cx| e.begin_rename(Some(two), cx));
+        drop(gate);
+        cx.foreground_executor().block_test(working);
+        cx.run_until_parked();
+        assert!(h.names(cx).iter().any(|name| name == made), "{made}");
+        assert_eq!(h.selected(cx), ["two.txt"], "{made}");
+        assert_eq!(h.renaming(cx).as_deref(), Some(two), "{made}");
+        h.run(cx, Explorer::cancel_rename);
+    }
+    let pasted = OpNotice::PastedInto {
+        made: "C:\\a\\Pasted.png".into(),
+        dest: "C:\\a".into(),
+    };
+    assert!(h.said().contains(&pasted), "it is told instead");
+}
+
+/// A click on another file ends a rename: that file stays selected, in a folder and among a search's results.
+#[gpui_kit::test]
+fn a_rename_that_was_left_for_another_item_leaves_that_selected(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    let (one, two) = (Path::new("C:\\a\\one.txt"), Path::new("C:\\a\\two.txt"));
+    for searched in [false, true] {
+        assert!(h.go(cx, "C:\\a"));
+        if searched {
+            h.task(cx, |e, cx| e.run_find("txt", &Wider::default(), cx));
+        }
+        h.run(cx, |e, cx| e.begin_rename(Some(one), cx));
+        h.run(cx, |e, cx| e.select_only(Some(two), cx));
+        assert!(h.task(cx, |e, cx| e.leave_rename_in(e.active_tab_id(), "1.txt", cx)));
+        assert_eq!(h.selected(cx), ["two.txt"], "searched: {searched}");
+        assert!(h.names(cx).contains(&"1.txt".into()));
+        // Enter leaves the keyboard on the renamed file.
+        h.run(cx, |e, cx| e.begin_rename(Some(Path::new("C:\\a\\1.txt")), cx));
+        assert!(h.task(cx, |e, cx| e.commit_rename("one.txt", cx)));
+        assert_eq!(h.selected(cx), ["one.txt"], "searched: {searched}");
+    }
+}
+
+/// A name box opens on a row, so the filter that hides that row ends, as for a new folder. One that somebody typed meanwhile
+/// stays.
+#[gpui_kit::test]
+fn what_is_named_in_place_ends_the_filter_that_would_hide_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    h.disk.set_paste_file(Some("Pasted.png"));
+    let filter = |cx: &TestAppContext| h.read(cx, |e| e.active_tab().unwrap().filter.clone());
+    assert!(h.go(cx, "C:\\a"));
+    let makes: [(Operation, &str); 2] = [
+        (|e, cx| e.paste(None, cx), "Pasted.png"),
+        (
+            |e, cx| e.compress(vec!["C:\\a\\one.txt".into()], CompressFormat::Zip, None, cx),
+            "one.zip",
+        ),
+    ];
+    for (make, made) in makes {
+        h.run(cx, |e, cx| e.set_filter("two", None, cx));
+        assert_eq!(h.names(cx), ["two.txt"]);
+        h.task(cx, make);
+        assert_eq!(filter(cx), "");
+        assert_eq!(h.renaming(cx), Some(Path::new("C:\\a").join(made)));
+        h.run(cx, Explorer::cancel_rename);
+    }
+    let gate = h.disk.hold_stages();
+    let making = h.explorer.update(cx, |e, cx| {
+        e.compress(vec!["C:\\a\\two.txt".into()], CompressFormat::Zip, None, cx)
+    });
+    cx.run_until_parked();
+    h.run(cx, |e, cx| e.set_filter("sub", None, cx));
+    drop(gate);
+    cx.foreground_executor().block_test(making);
+    cx.run_until_parked();
+    assert!(h.disk.exists("C:\\a\\two.zip"));
+    assert_eq!((filter(cx).as_str(), h.renaming(cx)), ("sub", None));
+    assert_eq!(h.names(cx), ["sub"]);
 }
 
 /// New folder and New file are named in the language shown, as Windows names them there, and a new text file stays
@@ -2330,7 +3081,7 @@ fn undo_takes_back_the_newest_step_first_and_remembers_only_the_newest_fifty(cx:
 }
 
 #[gpui_kit::test]
-fn a_failed_undo_is_told_and_the_step_is_not_kept(cx: &mut TestAppContext) {
+fn a_failed_undo_is_told_and_can_be_tried_again(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let h = harness(cx);
     assert!(h.go(cx, "C:\\b"));
@@ -2338,12 +3089,17 @@ fn a_failed_undo_is_told_and_the_step_is_not_kept(cx: &mut TestAppContext) {
     h.task(cx, |e, cx| e.paste(None, cx));
     h.disk.fail_next("The file is in use");
     h.task(cx, |e, cx| e.undo(None, cx));
+    let step = h.next_undo(cx).map(|(id, _)| id);
+    assert!(step.is_some());
     assert!(h.said().contains(&OpNotice::UndoFailed {
         what: UndoWhat::Copy(1),
-        message: "The file is in use".into()
+        message: "The file is in use".into(),
+        again: step,
     }));
-    assert_eq!(h.next_undo(cx), None);
     assert!(h.disk.exists("C:\\b\\one.txt"));
+    h.task(cx, |e, cx| e.undo(step, cx));
+    assert_eq!(h.next_undo(cx), None);
+    assert!(!h.disk.exists("C:\\b\\one.txt"));
 }
 
 #[gpui_kit::test]
@@ -2418,6 +3174,37 @@ fn quick_work_never_shows_a_toast(cx: &mut TestAppContext) {
             ..
         })
     )));
+}
+
+/// Bug: deleting a file while the copy queue ran took the queue's bar off the taskbar button, and with a paused copy it never
+/// came back.
+#[gpui_kit::test]
+fn work_that_ends_beside_the_copy_queue_leaves_it_the_taskbar_button(cx: &mut TestAppContext) {
+    use glint_core::queue::{JobState, JobView};
+    let _guard = testing::lock();
+    let h = harness(cx);
+    assert!(h.go(cx, "C:\\a"));
+    for (state, path, is_idle) in [
+        (JobState::Paused, "C:\\a\\one.txt", false),
+        (JobState::Done, "C:\\a\\two.txt", true),
+    ] {
+        let job = JobView {
+            id: 7,
+            state,
+            ..JobView::default()
+        };
+        Harness::queue_says(cx, vec![job]);
+        cx.run_until_parked();
+        h.task(cx, |e, cx| {
+            e.delete_paths(vec![path.into()], Deleting::ToRecycleBin, None, cx)
+        });
+        cx.run_until_parked();
+        let ended = h.events().into_iter().rev().find_map(|event| match event {
+            ExplorerEvent::Busy(BusyEvent::Ended { idle, .. }) => Some(idle),
+            _ => None,
+        });
+        assert_eq!(ended, Some(is_idle), "{state:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -2576,6 +3363,7 @@ fn a_file_operation_called_directly_does_what_the_operations_above_do(cx: &mut T
                     folder: "C:\\b".into(),
                     name: "synced.txt".into(),
                 }],
+                by: CopyingInto::Sync,
             },
             cx,
         )
@@ -2613,11 +3401,90 @@ fn a_copy_that_fails_partway_says_what_it_copied_and_offers_undo(cx: &mut TestAp
     assert!(
         h.said()
             .iter()
-            .any(|n| matches!(n, OpNotice::Copied { count: 1, dest, undo: Some(_) } if dest == "C:\\b")),
+            .any(|n| matches!(n, OpNotice::Copied { count: 1, dest, .. } if dest == "C:\\b")),
         "{:?}",
         h.said()
     );
     assert_eq!(h.next_undo(cx).map(|(_, what)| what), Some(UndoWhat::Copy(1)));
+}
+
+/// What takes back an operation is told from what it did: an item that was skipped has nothing to go back.
+#[test]
+fn every_operation_that_left_its_items_somewhere_can_be_taken_back() {
+    let ended = |items: &[(&str, Option<&str>)]| Performed {
+        completed: true,
+        items: items
+            .iter()
+            .map(|(from, to)| ItemResult {
+                from: from.into(),
+                to: to.map(PathBuf::from),
+            })
+            .collect(),
+        uncarried: vec![],
+    };
+    let item = |path: &str, folder: &str, name: &str| MoveItem {
+        path: path.into(),
+        folder: folder.into(),
+        name: name.into(),
+    };
+    let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+
+    let (here, there) = ("C:\\a\\صورة.png", "D:\\b\\صورة.png");
+    let went = ended(&[(here, Some(there)), ("C:\\a\\skipped", None)]);
+    let back = vec![item(there, "C:\\a", "صورة.png")];
+    let (sources, dest) = (paths(&[here, "C:\\a\\skipped"]), PathBuf::from("D:\\b"));
+    let copied = FileOp::Copy {
+        sources: sources.clone(),
+        dest: dest.clone(),
+    };
+    assert_eq!(takes_back(&copied, &went), Some(UndoAction::Recycle(paths(&[there]))));
+    let moved = FileOp::Move { sources, dest };
+    assert_eq!(takes_back(&moved, &went), Some(UndoAction::MoveBack(back)));
+    // Bug: of two folders of one name the first one went back with what had come into it from the second.
+    let (first, second) = (
+        ("C:\\a\\sub", "D:\\b\\sub"),
+        ("C:\\c\\sub\\one.txt", "D:\\b\\sub\\one.txt"),
+    );
+    let back = vec![item(second.1, "C:\\c\\sub", "one.txt"), item(first.1, "C:\\a", "sub")];
+    assert_eq!(
+        takes_back(&moved, &ended(&[(first.0, Some(first.1)), (second.0, Some(second.1))])),
+        Some(UndoAction::MoveBack(back))
+    );
+    // What an undo moved back goes there again: a folder before what came into it after it.
+    let inner = ("D:\\b\\sub\\one.txt", "C:\\c\\sub\\one.txt");
+    let sub = ("D:\\b\\sub", "C:\\a\\sub");
+    let moved_back = FileOp::MoveBack {
+        items: vec![item(inner.0, "C:\\c\\sub", "one.txt"), item(sub.0, "C:\\a", "sub")],
+    };
+    let again = vec![item(sub.1, "D:\\b", "sub"), item(inner.1, "D:\\b\\sub", "one.txt")];
+    assert_eq!(
+        takes_back(&moved_back, &ended(&[(inner.0, Some(inner.1)), (sub.0, Some(sub.1))])),
+        Some(UndoAction::MoveBack(again))
+    );
+
+    // What was restored is recycled again, and what it took the place of comes back after that.
+    let restored = FileOp::Restore {
+        items: vec![item("C:\\bin\\$R1.txt", "C:\\a", "one.txt")],
+        taken: Taken::Replace,
+    };
+    let (came, made_room) = (
+        ("C:\\bin\\$R1.txt", Some("C:\\a\\one.txt")),
+        ("C:\\a\\one.txt", Some("C:\\bin\\$R2.txt")),
+    );
+    let recycled = UndoAction::Recycle(paths(&["C:\\a\\one.txt"]));
+    let replaced = UndoAction::Restore(vec![item("C:\\bin\\$R2.txt", "C:\\a", "one.txt")]);
+    assert_eq!(takes_back(&restored, &ended(&[came])), Some(recycled.clone()));
+    assert_eq!(takes_back(&restored, &ended(&[made_room])), Some(replaced.clone()));
+    assert_eq!(
+        takes_back(&restored, &ended(&[came, made_room])),
+        Some(UndoAction::Sequence(vec![replaced, recycled]))
+    );
+
+    // Nothing was done, or nothing can bring it back.
+    let purged = FileOp::Purge { paths: paths(&[here]) };
+    assert_eq!(takes_back(&purged, &ended(&[(here, None)])), None);
+    assert_eq!(takes_back(&moved, &ended(&[(here, None)])), None);
+    assert_eq!(takes_back(&moved, &ended(&[])), None);
 }
 
 /// Marks that didn't come along with what Windows' engine moved are told with why, naming the one item, counting
@@ -2683,4 +3550,31 @@ fn marks_that_didnt_come_along_with_a_move_are_told_with_why(cx: &mut TestAppCon
         before,
         "nothing to tell when every item's marks came along"
     );
+}
+
+#[gpui_kit::test]
+fn items_are_sent_to_the_folder_that_was_typed_and_to_nothing_else(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    h.disk.on_resolve("~", "C:\\b", true);
+    h.disk.on_resolve("C:\\a\\one.txt", "C:\\a\\one.txt", false);
+    for typed in ["C:\\a\\one.txt", "C:\\nowhere"] {
+        let to = Destination::Typed(typed.into());
+        h.task(cx, |e, cx| {
+            e.send_to(vec!["C:\\a\\two.txt".into()], to, JobKind::Move, cx)
+        });
+    }
+    assert_eq!(h.disk.ops(), []);
+    let said = h.events().into_iter().filter_map(|event| match event {
+        ExplorerEvent::Notice(Notice::Message(message)) => Some(message),
+        _ => None,
+    });
+    let said: Vec<_> = said.collect();
+    assert_eq!(said.len(), 2);
+    assert_eq!(said[0], "“C:\\a\\one.txt” isn't a folder");
+    let to = Destination::Typed("~".into());
+    h.task(cx, |e, cx| {
+        e.send_to(vec!["C:\\a\\two.txt".into()], to, JobKind::Move, cx)
+    });
+    assert!(h.disk.exists("C:\\b\\two.txt") && !h.disk.exists("C:\\a\\two.txt"));
 }

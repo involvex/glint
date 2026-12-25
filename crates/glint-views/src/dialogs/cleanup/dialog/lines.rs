@@ -2,13 +2,13 @@
 
 use super::frame::{Frame, Mark, Snap, box_mark};
 use super::{CleanupDialog, ROW, THUMB};
-use crate::components::file_grid::thumbnail::{self, Look};
+use crate::components::file_grid::thumbnail::{self, Face, Look};
 use crate::dialogs::cleanup::DAY;
 use crate::dialogs::cleanup::model::Outcome;
 use crate::dialogs::cleanup::rules::{Group, Kind, Line, Ready, entry_of, in_root};
 use crate::kit::prelude::*;
 use crate::{i18n, t, theme};
-use glint_model::file_types::{is_picture_or_video, kind_of};
+use glint_model::file_types::is_picture_or_video;
 use glint_model::format::{format_count, format_date, format_size, now_ms, plural};
 use glint_model::num::nearest_f32;
 use glint_model::paths::base_name;
@@ -78,7 +78,6 @@ impl CleanupDialog {
                 Mark::Some => Toggled::Mixed,
                 Mark::All => Toggled::True,
             })
-            .aria_selected(ix == frame.cursor)
             .when(
                 frame.focused && ix == frame.cursor,
                 StatefulInteractiveElement::aria_active_descendant,
@@ -173,8 +172,7 @@ impl CleanupDialog {
         let on = frame.chosen.contains(&found.path);
         let shown_path = in_root(&frame.root, &found.path);
         let entry = entry_of(frame.kind, found);
-        let kind = kind_of(&entry);
-        let mark = self.item_mark(&entry, kind, window, cx);
+        let mark = self.item_mark(&entry, window, cx);
         let buttons = self.line_buttons(ix, &found.path, frame, cx);
         let date_text = (found.date > 0).then(|| format_date(found.date, None, i18n::language()));
         let date = date_text
@@ -192,8 +190,7 @@ impl CleanupDialog {
             .id(("cleanup-line", ix))
             .role(Role::ListBoxOption)
             .aria_label(named)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .aria_selected(ix == frame.cursor)
+            .aria_selected(on)
             .when(
                 frame.focused && ix == frame.cursor,
                 StatefulInteractiveElement::aria_active_descendant,
@@ -219,10 +216,14 @@ impl CleanupDialog {
             .when(!frame.busy, |row| row.hover(|row| row.bg(t.accent.opacity(0.4))))
             .text_size(theme::size::XS)
             .when(!frame.busy, |row| {
-                row.on_click(cx.listener(move |this, _, window, cx| {
+                row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     this.cursor = ix;
-                    this.toggle_shown(ix, cx);
+                    if event.modifiers().shift {
+                        this.toggle_to(ix, cx);
+                    } else {
+                        this.toggle_shown(ix, cx);
+                    }
                 }))
             })
             .on_mouse_down(
@@ -344,7 +345,6 @@ impl CleanupDialog {
     fn item_mark(
         &self,
         entry: &glint_model::entries::FileEntry,
-        kind: &glint_model::file_types::Kind,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -356,10 +356,17 @@ impl CleanupDialog {
                 .size(px(THUMB))
                 .overflow_hidden()
                 .rounded(theme::size::RADIUS_SM)
-                .child(thumbnail::thumbnail_square(&look, kind, THUMB, 18., false, cx))
+                .child(thumbnail::thumbnail_square(
+                    &look,
+                    &Face::of(entry, px(THUMB), cx),
+                    THUMB,
+                    18.,
+                    false,
+                    cx,
+                ))
                 .into_any_element()
         } else {
-            crate::art::kind(kind, (theme::rem_size(cx) * 1.25).round(), cx).into_any_element()
+            thumbnail::picture_of(entry, (theme::rem_size(cx) * 1.25).round(), cx).into_any_element()
         }
     }
 
@@ -590,7 +597,7 @@ fn group_facts(
         parts.push(
             div()
                 .flex_none()
-                .text_color(t.warning)
+                .text_color(theme::Tone::Amber.bar_text(t.dark))
                 .font_weight(FontWeight::MEDIUM)
                 .child(format_size(group.size))
                 .into_any_element(),
@@ -608,7 +615,7 @@ fn group_facts(
             parts.push(
                 div()
                     .flex_none()
-                    .text_color(t.warning)
+                    .text_color(theme::Tone::Amber.bar_text(t.dark))
                     .child(format_size(chosen_size))
                     .into_any_element(),
             );

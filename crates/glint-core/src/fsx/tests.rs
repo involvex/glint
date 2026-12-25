@@ -1,20 +1,19 @@
 #![expect(clippy::disallowed_methods, reason = "tests check their own paths as text")]
-use super::drives::ask_each;
-use super::listing::{link_target, read_listing};
+use super::drives::{Asked, WAITS, ask_each};
+use super::listing::read_listing;
 use super::lossy::resolve;
 use super::network::shares;
 use super::paths::normalize_path;
 use super::sort::natural_cmp;
 use super::text_preview::decode_text;
 use super::*;
-use crate::testing::{name_with, surrogate_names};
+use crate::testing::{Scratch, name_with, surrogate_names};
 use glint_model::natural::natural_key_into;
 use glint_model::num::usize_from_u64;
 use glint_win::volumes::{DriveType, drive_type};
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::sync::atomic::AtomicU32;
 
 fn names(list: &[&str]) -> Vec<String> {
     let mut entries: Vec<Entry> = list
@@ -94,6 +93,11 @@ fn link_targets_keep_their_names() {
         .unwrap();
     assert!(made.status.success(), "{made:?}");
     assert_eq!(link_target(&link), Some(target));
+    // The listing tells the link from the folder.
+    for entry in read_dir(&dir).unwrap().iter().filter(|entry| entry.dir) {
+        let is_link = entry.attrs & glint_model::entries::attr::LINK != 0;
+        assert_eq!(is_link, entry.name == "link", "{:?}", entry.name);
+    }
     std::fs::remove_dir(&link).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -442,6 +446,40 @@ fn expands_variables() {
     assert_eq!(expand_vars("100% done"), "100% done");
 }
 
+/// A stick that was out made everything on it gone: the basket, and the step that Ctrl+Z takes back.
+#[test]
+fn what_is_on_a_drive_that_isnt_there_isnt_gone() {
+    let (dir, file, _) = lossy_scratch("gone");
+    let (there, deleted) = (dir.join(file), dir.join("deleted.txt"));
+    let no_drive = ('A'..='Z')
+        .map(|letter| PathBuf::from(format!(r"{letter}:\")))
+        .find(|drive| drive_type(drive) == DriveType::NoRoot)
+        .expect("a letter that no drive has");
+    let paths = vec![there, deleted.clone(), no_drive.join("a.txt"), no_drive];
+    assert_eq!(gone(paths), [deleted]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn what_is_in_a_folder_among_the_paths_goes_along_with_it() {
+    let scratch = Scratch::new("outermost");
+    let paths = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| scratch.path().join(name)).collect() };
+    let some = [r"docs\2025\a.txt", "Docs", r"docs\b.txt", "docs 2", r"other\c.txt"];
+    assert_eq!(outermost(paths(&some)), paths(&["Docs", "docs 2", r"other\c.txt"]));
+    // A drive itself doesn't go, and a link goes without what is where it points.
+    let drive = scratch.path().ancestors().last().expect("a drive").to_path_buf();
+    let on_it = vec![drive.join("a"), drive];
+    assert_eq!(outermost(on_it.clone()), on_it);
+    for folder in ["real", "docs"] {
+        std::fs::create_dir(scratch.path().join(folder)).unwrap();
+    }
+    for link in ["link", r"docs\link"] {
+        glint_win::files::make_junction(&scratch.path().join(link), &scratch.path().join("real")).unwrap();
+    }
+    let through = paths(&["link", r"link\in it", "docs", r"docs\link\in it"]);
+    assert_eq!(outermost(through.clone()), through);
+}
+
 #[test]
 fn normalizes_paths() {
     assert_eq!(normalize("c:").unwrap(), "C:\\");
@@ -608,6 +646,35 @@ fn lists_and_stats_a_folder() {
 }
 
 #[test]
+fn a_fingerprint_stays_through_moves_and_tells_a_changed_file_and_another_folder() {
+    let dir = std::env::temp_dir().join(format!("glint-fingerprint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (folder, file) = (dir.join("folder"), dir.join("file.txt"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&file, "as it was").unwrap();
+    let before = (fingerprint(&folder), fingerprint(&file));
+    assert!(before.0.is_some() && before.1.is_some());
+
+    // The file goes into the folder and out again, and the folder has another name for a while.
+    std::fs::rename(&file, folder.join("file.txt")).unwrap();
+    assert_eq!(fingerprint(&folder.join("file.txt")), before.1);
+    std::fs::rename(&folder, dir.join("other")).unwrap();
+    std::fs::rename(dir.join("other"), &folder).unwrap();
+    std::fs::rename(folder.join("file.txt"), &file).unwrap();
+    assert_eq!((fingerprint(&folder), fingerprint(&file)), before);
+
+    std::fs::write(&file, "as it is now").unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+    // Windows' clock goes on in steps of up to 16 ms.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::create_dir(&folder).unwrap();
+    assert_ne!(fingerprint(&file), before.1);
+    assert_ne!(fingerprint(&folder), before.0);
+    assert_eq!(fingerprint(&dir.join("gone")), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_start_of_a_folder_is_read_without_the_rest() {
     let dir = std::env::temp_dir().join(format!("glint-some-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -680,7 +747,20 @@ fn a_file_that_could_not_be_read_is_told_in_words_where_there_are_some() {
     // ERROR_CRC: Windows' own words say it, where there are no better.
     assert_eq!(of(23), None);
     let crc = io::Error::from_raw_os_error(23);
-    assert_eq!(file_error(&crc), crc.to_string());
+    assert_eq!(file_error(&crc), words(&crc));
+}
+
+/// Bug: a full disk was told as "There is not enough space on the disk. (os error 112)", in every language.
+#[test]
+fn windows_errors_are_said_without_their_number() {
+    // ERROR_CRC, ERROR_SHARING_VIOLATION, ERROR_DISK_FULL, and E_ACCESSDENIED, which has no number of the old kind.
+    for code in [23, 32, 112, 0x8007_0005_u32.cast_signed()] {
+        let error = io::Error::from_raw_os_error(code);
+        let said = words(&error);
+        assert!(error.to_string().starts_with(&said), "{said} for {error}");
+        assert!(!said.is_empty() && !said.contains("os error"), "{said}");
+    }
+    assert_eq!(words(&io::Error::other("no code")), "no code");
 }
 
 #[test]
@@ -753,23 +833,88 @@ fn an_archive_that_couldnt_be_read_says_what_its_listing_calls_for() {
     assert!(!Error::NoFolder.wants_password());
 }
 
+/// Bug: a drive that was slow to answer once, such as a disk that had to start first, had no name and no size until the
+/// drives were listed for another reason.
 #[test]
-fn a_drive_whose_lookup_is_still_out_is_not_asked_again() {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+fn a_drive_whose_lookup_is_still_out_is_not_asked_again_and_is_told_of_once_it_answers() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
-    // Static, as `ask_each` wants a count that outlives the drives' threads.
-    static ASKED: AtomicU32 = AtomicU32::new(0);
+    const SOON: Duration = Duration::from_secs(30);
+    // Static, as `ask_each` wants what outlives the drives' threads.
+    static ASKED: Asked = Asked::new();
 
-    let asks = Arc::new(AtomicUsize::new(0));
+    let asks = Arc::new(AtomicU64::new(0));
     let (let_go, held) = mpsc::channel::<()>();
     let held = Arc::new(Mutex::new(held));
-    let info = {
-        let asks = asks.clone();
-        move |letter: char| {
+    let info = move |letter: char, so_far: &dyn Fn(&Drive)| {
+        let mut drive = Drive {
+            path: format!("{letter}:\\"),
+            label: String::new(),
+            kind: DriveKind::Fixed,
+            fs: String::new(),
+            total: 1,
+            free: 0,
+        };
+        // Its free space says which question of Z's this is. Its answer waits until the test lets go.
+        if letter == 'Z' {
+            so_far(&drive);
+            drive.free = asks.fetch_add(1, SeqCst) + 1;
+            let _ = held.lock().unwrap().recv();
+        }
+        drive
+    };
+    let (tell, told) = mpsc::channel();
+    let late = move |drive: Drive| tell.send(drive.free).unwrap();
+    let list = |letters: &[char]| {
+        let drives = ask_each(letters, &ASKED, info.clone(), &late);
+        assert_eq!(drives[0].kind, DriveKind::Fixed);
+        drives.get(1).map(|drive| (drive.kind, drive.free))
+    };
+    let both = ['C', 'Z'];
+    // What kind of drive it is is known before its disk has started.
+    assert_eq!(list(&both), Some((DriveKind::Fixed, 0)));
+    let asked = Instant::now();
+    assert_eq!(list(&both), Some((DriveKind::Fixed, 0)));
+    assert!(
+        asked.elapsed() < Duration::from_millis(500),
+        "nobody waits for it twice"
+    );
+
+    let_go.send(()).unwrap();
+    // Both lists went out without it, and it was asked once.
+    assert_eq!((told.recv_timeout(SOON), told.recv_timeout(SOON)), (Ok(1), Ok(1)));
+    // Slow again. It is known by now, and what changed since is told all the same.
+    assert_eq!(list(&both), Some((DriveKind::Fixed, 1)));
+    let_go.send(()).unwrap();
+    assert_eq!(told.recv_timeout(SOON), Ok(2));
+
+    // It is taken out before it has answered, and another drive gets its letter: the answer isn't that one's.
+    assert_eq!(list(&both), Some((DriveKind::Fixed, 2)));
+    assert_eq!(list(&['C']), None);
+    assert_eq!(list(&both), Some((DriveKind::Fixed, 0)));
+    let_go.send(()).unwrap();
+    let_go.send(()).unwrap();
+    assert_eq!(told.recv_timeout(SOON), Ok(4));
+    assert_eq!(told.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+/// Bug: Glint lists the drives when it starts and again when it then shows This PC. The second list had each drive that the
+/// first was still asking without its name and size, and it is the one that stays.
+#[test]
+fn a_list_waits_for_the_drives_that_another_one_is_asking() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    // Tried again where the PC was so busy that the time a list waits was over before the drive answered.
+    for _ in 0..20 {
+        let asked: &'static Asked = Box::leak(Box::new(Asked::new()));
+        let (tell, told) = mpsc::channel();
+        let (let_go, held) = mpsc::channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let info = move |letter: char, _: &dyn Fn(&Drive)| {
+            tell.send(letter).unwrap();
+            // Z answers when the test lets it go.
             if letter == 'Z' {
-                asks.fetch_add(1, SeqCst);
-                // Z doesn't answer until the test lets go.
                 let _ = held.lock().unwrap().recv();
             }
             Drive {
@@ -777,28 +922,28 @@ fn a_drive_whose_lookup_is_still_out_is_not_asked_again() {
                 label: String::new(),
                 kind: DriveKind::Fixed,
                 fs: String::new(),
-                total: 1,
-                free: 1,
+                total: 0,
+                free: 0,
             }
+        };
+        let list = |letters: &'static [char]| {
+            let info = info.clone();
+            std::thread::spawn(move || ask_each(letters, asked, info, &|_| {}))
+        };
+        let began = Instant::now();
+        let first = list(&['Z']);
+        assert_eq!(told.recv(), Ok('Z'));
+        let second = list(&['Y', 'Z']);
+        assert_eq!(told.recv(), Ok('Y'));
+        let_go.send(()).unwrap();
+        let known = |list: Vec<Drive>| list.iter().all(|drive| drive.kind == DriveKind::Fixed);
+        let both = (known(first.join().unwrap()), known(second.join().unwrap()));
+        if began.elapsed() < WAITS {
+            assert_eq!(both, (true, true));
+            return;
         }
-    };
-    for _ in 0..3 {
-        let drives = ask_each(&['C', 'Z'], &ASKED, info.clone());
-        assert_eq!(drives[1].kind, DriveKind::Unknown);
     }
-    assert_eq!(asks.load(SeqCst), 1, "asked once while its answer is out");
-
-    drop(let_go);
-    let waiting = Instant::now();
-    while ASKED.load(SeqCst) != 0 {
-        assert!(
-            waiting.elapsed() < Duration::from_secs(30),
-            "its thread ends once it answers"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    ask_each(&['C', 'Z'], &ASKED, info);
-    assert_eq!(asks.load(SeqCst), 2, "and again once it has answered");
+    panic!("the PC was too busy to tell");
 }
 
 /// Glint's words for a file or folder it couldn't find, read or name are in the interface's language. Windows' words

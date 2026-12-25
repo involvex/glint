@@ -9,9 +9,10 @@ use crate::i18n;
 use crate::kit::prelude::*;
 use crate::t;
 use glint_model::aware::{Inside, Probed, Signer, Verdict};
+use glint_model::disguise::disguise;
 use glint_model::entries::{CloudState, FileEntry, attr, cloud_state, is_hidden};
-use glint_model::file_types::{kind_of, type_label};
-use glint_model::format::{Dated, dated, format_size, plural};
+use glint_model::file_types::type_label;
+use glint_model::format::{Dated, dated, format_dimensions, format_size, plural};
 use glint_model::location::Location;
 use glint_model::num::usize_from_u64;
 use glint_model::paths::{base_name, into_text};
@@ -24,6 +25,8 @@ pub struct Extras {
     pub now: i64,
     /// Whether the one file agrees with the checksum on the clipboard, when it has been checked.
     pub checksum: Option<Verdict>,
+    /// The Gallery lists the item: its date is when it was taken, not when it changed.
+    pub in_gallery: bool,
 }
 
 /// How many identical copies' paths a badge's tooltip lists.
@@ -64,15 +67,18 @@ pub fn folder_head_with(name: SharedString, items: Option<usize>, probed: Option
     }
     Head {
         title: name,
-        picture: HeadPicture::Folder,
+        picture: HeadPicture::Folder(None),
         facts: parts,
         badges: Vec::new(),
         changed: None,
     }
 }
 
-/// "Changed yesterday 9:52 PM": none when the date isn't known.
+/// "Changed yesterday 9:52 PM": none when the date isn't known, or is the day a photo was taken.
 fn changed(entry: &FileEntry, extras: &Extras) -> Option<SharedString> {
+    if extras.in_gallery {
+        return None;
+    }
     // The day is a word of the sentence, which each language says its own way ("Geändert heute").
     Some(match dated(entry.modified, extras.now)? {
         // For translators: when a file last changed, in the head of its menu, as "Changed today 9:52 PM".
@@ -88,9 +94,9 @@ fn one(entry: &FileEntry, probed: Option<&Probed>, extras: &Extras) -> Head {
     Head {
         title: entry.name.clone().into(),
         picture: if entry.dir {
-            HeadPicture::Folder
+            HeadPicture::Folder(None)
         } else {
-            HeadPicture::Kind(kind_of(entry))
+            HeadPicture::File
         },
         facts: if entry.dir {
             folder_facts(probed)
@@ -128,7 +134,7 @@ fn file_facts(entry: &FileEntry, probed: Option<&Probed>) -> Vec<String> {
     if let Some(probed) = probed {
         if let Some(media) = probed.media {
             if media.width > 0 && media.height > 0 {
-                parts.push(t!("{w} × {h}", w = media.width, h = media.height).to_string());
+                parts.push(format_dimensions(media.width, media.height));
             }
             if media.seconds > 0.0 {
                 // As a person says it ("2 min 31 s"), in the dock's words.
@@ -308,6 +314,23 @@ fn copy_badges(probed: &Probed, all: &mut Vec<Badge>) {
 fn badges(entry: &FileEntry, probed: Option<&Probed>, extras: &Extras) -> Vec<Badge> {
     let mut all: Vec<Badge> = Vec::new();
     if !entry.dir
+        && let Some(hidden) = disguise(&entry.name)
+    {
+        all.push(badge(
+            // For translators: about a file such as "invoice.pdf.exe", which runs a program though its name looks like a
+            // document's or a picture's. "{ending}" is "PDF" or "JPG".
+            t!("A program, not {ending}", ending = hidden.looks.to_uppercase()),
+            IconName::ShieldAlert,
+            Tone::Warn,
+            // For translators: "{ending}" is ".exe".
+            Some(t!(
+                "Its name ends in {ending}: opening it runs it",
+                ending = format!(".{}", hidden.ending)
+            )),
+            Run::Nothing,
+        ));
+    }
+    if !entry.dir
         && let Some(probed) = probed
     {
         trust_badges(&entry.path, probed, extras, &mut all);
@@ -346,9 +369,7 @@ fn badges(entry: &FileEntry, probed: Option<&Probed>, extras: &Extras) -> Vec<Ba
     if is_hidden(entry) {
         all.push(badge(t!("Hidden"), IconName::EyeOff, Tone::Plain, None, Run::Nothing));
     }
-    if !entry.dir
-        && let Some(target) = probed.and_then(|probed| probed.target.as_ref())
-    {
+    if let Some(target) = probed.and_then(|probed| probed.target.as_ref()) {
         all.push(badge(
             t!("Points to {name}", name = base_name(target)),
             IconName::ExternalLink,

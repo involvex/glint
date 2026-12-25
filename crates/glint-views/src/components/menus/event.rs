@@ -9,7 +9,9 @@ use crate::dialogs::batch_rename::Item;
 use crate::explorer::{JobKind, QuarterTurn};
 pub use glint_model::archives::CompressFormat;
 use glint_model::custom::Target;
+use glint_model::entries::FileEntry;
 use glint_model::location::Location;
+use gpui_kit::SharedString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -34,6 +36,8 @@ pub enum MenuEvent {
 
     /// "Paste into folder" / "Paste" on a folder that isn't the one shown (`paste(folder)`).
     PasteInto { folder: PathBuf },
+    /// "Paste into each selected folder".
+    PasteIntoEach { folders: Vec<PathBuf> },
     /// "Paste with the copy queue".
     PasteQueued { folder: PathBuf },
     /// "Add to basket" (Ctrl+Shift+B): these items join what the basket holds.
@@ -121,6 +125,10 @@ pub enum MenuEvent {
     },
     /// One of New's quick folders: a folder of this name made in the open folder.
     NewFolderNamed { name: String },
+    /// "Put in a new folder": these items go into a folder made beside them.
+    PutInNewFolder { items: Vec<FileEntry> },
+    /// "Take everything out of" this folder: what is in it goes up one level, and the empty folder goes.
+    TakeOut { folder: FileEntry },
     /// "Edit quick renames…" and "Edit quick folders…": Settings, at the quick names.
     EditQuickNames,
     /// "Compress to" a format.
@@ -159,10 +167,19 @@ pub enum MenuEvent {
 
     /// "Unblock": takes Windows' "downloaded" mark off these files.
     Unblock { paths: Vec<PathBuf> },
+    /// "Copy picture": the picture itself, to the clipboard.
+    CopyPicture { path: PathBuf },
     /// "Copy the text in it": the text Windows reads in a picture, to the clipboard.
     CopyTextIn { path: String },
     /// "Choose a folder…" under "Move or copy to": asks where these items go.
     ChooseSendTo { paths: Vec<PathBuf>, kind: JobKind },
     /// A command the person added to the menus, by its id in Settings. The rows of one menu share what they run on.
     CustomCommand { id: String, targets: Arc<[Target]> },
+    /// The command called `label` of the plugin in the folder called `plugin`, whose row says `title`.
+    PluginCommand {
+        plugin: String,
+        label: String,
+        title: SharedString,
+        targets: Arc<[Target]>,
+    },
 }

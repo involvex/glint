@@ -3,14 +3,17 @@
 //! [`sheet`] is built from [`crate::actions::BINDINGS`], the table the keys are bound from, and from `DOCUMENTED`,
 //! the rows no binding carries yet. [`open`] shows it for the `ShowShortcuts` action.
 //!
-//! Each binding is one row. Bindings that do the same thing share a row, such as Space and Esc in Quick Look and the
-//! nine tab keys. There is no core call, so there is no model and no `Source`. The sheet redraws when the settings
-//! change, because the Quick search shortcut comes from them. What is typed in its box leaves the rows it is about.
+//! Each binding is one row. Bindings that do the same thing share a row, such as F5 and Ctrl+R, and the nine tab keys.
+//! There is no core call, so there is no model and no `Source`. The sheet redraws when the settings change, because the
+//! Quick search shortcut comes from them. What is typed in its box leaves the rows it is about; when there are none, the
+//! rows for the same keys on another of the person's keyboards (`components::read_as`).
 
 use crate::actions::{BINDINGS, Binding};
+use crate::components::read_as;
 use crate::kit::label_and_value;
 use crate::kit::prelude::*;
 use crate::{i18n, state, t, theme};
+use glint_model::keyboard::readings;
 
 /// A section of the sheet, in the sheet's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +119,28 @@ const DOCUMENTED: &[(Group, &[&str], &str, &str)] = &[
     ),
     (
         Group::Files,
+        &["Shift+↑", "Shift+↓"],
+        // For translators: beside the keys Shift+↑ and Shift+↓, in the list of keyboard shortcuts: in a folder, they
+        // select the items passed as well.
+        glint_model::english!("Extend the selection"),
+        "Select all",
+    ),
+    (
+        Group::Files,
+        &["Ctrl+↑", "Ctrl+↓"],
+        // For translators: beside the keys Ctrl+↑ and Ctrl+↓, in the list of keyboard shortcuts: in a folder, they go to
+        // another item and leave the selection as it is.
+        glint_model::english!("Move without selecting"),
+        "Select all",
+    ),
+    (
+        Group::Files,
+        &["Ctrl+Space"],
+        glint_model::english!("Select the item, or take it out of the selection"),
+        "Select all",
+    ),
+    (
+        Group::Files,
         &["Shift+Alt+↑", "Shift+Alt+↓"],
         glint_model::english!("Move a section or a pin of the sidebar"),
         "",
@@ -155,6 +180,61 @@ const DOCUMENTED: &[(Group, &[&str], &str, &str)] = &[
         &["Esc"],
         glint_model::english!("Clear the search, then minimize the window"),
         "",
+    ),
+    // Heard while another program's dialog is in front (`glint_core::dialogs`), so no binding of the window's.
+    (
+        Group::Anywhere,
+        &["Ctrl+G", "Ctrl+Alt+G"],
+        // For translators: beside its keys, in the list of keyboard shortcuts. The dialog is another program's; the keys
+        // take it to the folder that Glint's window shows.
+        glint_model::english!("In an Open or Save dialog: go to the folder shown in Glint"),
+        "This sheet",
+    ),
+    (
+        Group::QuickLook,
+        &["Space"],
+        glint_model::english!("Close it"),
+        "Open it",
+    ),
+    (
+        Group::QuickLook,
+        &["Space"],
+        // For translators: beside the key Space, in the list of keyboard shortcuts. "It" is the key: held down, it shows
+        // Quick Look only until it is let go of.
+        glint_model::english!("Hold it: a look only while the key is down"),
+        "Open it",
+    ),
+    (
+        Group::QuickLook,
+        &["Ctrl+C"],
+        glint_model::english!("Copy"),
+        "Scroll it up",
+    ),
+    (
+        Group::QuickLook,
+        &["Delete"],
+        // For translators: beside the key Delete, in the list of keyboard shortcuts: in Quick Look it moves the item shown
+        // to the Recycle Bin and shows the next one.
+        glint_model::english!("To the Recycle Bin, then on to the next item"),
+        "Scroll it up",
+    ),
+    (
+        Group::QuickLook,
+        &["Alt+1…9"],
+        glint_model::english!("Label"),
+        "Scroll it up",
+    ),
+    (
+        Group::QuickLook,
+        &["Alt+0"],
+        glint_model::english!("No label"),
+        "Scroll it up",
+    ),
+    (
+        Group::QuickLook,
+        &["Ctrl+Z"],
+        glint_model::english!("Undo"),
+        "Scroll it up",
     ),
 ];
 
@@ -354,27 +434,48 @@ fn found(sheet: Vec<(Group, Vec<Row>)>, typed: &str) -> Vec<(Group, Vec<Row>)> {
 /// them.
 pub struct Shortcuts {
     typed: Entity<InputState>,
+    /// What the keys type on each of the person's keyboards.
+    keyboards: fn() -> Vec<Vec<String>>,
+    /// How what is typed was read, when no row is about it as it is.
+    read_as: Option<SharedString>,
     _subscriptions: [Subscription; 3],
 }
 
 impl Shortcuts {
-    /// A sheet that redraws when the settings change (the Quick search key can be turned off).
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A sheet that redraws when the settings change (the Quick search key can be turned off), for a person with these
+    /// `keyboards`.
+    fn new(keyboards: fn() -> Vec<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let typed = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Find a shortcut")));
 
         let subscriptions = [
             cx.observe_global::<state::UiState>(|_, cx| cx.notify()),
             escape_clears(&typed, cx),
-            cx.subscribe(&typed, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&typed, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    cx.notify();
+                    this.text_changed(cx);
                 }
             }),
         ];
         Self {
             typed,
+            keyboards,
+            read_as: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The text in the box changed: it is read as another keyboard's if no row is about it.
+    fn text_changed(&mut self, cx: &mut Context<Self>) {
+        let typed = self.typed.read(cx).value();
+        let quick = state::settings(cx).quick_shortcut.clone();
+        let is_found = |text: &str| !found(sheet(quick.as_deref()), text).is_empty();
+        self.read_as = if is_found(&typed) {
+            None
+        } else {
+            let readings = readings(typed.trim(), &(self.keyboards)());
+            readings.into_iter().find(|read| is_found(read)).map(Into::into)
+        };
+        cx.notify();
     }
 }
 
@@ -472,7 +573,7 @@ impl Render for Shortcuts {
         let t = theme::tokens(cx).clone();
         let rem = window.rem_size();
         let quick = state::settings(cx).quick_shortcut.clone();
-        let typed = self.typed.read(cx).value();
+        let typed = self.read_as.clone().unwrap_or_else(|| self.typed.read(cx).value());
         // Two columns: Files down the left with Quick Look under it, and the rest on the right.
         let (left, right): (Vec<_>, Vec<_>) = found(sheet(quick.as_deref()), &typed)
             .into_iter()
@@ -495,6 +596,7 @@ impl Render for Shortcuts {
             // The sheet keeps its height while its rows are searched, so nothing jumps.
             .h((window.viewport_size().height * 0.85 - rem * 8.).min(rem * 40.))
             .overflow_y_scrollbar()
+            .children(self.read_as.as_ref().map(|read| read_as::line(read, &t).pb(space(4.))))
             .child(row_start().items_start().gap(space(10.)).pe(3.).children(columns))
             .children(nothing);
 
@@ -535,7 +637,12 @@ impl Render for Shortcuts {
 
 /// Opens the sheet in `window`: from F1, Ctrl+/ or the `ShowShortcuts` action.
 pub fn open(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| Shortcuts::new(window, cx));
+    open_with(glint_win::input::keyboards, window, cx);
+}
+
+/// [`open`] for a person with these `keyboards` (tests give their own).
+fn open_with(keyboards: fn() -> Vec<Vec<String>>, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| Shortcuts::new(keyboards, window, cx));
     let typed = view.read(cx).typed.clone();
     let width = (window.viewport_size().width * 0.92).min(window.rem_size() * 60.);
     super::show(window, cx, t!("Keyboard shortcuts"), width, view);
@@ -702,6 +809,16 @@ mod tests {
         let text: Vec<_> = rows_of(None, Group::Text).iter().map(Row::keys_in_words).collect();
         assert_eq!(&text[..4], ["Enter", "↓", "Tab", "Alt+C"]);
         assert_eq!(text.last().map(String::as_str), Some("Esc"));
+        // Space has two in Quick Look: what a tap does there, and what holding it does.
+        let look: Vec<_> = rows_of(None, Group::QuickLook).iter().map(Row::keys_in_words).collect();
+        assert_eq!(&look[..4], ["Esc", "Space", "Space", "Enter"]);
+        // The keys that do something to the item come after those that go to another.
+        assert_eq!(
+            &look[6..12],
+            ["Ctrl+C", "Delete", "Alt+1…9", "Alt+0", "Ctrl+Z", "PageUp"]
+        );
+        let anywhere: Vec<_> = rows_of(None, Group::Anywhere).iter().map(Row::keys_in_words).collect();
+        assert_eq!(anywhere, ["Ctrl+,", "Ctrl+G / Ctrl+Alt+G", "F1 / Ctrl+/"]);
     }
 
     #[test]
@@ -743,6 +860,14 @@ mod tests {
         // The zoom aliases work but are not on the sheet.
         assert_eq!(row("Grid: larger tiles").as_deref(), Some("Ctrl+="));
         assert_eq!(row("Grid: smaller tiles").as_deref(), Some("Ctrl+-"));
+    }
+
+    #[test]
+    fn both_keys_of_redo_share_the_row_after_undo() {
+        let files = rows_of(None, Group::Files);
+        let undo = files.iter().position(|row| row.what == "Undo").unwrap();
+        assert_eq!(files[undo + 1].what, "Redo");
+        assert_eq!(files[undo + 1].keys, ["Ctrl+Y", "Ctrl+Shift+Z"]);
     }
 
     #[test]
@@ -827,6 +952,56 @@ mod tests {
         visual.run_until_parked();
         assert!(has(&mut visual, back), "Escape clears the box first");
         visual.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_that_select_are_found_by_that_word(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = window(cx);
+        testing::set_rtl(false);
+        visual.update(open);
+        visual.run_until_parked();
+        visual.simulate_input("select");
+        visual.run_until_parked();
+        for row in [
+            "Shift+↑ / Shift+↓: Extend the selection",
+            "Ctrl+↑ / Ctrl+↓: Move without selecting",
+            "Ctrl+Space: Select the item, or take it out of the selection",
+            "Ctrl+A: Select all",
+        ] {
+            assert!(has(&mut visual, row), "{row}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_shortcut_is_found_with_the_wrong_keyboard_on(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = window(cx);
+        testing::set_rtl(false);
+        visual.update(|window, cx| open_with(testing::english_and_arabic, window, cx));
+        visual.run_until_parked();
+        let (rename, back) = ("F2: Rename (several selected: all at once)", "Alt+←: Back");
+        let hop = "Alt+J: Hop: letters on everything in sight, type them to jump there";
+        // The keys of "rename" and of "sight", with the Arabic keyboard on. The second could be "sibt" too, which no
+        // row has.
+        for (typed, line, row) in [("قثىشةث", "Read as “rename”", rename), ("سهلاف", "Read as “sight”", hop)]
+        {
+            visual.simulate_input(typed);
+            visual.run_until_parked();
+            assert!(has(&mut visual, row) && !has(&mut visual, back));
+            assert_eq!(role_of(&mut visual, line), Some(Role::Status));
+            visual.update(|window, cx| window.press("escape", cx));
+            visual.run_until_parked();
+            assert!(has(&mut visual, back) && !has(&mut visual, line));
+        }
+        // With the English one on, "rename" is that, and "[" is no F.
+        for (typed, line) in [("rename", "Read as “قثىشةث”"), ("[", "Read as “F”")] {
+            visual.simulate_input(typed);
+            visual.run_until_parked();
+            assert!(!has(&mut visual, back) && !has(&mut visual, line), "{typed}");
+            visual.update(|window, cx| window.press("escape", cx));
+            visual.run_until_parked();
+        }
     }
 
     #[gpui_kit::test]

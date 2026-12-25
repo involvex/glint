@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::components::file_list::asks::{Picked, failing, picking, set_services};
+use crate::dialogs::history::where_it_went;
 use crate::explorer::Wider;
 use crate::explorer::fake::FindCall;
 use crate::state;
@@ -70,29 +71,69 @@ fn a_failed_search_offers_try_again_which_searches_the_same_place_again(cx: &mut
     assert_eq!(again.roots, ["C:\\x"]);
     // It ran fine this time: nothing is named like it.
     assert!(!ui.has("file-list-search-try-again"));
-    assert_eq!(ui.role_of("No name and no line matches “zzz”"), Some(Role::Status));
+    assert_eq!(ui.role_of("Nothing named like “zzz”"), Some(Role::Status));
 }
 
 #[gpui_kit::test]
 fn nothing_found_offers_hidden_files_and_the_other_drives(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut ui, disk) = nothing_found(cx);
-    assert_eq!(ui.role_of("No name and no line matches “zzz”"), Some(Role::Status));
+    assert_eq!(ui.role_of("Nothing named like “zzz”"), Some(Role::Status));
     assert!(ui.has("file-list-search-hidden"));
     assert!(ui.has("file-list-search-every-drive"));
     // Settings skip some folders by default, so the skipped folders have their button too.
     assert!(ui.has("file-list-search-skipped"));
-    assert_eq!(ui.role_of("Include hidden files"), Some(Role::Button));
+    assert_eq!(ui.role_of("Show hidden items"), Some(Role::Button));
     assert_eq!(ui.role_of("Search every drive"), Some(Role::Button));
     assert!(!last(&disk).options.hidden);
+    assert!(!disk.inside_searches().iter().any(|(_, request)| request.hidden));
     ui.click_id("file-list-search-hidden");
     let call = last(&disk);
     assert_eq!((disk.finds().len(), call.query.as_str()), (2, "zzz"));
     assert!(call.options.hidden, "Settings' Show hidden items is on now");
+    let (_, inside) = disk.inside_searches().pop().expect("the files are searched");
+    assert!(inside.hidden, "what the hidden files hold too");
     assert_eq!(call.roots, ["C:\\x"]);
     assert!(ui.visual.update(|_, cx| state::settings(cx).show_hidden));
     // Hidden files are searched: that button is gone.
     assert!(!ui.has("file-list-search-hidden"));
+    // Shown by their key on this page, they are still not searched.
+    let show_hidden = |ui: &mut Ui, show| {
+        ui.visual
+            .update(|_, cx| state::update(cx, |settings| settings.show_hidden = show));
+        ui.settle();
+    };
+    show_hidden(&mut ui, false);
+    ui.search("zzz");
+    show_hidden(&mut ui, true);
+    assert!(ui.has("file-list-search-hidden"));
+}
+
+/// It says where a file of that name went, and shows it there. The words of the page stay where they were.
+#[gpui_kit::test]
+fn nothing_found_tells_where_the_file_went(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut ui, disk) = nothing_found(cx);
+    disk.folder(
+        "C:\\y",
+        vec![file("C:\\y", "other.txt", 1, 0), file("C:\\y", "zzz.txt", 1, 0)],
+    );
+    assert!(!ui.has("where-it-went"), "nothing is known of it");
+    let before = testing::bounds_of(&mut ui.visual, "file-list-search-hidden");
+    ui.visual
+        .update(|_, cx| where_it_went::remember("C:\\x\\zzz.txt", "C:\\y\\zzz.txt", cx));
+    ui.search("beta");
+    ui.search("zzz");
+    testing::settle(&mut ui.visual, "where it went", |cx| {
+        testing::has_id(cx, "where-it-went")
+    });
+    assert_eq!(testing::bounds_of(&mut ui.visual, "file-list-search-hidden"), before);
+    testing::click(&mut ui.visual, ("history-open", 0_usize));
+    ui.settle();
+    assert_eq!(
+        (ui.path().as_str(), ui.selected()),
+        ("C:\\y", vec!["zzz.txt".to_string()])
+    );
 }
 
 /// A search that found no name, and couldn't search inside the files, says no name matched and nothing of lines,
@@ -106,6 +147,52 @@ fn nothing_found_when_the_files_contents_couldnt_be_searched_speaks_of_names_alo
     ui.search("zzz");
     assert_eq!(ui.role_of("Nothing named like “zzz”"), Some(Role::Status));
     assert_eq!(ui.role_of("No name and no line matches “zzz”"), None);
+}
+
+/// Lines are spoken of once the files were looked through to the end.
+#[gpui_kit::test]
+fn nothing_found_in_the_files_either_says_that_no_line_matches(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    disk.live_inside();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.search("zzz");
+    assert_eq!(ui.role_of("No name and no line matches “zzz”"), None);
+    let (_, request) = disk.inside_searches().pop().expect("the files are searched");
+    let ended = inside_event(&request.id, glint_core::TextSaid::Finished);
+    let explorer = ui.explorer.clone();
+    ui.visual
+        .update(|_, cx| explorer.update(cx, |e, cx| e.inside_heard(&ended, cx)));
+    ui.settle();
+    assert_eq!(ui.role_of("No name and no line matches “zzz”"), Some(Role::Status));
+}
+
+/// What only the search inside files left out can be searched too, where the search by name leaves nothing out.
+#[gpui_kit::test]
+fn nothing_found_offers_to_search_what_the_files_contents_werent_searched_in(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    disk.live_inside();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.visual
+        .update(|_, cx| state::update(cx, |settings| settings.find_exclusions = Vec::new()));
+    // What was asked of the search inside files, which finds nothing.
+    let finds_nothing = |ui: &mut Ui| {
+        let (_, request) = disk.inside_searches().pop().expect("the files are searched");
+        let ended = inside_event(&request.id, glint_core::TextSaid::Finished);
+        let explorer = ui.explorer.clone();
+        ui.visual
+            .update(|_, cx| explorer.update(cx, |e, cx| e.inside_heard(&ended, cx)));
+        ui.settle();
+        request
+    };
+    ui.search("zzz");
+    let asked = finds_nothing(&mut ui);
+    assert!(!asked.everything && asked.exclusions.contains(&"packages".to_string()));
+    ui.click_id("file-list-search-skipped");
+    let asked = finds_nothing(&mut ui);
+    assert!(asked.everything && asked.exclusions.is_empty());
+    assert!(!ui.has("file-list-search-skipped"), "nothing is left out now");
 }
 
 #[gpui_kit::test]
@@ -168,6 +255,30 @@ fn a_filter_that_hides_everything_offers_to_search_subfolders(cx: &mut TestAppCo
     assert_eq!(ui.labels(), ["inner.txt"]);
 }
 
+/// Other words over a search's results narrow them. When none has them, the page speaks of those words, not of the ones
+/// that were found, and its button searches for them.
+#[gpui_kit::test]
+fn words_typed_over_results_that_match_none_of_them_can_be_searched_for(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    let mut ui = open(cx, &disk, "C:\\x");
+    ui.search("inner");
+    assert_eq!(ui.labels(), ["inner.txt"]);
+    let explorer = ui.explorer.clone();
+    ui.visual
+        .update(|_, cx| explorer.update(cx, |e, cx| e.set_filter("beta", None, cx)));
+    ui.frame();
+    assert_eq!(ui.role_of("Nothing here matches “beta”."), Some(Role::Status));
+    assert_eq!(ui.role_of("Nothing named like “inner”"), None);
+    assert_eq!(ui.role_of("Search"), Some(Role::Button));
+    ui.click_id("file-list-search-subfolders");
+    let call = last(&disk);
+    assert_eq!(
+        (call.query.as_str(), call.roots.as_slice()),
+        ("beta", ["C:\\x".to_string()].as_slice())
+    );
+}
+
 #[gpui_kit::test]
 fn the_recycle_bin_has_nothing_below_it_to_search(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -181,6 +292,20 @@ fn the_recycle_bin_has_nothing_below_it_to_search(cx: &mut TestAppContext) {
         ui.role_of("Nothing in the Recycle Bin matches “zz”."),
         Some(Role::Status)
     );
+    assert!(!ui.has("file-list-search-subfolders"));
+}
+
+#[gpui_kit::test]
+fn the_gallery_has_no_subfolders_to_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    disk.folder(GALLERY, vec![file("C:\\x", "beach.jpg", 1, 0)]);
+    let mut ui = open(cx, &disk, GALLERY);
+    let explorer = ui.explorer.clone();
+    ui.visual
+        .update(|_, cx| explorer.update(cx, |e, cx| e.set_filter("zz", None, cx)));
+    ui.frame();
+    assert_eq!(ui.role_of("Nothing here matches “zz”."), Some(Role::Status));
     assert!(!ui.has("file-list-search-subfolders"));
 }
 

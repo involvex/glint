@@ -12,11 +12,14 @@
 use super::choose::Choosing;
 use super::types::{Hit, Hits};
 use glint_model::entries::{
-    DiffStatus, EntryTest, FactsOf, FileEntry, MarkReads, MarksOf, MediaFacts, Reads, SizeOf, Sort, SortKey, TakenOf,
-    by_name, entry_order_by, is_hidden, matcher, matcher_marks,
+    CellOf, DiffStatus, EntryTest, FactsOf, FileEntry, MarkReads, MarksOf, MediaFacts, Reads, SizeOf, Sort, SortKey,
+    TakenOf, by_name, entry_order_by, is_filter_term, is_hidden, is_marks_term, matcher, matcher_marks, typed_without,
 };
 use glint_model::groups::{GroupBy, GroupHeader, GroupedOrder, SizeOf as GroupSizeOf, group_order_marked};
 use glint_model::natural::NameKeys;
+use glint_model::plugins::OfPlugin;
+use glint_model::plugins::value::Value;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -77,6 +80,31 @@ impl PartialEq for RowFileMedia {
 impl std::fmt::Debug for RowFileMedia {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RowFileMedia").field("files", &self.0.len()).finish()
+    }
+}
+
+/// What a plugin's column has for the tab's items (by the path the listing gave; one it has nothing for isn't in it),
+/// which a sort by that column reads. Equal when it is the very same map, so a spec compare walks nothing.
+#[derive(Clone)]
+pub struct RowCells {
+    /// The column.
+    pub column: OfPlugin,
+    /// What it has.
+    pub values: Arc<HashMap<PathBuf, Value>>,
+}
+
+impl PartialEq for RowCells {
+    fn eq(&self, other: &Self) -> bool {
+        self.column == other.column && Arc::ptr_eq(&self.values, &other.values)
+    }
+}
+
+impl std::fmt::Debug for RowCells {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowCells")
+            .field("column", &self.column)
+            .field("items", &self.values.len())
+            .finish()
     }
 }
 
@@ -159,6 +187,9 @@ pub struct RowSpec {
     /// [`glint_model::columns::MEDIA_SORTS`]), and once every row's is read. Until then those sorts go by the date
     /// modified, or keep the names' order.
     pub media: Option<RowFileMedia>,
+    /// What the plugin's column has that the sort is by, once it is read for every row. Until then such a sort keeps the
+    /// names' order.
+    pub cells: Option<RowCells>,
 }
 
 impl Default for RowSpec {
@@ -179,6 +210,7 @@ impl Default for RowSpec {
             inside: None,
             marked: None,
             media: None,
+            cells: None,
         }
     }
 }
@@ -305,9 +337,19 @@ impl Rows {
         }
     }
 
+    /// The rows of `entries` that `order` picks, in its order.
+    #[must_use]
+    pub fn picked(entries: Arc<[FileEntry]>, order: Arc<[u32]>) -> Self {
+        Rows {
+            order: Some(order),
+            ..Rows::identity(entries)
+        }
+    }
+
     /// Which rows these are: the same number is the same rows in the same order, and rows built again (sorted,
     /// filtered, read again) have another one. A selection that is a run of rows says which rows by it.
-    pub(super) fn id(&self) -> u64 {
+    #[must_use]
+    pub fn id(&self) -> u64 {
         self.id
     }
 
@@ -347,8 +389,14 @@ impl Rows {
     /// "more" line).
     pub fn hit(&self, line: HitLine) -> Option<(&FileEntry, &Hit)> {
         let entry = self.get(line.row as usize)?;
-        let hit = self.inside.as_ref()?.get(line.row as usize)?.get(line.hit as usize)?;
+        let hit = self.hits(line.row as usize).get(line.hit as usize)?;
         Some((entry, hit))
+    }
+
+    /// The lines that matched in the file of row `i`, those that aren't shown too.
+    pub fn hits(&self, i: usize) -> &[Hit] {
+        let inside = self.inside.as_ref().and_then(|inside| inside.get(i));
+        inside.map_or(&[], |hits| hits)
     }
 
     /// Whether the rows are a search's two parts (by name, inside files), and which headers those are.
@@ -377,6 +425,20 @@ impl Rows {
     /// Every row in display order.
     pub fn iter(&self) -> impl Iterator<Item = &FileEntry> + Clone + '_ {
         (0..self.len()).filter_map(|i| self.get(i))
+    }
+
+    /// The item that changed last, or, given the item at `than`, the last of those that changed before it. Items with the
+    /// same date follow each other as the rows do.
+    pub(super) fn newest(&self, than: Option<&Path>) -> Option<&FileEntry> {
+        let age = |(row, entry): (usize, &FileEntry)| (entry.modified, Reverse(row));
+        let than = than
+            .and_then(|path| self.position_of(path))
+            .and_then(|row| Some(age((row, self.get(row)?))));
+        self.iter()
+            .enumerate()
+            .filter(|&row| than.is_none_or(|than| age(row) < than))
+            .max_by_key(|&row| age(row))
+            .map(|(_, entry)| entry)
     }
 
     /// The index of the row with this path (`findIndex`), compared exactly, unit by unit. The row found last and the
@@ -427,6 +489,19 @@ impl Rows {
     /// Group headers and lines when the list is grouped.
     pub fn groups(&self) -> Option<&GroupLayout> {
         self.groups.as_deref()
+    }
+
+    /// Whether the rows are in groups; a search's parts aren't.
+    pub fn is_grouped(&self) -> bool {
+        self.groups().is_some_and(|groups| groups.sections.is_none())
+    }
+
+    /// The first and the last row of the group that row `at` is in.
+    pub(super) fn group_of(&self, at: usize) -> Option<(usize, usize)> {
+        let headers = &self.groups().filter(|_| self.is_grouped())?.headers;
+        let group = headers.partition_point(|header| header.first <= at).checked_sub(1)?;
+        let header = headers.get(group)?;
+        Some((header.first, (header.first + header.count).checked_sub(1)?))
     }
 
     /// Whether these rows are the listing's own entries untouched (the fast, default case).
@@ -494,8 +569,16 @@ pub(super) fn reads_media(sort: Sort) -> bool {
     glint_model::columns::MEDIA_SORTS.contains(&sort.key)
 }
 
+/// The plugin's column that a sort goes by, if it does by one: only then is it read for every row and handed to the rows.
+pub(super) fn reads_cells(sort: Sort) -> Option<OfPlugin> {
+    match sort.key {
+        SortKey::Plugin(column) => Some(column),
+        _ => None,
+    }
+}
+
 /// An entry's marks out of the map handed in (by its path); one not in it has none known.
-fn marks_reader(map: &HashMap<PathBuf, glint_model::marks::Marks>) -> Box<MarksOf<'_>> {
+pub(super) fn marks_reader(map: &HashMap<PathBuf, glint_model::marks::Marks>) -> Box<MarksOf<'_>> {
     Box::new(move |entry| map.get(&entry.path))
 }
 
@@ -524,17 +607,24 @@ pub(super) fn build_rows_while(
         .as_ref()
         .zip(of.as_deref())
         .map(|(m, of)| MarkReads { of, labels: &m.labels });
-    let test = match &of {
-        Some(of) => matcher_marks(&spec.filter, None, Some(&**of), now),
-        None => matcher(&spec.filter, None),
+    let test_of = |filter: &str| match &of {
+        Some(of) => matcher_marks(filter, None, Some(&**of), now),
+        None => matcher(filter, None),
+    };
+    let test = Tests {
+        by_contents: spec.inside.as_ref().and_then(|_| {
+            let filters = typed_without(&spec.filter, |t| !is_filter_term(t) && !is_marks_term(t));
+            test_of(&filters)
+        }),
+        by_name: test_of(&spec.filter),
     };
     let (mut hidden, mut other_kinds) = (0usize, 0usize);
     let diffs = spec.diffs.as_ref().map(|d| &d.comparison.diffs);
-    let narrowing = test.is_some() || !spec.show_hidden || spec.choosing.is_some() || diffs.is_some();
+    let narrowing = test.by_name.is_some() || !spec.show_hidden || spec.choosing.is_some() || diffs.is_some();
 
     let mut order: Option<Vec<u32>> = None;
     if narrowing {
-        let Some(kept) = kept_positions(entries, spec, test.as_ref(), diffs, wanted) else {
+        let Some(kept) = kept_positions(entries, spec, &test, diffs, wanted) else {
             return Rows::identity(entries.clone());
         };
         (hidden, other_kinds) = (kept.hidden, kept.other_kinds);
@@ -650,11 +740,18 @@ struct Kept {
     other_kinds: usize,
 }
 
+/// The tests that the filter box's text makes of an entry; `None` for one that keeps everything.
+struct Tests<'a> {
+    by_name: Option<EntryTest<'a>>,
+    /// For a file found by what is in it, which needn't be named so: the box's filters alone.
+    by_contents: Option<EntryTest<'a>>,
+}
+
 /// Which entries pass the hidden, comparison, filter and dialog tests of `spec`. `None` once `wanted` says no.
 fn kept_positions(
     entries: &Arc<[FileEntry]>,
     spec: &RowSpec,
-    test: Option<&EntryTest<'_>>,
+    tests: &Tests<'_>,
     diffs: Option<&HashMap<String, DiffStatus>>,
     wanted: &dyn Fn() -> bool,
 ) -> Option<Kept> {
@@ -671,10 +768,13 @@ fn kept_positions(
         if diffs.is_some_and(|d| d.get(&entry.lower) == Some(&DiffStatus::Same)) {
             continue;
         }
-        // The box's words are looked for in names here; a file found by what is in it needn't be named so
-        // (the search's filters were applied to it when it was found).
         let by_contents = spec.inside.as_ref().is_some_and(|inside| inside.found_inside(entry));
-        if !by_contents && test.is_some_and(|test| !test(entry)) {
+        let test = if by_contents {
+            &tests.by_contents
+        } else {
+            &tests.by_name
+        };
+        if test.as_ref().is_some_and(|test| !test(entry)) {
             continue;
         }
         if spec.choosing.as_ref().is_some_and(|choosing| !choosing.lists(entry)) {
@@ -732,11 +832,14 @@ fn sort_order<'s>(
     let said = spec.media.as_ref().map(|media| &*media.0);
     let facts_of = said.map(|said| move |e: &FileEntry| said.get(&e.path));
     let taken_of = said.map(|said| move |e: &FileEntry| said.get(&e.path).and_then(|f| f.taken).filter(|&ms| ms != 0));
+    let cells = spec.cells.as_ref().map(|cells| &*cells.values);
+    let cell_of = cells.map(|cells| move |e: &FileEntry| cells.get(&e.path));
     let reads = Reads {
         size_of,
         taken_of: taken_of.as_ref().map(|f| -> &TakenOf { f }),
         facts_of: facts_of.as_ref().map(|f| -> &FactsOf { f }),
         marks,
+        cell_of: cell_of.as_ref().map(|f| -> &CellOf { f }),
     };
     let compare = entry_order_by(
         spec.sort,

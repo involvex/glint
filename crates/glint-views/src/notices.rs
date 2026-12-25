@@ -6,18 +6,22 @@
 //! The workspace calls these from its subscription to the explorer, with the main window at hand. The one
 //! exception is [`service_update`]: start-up calls it once, after the first folders are open. [`kept`] says when a
 //! change the person asked for, to what Glint keeps, wasn't made. [`undo`] words an Undo step wherever a sentence
-//! names it.
+//! names it. [`corner`] shows the notices of work that goes on, and closes others for Escape.
 
+pub mod corner;
 pub mod kept;
 pub mod undo;
 
+use crate::components::copy_queue::some_of;
+use crate::components::preview::quick_look;
 use crate::components::settings::{Backend as _, CoreBackend, Fut as SettingsFut, IndexInfo};
 use crate::components::status_bar::index::IndexError;
 use crate::explorer::{
     self, ActionFailure, ActionNotice, ArchiveFailure, ArchiveNotice, Ask, BusyEvent, ClipboardMode, Doing, Explorer,
-    Failing, FindNotice, JobKind, MoveItem, NewItem, OpNotice, OtherPane, PinState, SkippedVerb, Subject, Taken,
-    UndoId, Working,
+    Failing, FindNotice, JobKind, MoveItem, NewItem, OpNotice, OtherPane, PinState, Promise, SkippedVerb, Subject,
+    Taken, UndoId, UndoWhat, Working,
 };
+use crate::kit::NotificationType;
 use crate::kit::prelude::*;
 use crate::platform::window_state::{self, ProgressState};
 use crate::{dialogs, i18n, t};
@@ -29,8 +33,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The notification that offers Undo, keyed by its step.
-struct UndoToast;
+/// The notification that offers Undo, keyed by its step. Each such offer is one, also a dialog's, so that all go once
+/// Ctrl+Z has taken a step back.
+pub(crate) struct UndoToast;
 /// What undoing said (id "undone"): a newer one replaces it.
 struct UndoneToast;
 /// "Emptied the Recycle Bin" (id "emptied").
@@ -40,6 +45,9 @@ struct BusyToast;
 
 /// How long a notice with a button stays, such as the Undo offer: 8 s, and longer while the pointer is on it.
 pub const OFFER_FOR: Duration = Duration::from_secs(8);
+
+/// How long a notice stays that says why work failed or what it left out: there is more to read in it.
+const FAILED_FOR: Duration = Duration::from_secs(10);
 
 /// A folder's or file's name for a notice: its last part, or the whole path when it has none (a drive).
 pub fn name_of(path: impl AsRef<OsStr>) -> String {
@@ -55,6 +63,16 @@ fn items(count: usize) -> String {
     plural(count, "item")
 }
 
+/// The notification of work that failed, which can have taken long. Whoever went to another window meanwhile finds it there
+/// when they come back: then it stays until it is closed.
+fn failed(note: Notification, window: &Window) -> Notification {
+    if window.is_window_active() {
+        note.hide_after(FAILED_FOR)
+    } else {
+        note.autohide(false)
+    }
+}
+
 /// The notification that offers Undo for the step `undo`.
 fn undo_offer(message: SharedString, undo: UndoId) -> Notification {
     Notification::success(message)
@@ -66,6 +84,24 @@ fn undo_offer(message: SharedString, undo: UndoId) -> Notification {
             })
         })
         .hide_after(OFFER_FOR)
+}
+
+/// The notification that the step `what` wasn't taken back. While the step can be tried `again`, a button does that.
+fn undo_failed(what: &UndoWhat, message: String, again: Option<UndoId>) -> Notification {
+    let failed = Notification::error(message)
+        .title(undo::failed(what))
+        .id::<UndoneToast>();
+    let Some(step) = again else {
+        return failed;
+    };
+    failed.action(move |_, _, _| {
+        Button::new("undo-again")
+            .label(t!("Try again"))
+            .on_click(move |_, window, cx| {
+                window.remove_notification::<UndoneToast>(cx);
+                explorer::explorer(cx).update(cx, |e, cx| e.undo(Some(step), cx).detach());
+            })
+    })
 }
 
 /// Why a shared folder isn't renamed, moved or deleted here, and nothing is put beside it: `server` does that itself.
@@ -85,7 +121,30 @@ fn other_pane(why: OtherPane) -> SharedString {
             t!("Windows keeps the other pane's folder closed: open another one there to copy into")
         }
         OtherPane::NoFolder => t!("Open a folder in the other pane first"),
+        // For translators: after "Copy to “{folder}” in the other pane", for an item that is in that folder already.
+        OtherPane::Same => t!("Already in the other pane's folder: open another one there first"),
     }
+}
+
+/// What is said of a queued copy or move of `count` items that was stopped.
+fn stopped(kind: JobKind, count: usize, dest: &Path) -> SharedString {
+    let (what, dest) = (items(count), name_of(dest));
+    match kind {
+        JobKind::Copy => t!("Stopped copying {what} to “{dest}”", what = what, dest = dest),
+        JobKind::Move => t!("Stopped moving {what} to “{dest}”", what = what, dest = dest),
+    }
+}
+
+/// What a paste into several folders at once made.
+fn copied_into_each(count: usize) -> SharedString {
+    // For translators: after "Paste into each selected folder": n counts the copies in all the folders together.
+    plural_sentence(
+        count,
+        "Made {n} copy in the selected folders",
+        "Made {n} copies in the selected folders",
+        &[],
+    )
+    .into()
 }
 
 /// Shows what an operation says. Call with the main window.
@@ -97,12 +156,19 @@ pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
         }
         OpNotice::Copied { count, dest, undo } => {
             let message = t!("Copied {what} to “{dest}”", what = items(*count), dest = name_of(dest));
-            match undo {
-                Some(undo) => undo_offer(message, *undo),
-                None => Notification::success(message),
-            }
+            undo_offer(message, *undo)
+        }
+        OpNotice::Stopped {
+            kind,
+            count,
+            dest,
+            undo,
+        } => undo_offer(stopped(*kind, *count, dest), *undo).with_type(NotificationType::Info),
+        OpNotice::Partly { did, of, dest, undo } => {
+            undo_offer(some_of(*did, *of, &name_of(dest)), *undo).with_type(NotificationType::Info)
         }
         OpNotice::Synced { count, undo } => undo_offer(t!("Synced {what}", what = items(*count)), *undo),
+        OpNotice::CopiedIntoEach { count, undo } => undo_offer(copied_into_each(*count), *undo),
         OpNotice::Moved { count, dest, undo } => {
             let message = t!("Moved {what} to “{dest}”", what = items(*count), dest = name_of(dest));
             undo_offer(message, *undo)
@@ -113,17 +179,32 @@ pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
         }
         OpNotice::Recycled { count, undo } => {
             let message = t!("Moved {what} to the Recycle Bin", what = items(*count));
-            undo_offer(message, *undo)
+            let offer = undo_offer(message, *undo);
+            // File after file is deleted in Quick Look, where Ctrl+Z takes back the ones before: a newer offer takes the
+            // older one's place.
+            if quick_look::is_open(window, cx) {
+                offer.id::<UndoToast>()
+            } else {
+                offer
+            }
         }
-        OpNotice::Restored { count, undo } => {
-            let message = t!("Restored {what}", what = items(*count));
-            undo_offer(message, *undo)
-        }
+        OpNotice::Restored { count, undo } => undo_offer(t!("Restored {what}", what = items(*count)), *undo),
         OpNotice::Undid { what } => Notification::success(undo::undid(what)).id::<UndoneToast>(),
-        OpNotice::UndoFailed { what, message } => Notification::error(message.clone())
-            .title(undo::failed(what))
-            .id::<UndoneToast>(),
+        OpNotice::UndoFailed { what, message, again } => undo_failed(what, message.clone(), *again),
         OpNotice::NothingToUndo => Notification::info(t!("Nothing to undo")).id::<UndoneToast>(),
+        OpNotice::Redid { what, undo } => {
+            // It may still say that the step was undone.
+            window.remove_notification::<UndoneToast>(cx);
+            // For translators: the title of a notice, once Redo (Ctrl+Y) has done again what Undo had taken back. The
+            // line under it says what that was, as in "Moved 3 items".
+            undo_offer(undo::done(what), *undo).title(t!("Done again"))
+        }
+        OpNotice::RedoFailed { message } => Notification::error(message.clone())
+            // For translators: the title of an error, when Redo (Ctrl+Y) can't do again what Undo had taken back.
+            .title(t!("Couldn't redo"))
+            .id::<UndoneToast>(),
+        // For translators: Redo (Ctrl+Y) was pressed, and Undo has taken nothing back that it could do again.
+        OpNotice::NothingToRedo => Notification::info(t!("Nothing to redo")).id::<UndoneToast>(),
         OpNotice::OnClipboard { count, mode } => {
             let message = match mode {
                 ClipboardMode::Cut => t!("Cut {what}", what = items(*count)),
@@ -172,8 +253,8 @@ pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
             not_done,
             marks_left,
             detail,
-        } => queue_errors(*kind, *not_done, *marks_left, detail),
-        OpNotice::Failed { what, message } => Notification::error(message.clone()).title(failing(what)),
+        } => failed(queue_errors(*kind, *not_done, *marks_left, detail), window),
+        OpNotice::Failed { what, message } => failed(Notification::error(message.clone()).title(failing(what)), window),
     };
     window.push_notification(note, cx);
 }
@@ -239,14 +320,15 @@ pub fn busy(event: &BusyEvent, window: &mut Window, cx: &mut App) {
                 Working::Moving(count) => t!("Moving {what}…", what = items(*count)),
                 Working::Deleting(count) => t!("Deleting {what}…", what = items(*count)),
                 Working::Restoring(count) => t!("Restoring {what}…", what = items(*count)),
-                Working::Undoing(what) => undo::undoing(what),
+                Working::Undoing(Some(what)) => undo::undoing(what),
+                // For translators: shown when Undo (Ctrl+Z) was pressed again and waits for the one before it to end.
+                Working::Undoing(None) => t!("Undoing…"),
+                // For translators: shown while Redo (Ctrl+Y) does again what Undo had taken back, when that takes a
+                // while.
+                Working::Redoing => t!("Redoing…"),
             };
-            window.push_notification(
-                Notification::info(message)
-                    .id1::<BusyToast>(usize_from_u64(*id))
-                    .autohide(false),
-                cx,
-            );
+            let note = Notification::info(message).id1::<BusyToast>(usize_from_u64(*id));
+            corner::show_under_way(note, window, cx);
             window_state::taskbar_progress(window, ProgressState::Indeterminate, None, None);
         }
         BusyEvent::Ended { id, was_shown, idle } => {
@@ -267,13 +349,11 @@ pub fn ask(question: &Ask, window: &mut Window, cx: &mut App) {
         Ask::TooBig(purge) => (t!("Too big for the Recycle Bin"), purge),
         Ask::Taken(items) => return ask_taken(items, window, cx),
     };
-    let message = match purge.names.as_slice() {
-        [one] => t!("Delete “{name}” for good? It can't be restored afterwards.", name = one),
-        _ => t!(
-            "Delete {what} for good? They can't be restored afterwards.",
-            what = items(purge.paths.len())
-        ),
+    let one = match purge.names.as_slice() {
+        [one] => Some(one.as_str()),
+        _ => None,
     };
+    let message = for_good_question(one, &items(purge.paths.len()));
     let purge = purge.clone();
     dialogs::confirm(
         window,
@@ -287,6 +367,21 @@ pub fn ask(question: &Ask, window: &mut Window, cx: &mut App) {
             explorer::explorer(cx).update(cx, |explorer, cx| explorer.confirm_purge(purge, cx).detach());
         },
     );
+}
+
+/// Asks whether to delete for good: what has the name `one` when there is a single item, and else `what`, which says how
+/// many.
+pub(crate) fn for_good_question(one: Option<&str>, what: &str) -> SharedString {
+    match one {
+        Some(name) => t!(
+            "Delete “{name}” for good? It can't be restored afterwards.",
+            name = name
+        ),
+        None => t!(
+            "Delete {what} for good? They can't be restored afterwards.",
+            what = what
+        ),
+    }
 }
 
 /// Asks what to do with `items`, whose names are taken where they go back to from the Recycle Bin.
@@ -426,10 +521,9 @@ fn service_source(cx: &App) -> Option<ServiceSource> {
     Some(ServiceSource::core(core.app.clone()))
 }
 
-fn updating_service() -> Notification {
-    Notification::info(t!("Updating instant search…"))
-        .id::<ServiceToast>()
-        .autohide(false)
+fn show_updating_service(window: &mut Window, cx: &mut App) {
+    let note = Notification::info(t!("Updating instant search…")).id::<ServiceToast>();
+    corner::show_under_way(note, window, cx);
 }
 
 /// After the app updates, its service follows: once per run, if the service runs an older build than the app, it takes
@@ -458,10 +552,7 @@ pub fn service_update(window: &mut Window, cx: &mut App) {
             if !info.outdated() {
                 return;
             }
-            if cx
-                .update(|window, cx| window.push_notification(updating_service(), cx))
-                .is_err()
-            {
+            if cx.update(show_updating_service).is_err() {
                 return;
             }
             let quiet = (source.update)().await;
@@ -518,7 +609,7 @@ pub fn update_instant_search(window: &mut Window, cx: &mut App) {
     let Some(source) = service_source(cx) else {
         return;
     };
-    window.push_notification(updating_service(), cx);
+    show_updating_service(window, cx);
     window
         .spawn(cx, async move |cx| {
             let result = (source.enable)().await;
@@ -567,6 +658,10 @@ fn doing(what: &Doing) -> SharedString {
         Doing::ExtractingFromArchive(Subject::Many(count)) => {
             t!("Extracting {what} from the archive", what = items(*count))
         }
+        // For translators: files that were copied in Outlook or in a Remote Desktop window, before they are pasted.
+        Doing::Fetching(Promise::Copied) => t!("Getting the copied files"),
+        // For translators: a picture that was dragged out of a web page, or a mail's attachments, before they are copied.
+        Doing::Fetching(Promise::Dropped) => t!("Getting the dropped files"),
         Doing::Mounting(name) => t!("Mounting “{name}”", name = name),
         Doing::CopyingOut(name) => t!("Copying out “{name}”", name = name),
     }
@@ -591,6 +686,8 @@ fn failed_title(what: &ArchiveFailure) -> SharedString {
         ),
         ArchiveFailure::Extract(Subject::One(name)) => t!("Couldn't extract “{name}”", name = name),
         ArchiveFailure::Extract(Subject::Many(count)) => t!("Couldn't extract {what}", what = items(*count)),
+        ArchiveFailure::Paste => t!("Couldn't paste"),
+        ArchiveFailure::Drop => t!("Couldn't copy the dropped files"),
         ArchiveFailure::Drag => t!("Couldn't drag these items"),
         ArchiveFailure::Mount(name) => t!("Couldn't mount “{name}”", name = name),
     }
@@ -624,9 +721,7 @@ fn working(id: u64, what: &Doing, percent: Option<u8>) -> Notification {
         Some(percent) => t!("{doing}… {percent}%", doing = doing(what), percent = percent),
         None => t!("{doing}…", doing = doing(what)),
     };
-    let note = Notification::info(message)
-        .id1::<ArchiveToast>(usize_from_u64(id))
-        .autohide(false);
+    let note = Notification::info(message).id1::<ArchiveToast>(usize_from_u64(id));
     if !what.stoppable() {
         return note;
     }
@@ -643,7 +738,7 @@ fn working(id: u64, what: &Doing, percent: Option<u8>) -> Notification {
 pub fn archive(notice: &ArchiveNotice, window: &mut Window, cx: &mut App) {
     match notice {
         ArchiveNotice::Shown { id, doing, percent } => {
-            window.push_notification(working(*id, doing, *percent), cx);
+            corner::show_under_way(working(*id, doing, *percent), window, cx);
             window_state::taskbar_progress(window, ProgressState::Indeterminate, None, None);
         }
         ArchiveNotice::Progress {
@@ -660,7 +755,7 @@ pub fn archive(notice: &ArchiveNotice, window: &mut Window, cx: &mut App) {
                 window_state::taskbar_progress(window, ProgressState::Normal, Some(*done), Some(*total));
             }
             if *shown {
-                window.push_notification(working(*id, doing, Some(*percent)), cx);
+                corner::show_under_way(working(*id, doing, Some(*percent)), window, cx);
             }
         }
         ArchiveNotice::Ended { id, was_shown, idle } => {
@@ -679,7 +774,8 @@ pub fn archive(notice: &ArchiveNotice, window: &mut Window, cx: &mut App) {
             verb,
         } => skipped(*count, names, *more, reason, *verb, window, cx),
         ArchiveNotice::Failed { what, message } => {
-            window.push_notification(Notification::error(message.clone()).title(failed_title(what)), cx);
+            let note = failed(Notification::error(message.clone()).title(failed_title(what)), window);
+            window.push_notification(note, cx);
         }
         ArchiveNotice::Compressed { what, zip } => {
             window.push_notification(Notification::success(compressed(what, zip)), cx);
@@ -722,11 +818,13 @@ fn skipped(
     let title = match verb {
         SkippedVerb::Added => t!("{files} couldn't be added", files = files),
         SkippedVerb::Extracted => t!("{files} couldn't be extracted", files = files),
+        SkippedVerb::Pasted => t!("{files} couldn't be pasted", files = files),
+        SkippedVerb::Copied => t!("{files} couldn't be copied", files = files),
     };
     let note = Notification::warning(skipped_words(names, more, reason))
         .title(title)
         .id::<SkippedToast>()
-        .hide_after(Duration::from_secs(10));
+        .hide_after(FAILED_FOR);
     window.push_notification(note, cx);
 }
 
@@ -737,7 +835,7 @@ fn skipped_words(names: &[String], more: usize, reason: &str) -> SharedString {
 
 /// The first names and how many others there are, as one list in the interface's language.
 fn listed(names: &[String], more: usize) -> String {
-    let mut listed: Vec<String> = names.iter().map(|name| format!("“{name}”")).collect();
+    let mut listed: Vec<String> = names.iter().map(|name| i18n::quoted(name)).collect();
     if more > 0 {
         listed.push(plural(more, "other"));
     }
@@ -1385,9 +1483,90 @@ mod service_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::show;
+    use crate::explorer::fake::FakeDisk;
+    use crate::explorer::{self, Failing, OpNotice, UndoAction, UndoWhat};
     use crate::kit::prelude::*;
     use crate::{testing, theme};
     use gpui_kit::TestAppContext;
+    use std::time::Duration;
+
+    /// Bug: why a copy or a zip had failed was gone after five seconds, sooner than "Copied 3 items", and whoever was at
+    /// another window meanwhile never saw it.
+    #[gpui_kit::test]
+    fn why_work_failed_stays_long_enough_to_be_read(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = testing::window(cx);
+        visual.update(|_, cx| explorer::init_with(cx, FakeDisk::new().source()));
+        // Whether the notice is still there after so many seconds.
+        let mut stays = |in_front: bool, seconds: u64| {
+            if in_front {
+                visual.update(|window, _| window.activate_window());
+            } else {
+                visual.deactivate_window();
+            }
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                let notice = OpNotice::Failed {
+                    what: Failing::Delete,
+                    message: "The disk is full".into(),
+                };
+                show(&notice, window, cx);
+            });
+            testing::settle_notifications(&mut visual);
+            visual.executor().advance_clock(Duration::from_secs(seconds));
+            testing::settle_notifications(&mut visual);
+            let is_there = testing::notices(&mut visual) == 1;
+            visual.update(WindowExt::clear_notifications);
+            testing::settle_notifications(&mut visual);
+            is_there
+        };
+        assert!(stays(true, 7));
+        assert!(!stays(true, 12));
+        assert!(stays(false, 60));
+    }
+
+    /// There is one notice after each press, and the one of what Redo did takes it back.
+    #[gpui_kit::test]
+    fn what_redo_did_takes_the_place_of_what_undo_did_and_offers_undo(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = testing::window(cx);
+        let what = UndoWhat::Move(3);
+        let undo = visual.update(|_, cx| {
+            explorer::init_with(cx, FakeDisk::new().source());
+            let back = UndoAction::MoveBack(Vec::new());
+            explorer::explorer(cx).update(cx, |e, cx| e.remember_undo(what.clone(), back, cx))
+        });
+        let failed = OpNotice::RedoFailed {
+            message: "In use".into(),
+        };
+        let again = OpNotice::UndoFailed {
+            what: what.clone(),
+            message: "In use".into(),
+            again: Some(undo),
+        };
+        for (notice, offers) in [
+            (again, true),
+            (OpNotice::NothingToRedo, false),
+            (failed, false),
+            (OpNotice::Undid { what: what.clone() }, false),
+            (OpNotice::Redid { what, undo }, true),
+        ] {
+            visual.update(|window, cx| show(&notice, window, cx));
+            testing::settle_notifications(&mut visual);
+            let offer = if matches!(notice, OpNotice::UndoFailed { .. }) {
+                "Try again"
+            } else {
+                "Undo"
+            };
+            let there = (testing::notices(&mut visual), testing::has(&mut visual, offer));
+            assert_eq!(there, (1, offers), "{notice:?}");
+        }
+        testing::click_label(&mut visual, "Undo");
+        testing::settle_notifications(&mut visual);
+        assert_eq!(testing::notices(&mut visual), 0);
+        assert!(!visual.update(|_, cx| explorer::explorer(cx).read(cx).has_undo(undo)));
+    }
 
     /// A notice stands at the end that the interface reads to, and what is pressed on it is at that end of it.
     #[gpui_kit::test]

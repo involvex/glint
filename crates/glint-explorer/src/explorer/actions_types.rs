@@ -12,6 +12,8 @@
 //! [`Request`](super::ExplorerEvent::Request)).
 
 use super::types::TabId;
+use glint_core::plugins::Shows;
+use glint_model::custom::Target;
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use std::collections::HashMap;
@@ -129,6 +131,12 @@ pub enum Request {
         /// What to open.
         files: Vec<FileEntry>,
     },
+    /// Ask whether to open this many folders in tabs, and open them on a yes
+    /// ([`Explorer::open_in_tabs`](super::Explorer::open_in_tabs)).
+    OpenTabs {
+        /// What to open.
+        folders: Vec<Location>,
+    },
     /// Hand these files to the dialog that the window answers: where another window would open them, this one chooses
     /// them ([`Choosing`](super::Choosing)).
     Choose {
@@ -137,6 +145,19 @@ pub enum Request {
     },
     /// List files of every kind, whichever the dialog that the window answers asks for.
     EveryKind,
+    /// Show this page of a plugin beside the files.
+    PageBeside(PageBeside),
+}
+
+/// A page of a plugin that belongs beside the files, and not in a tab or in a dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageBeside {
+    /// The plugin, by its folder's name.
+    pub plugin: String,
+    /// The place or the command that has the page, by its label.
+    pub shows: (Shows, String),
+    /// What the command is for.
+    pub targets: Arc<[Target]>,
 }
 
 /// What failed, for the title of the error notice that says why.

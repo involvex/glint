@@ -4,14 +4,17 @@
 //! what the matching `paths` function gives for that text. A path that isn't valid Unicode keeps every unit, because
 //! its unpaired surrogates are swapped for stand-ins while a rule runs (`stand_in.rs`).
 
+mod moves;
 #[cfg(test)]
 mod proptests;
 mod stand_in;
 #[cfg(test)]
 mod tests;
 
+pub use moves::Moves;
 pub(crate) use stand_in::StandIns;
 
+use crate::plugins::OfPlugin;
 use crate::{archives, path_json, paths};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
@@ -55,6 +58,8 @@ pub enum Place {
     Recent,
     /// The photos and videos in the gallery's folders ([`paths::GALLERY`]).
     Gallery,
+    /// A page that a plugin adds ([`paths::PLUGIN`]).
+    Plugin(OfPlugin),
 }
 
 /// One step of a breadcrumb trail.
@@ -75,6 +80,7 @@ impl Place {
             Place::RecycleBin => paths::RECYCLE_BIN,
             Place::Recent => paths::RECENT,
             Place::Gallery => paths::GALLERY,
+            Place::Plugin(place) => place.text(),
         }
     }
 
@@ -89,16 +95,17 @@ impl Place {
         } else if paths::is_gallery(text) {
             Some(Place::Gallery)
         } else {
-            None
+            OfPlugin::named(text).map(Place::Plugin)
         }
     }
 }
 
 impl Location {
     /// The location `text` names, by these rules in this order. The empty text is This PC. The Recycle Bin, Recent and
-    /// the Gallery are named in any ASCII case. A path with a name that has an archive's extension is in the archive
-    /// that the first such name ends ([`archives::archive_in_path`]), and is the archive's top when only separators
-    /// follow that name. Any other text is a disk path, taken as it is written.
+    /// the Gallery are named in any ASCII case, and a plugin's page as [`paths::plugin_place`] tells. A path with a name
+    /// that has an archive's extension is in the archive that the first such name ends ([`archives::archive_in_path`]),
+    /// and is the archive's top when only separators follow that name. Any other text is a disk path, taken as it is
+    /// written.
     #[must_use]
     pub fn parse(text: &str) -> Location {
         Location::from_path(text)
@@ -171,6 +178,21 @@ impl Location {
     #[must_use]
     pub fn is_gallery(&self) -> bool {
         matches!(self, Location::Place(Place::Gallery))
+    }
+
+    /// The plugin's page that this is.
+    #[must_use]
+    pub fn plugin_place(&self) -> Option<OfPlugin> {
+        match self {
+            Location::Place(Place::Plugin(place)) => Some(*place),
+            _ => None,
+        }
+    }
+
+    /// Whether a page stands there and no list of items: This PC, and what plugins add.
+    #[must_use]
+    pub fn is_page(&self) -> bool {
+        matches!(self, Location::Place(Place::ThisPc | Place::Plugin(_)))
     }
 
     /// Whether this is a folder, on a disk or in an archive, rather than a place, as [`paths::is_folder_path`] tells.

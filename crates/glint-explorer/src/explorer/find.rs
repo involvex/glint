@@ -36,6 +36,7 @@ use super::errors::FindError;
 use super::find_types::{
     FLAT_QUERY, FindEngine, FindNotice, FindOptions, Found, InsideFiles, Matching, SearchIndex, Wider,
 };
+use super::history::restored_selection;
 use super::in_comments::Flagged;
 use super::model::{Explorer, Prefs};
 use super::tab::Selection;
@@ -46,11 +47,15 @@ use glint_model::location::Location;
 use glint_model::store::SavedSearch;
 use gpui_kit::{App, AsyncApp, Context, Task, WeakEntity};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Once this many results show, a batch that would grow the list by less than a quarter waits for the next one.
 const WORTH_WAITING_FROM: usize = 2_000;
+/// Once this many show, a batch waits until the list grows to twice its length: what shows is copied each time, some
+/// 50 ms for 100,000 results.
+const WORTH_DOUBLING_FROM: usize = 50_000;
 /// Where instant search stands is asked again when it was last read this long ago and a search as you type asks.
 const INDEX_FRESH: Duration = Duration::from_secs(30);
 /// How long a search without the index may take before the window offers instant search.
@@ -109,12 +114,28 @@ fn bare_term(word: &str) -> &str {
 }
 
 /// Whether `text` starts with a drive letter, a colon and a separator ("D:\", "d:/").
-fn starts_with_drive(text: &str) -> bool {
+pub(super) fn starts_with_drive(text: &str) -> bool {
     let mut chars = text.chars();
     matches!(
         (chars.next(), chars.next(), chars.next()),
         (Some(letter), Some(':'), Some('\\' | '/')) if letter.is_ascii_alphabetic()
     )
+}
+
+/// Whether `term` is a path on a drive. Among an expression's terms (`regex`) `x:\s*\d+` is none, though it starts like
+/// one: `\s` and `\d` are classes there.
+pub(super) fn names_drive(term: &str, regex: bool) -> bool {
+    starts_with_drive(term) && !(regex && has_a_class(term))
+}
+
+/// Whether `text` has one of the classes of an expression, `\d` say. A folder's name goes on after its first letter:
+/// `D:\docs` has none.
+fn has_a_class(text: &str) -> bool {
+    text.split('\\').skip(1).any(|after| {
+        let mut chars = after.chars();
+        matches!(chars.next(), Some('d' | 'D' | 'w' | 'W' | 's' | 'S' | 'b' | 'B'))
+            && chars.next().is_none_or(|c| !c.is_alphanumeric())
+    })
 }
 
 /// Whether the path `typed` is `folder` or below it, by whole names: `d:\workshop` is not below `d:\work`. Both are
@@ -125,13 +146,16 @@ fn is_within(typed: &str, folder: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
-/// Where a search from `location` looks: there, unless an absolute drive path typed outside it names another.
-pub(super) fn find_scope(query: &str, location: &Location) -> Location {
-    if location.is_this_pc() {
-        return location.clone();
+/// Where a search from `location` looks: there, unless an absolute drive path typed outside it names another. From a page
+/// (This PC, a plugin's) it looks on every drive. With `regex` the words are an expression.
+pub(super) fn find_scope(query: &str, location: &Location, regex: bool) -> Location {
+    if location.is_page() {
+        return Location::default();
     }
     let all = terms(query);
-    let Some(term) = all.iter().map(|w| bare_term(w)).find(|w| starts_with_drive(w)) else {
+    // After `path:` it is a path in any case.
+    let drive = |word: &str| names_drive(bare_term(word), regex && after_prefix(word, "path:").is_none());
+    let Some(term) = all.iter().find(|w| drive(w)).map(|w| bare_term(w)) else {
         return location.clone();
     };
     let typed = term.replace('/', "\\").to_lowercase();
@@ -172,10 +196,10 @@ fn find_options(prefs: &Prefs, wider: &Wider, query: &str) -> FindOptions {
     }
 }
 
-/// What is inside the files: searched too when the search has words for it, unasked below a drive's top. Also
-/// whether that search starts with this one.
-fn inside_plan(query: &str, scope: &Location, wider: &Wider) -> (Inside, bool) {
-    let words = super::inside::inside_words(query);
+/// What is inside the files: searched too when the search has words for it (`regex`: an expression), unasked below a
+/// drive's top. Also whether that search starts with this one.
+fn inside_plan(query: &str, scope: &Location, wider: &Wider, regex: bool) -> (Inside, bool) {
+    let words = super::inside::text_asked(query, regex);
     let can_inside = !words.is_empty() && super::inside::can_search_inside(scope);
     let inside_now = can_inside
         && wider.inside != InsideFiles::NamesOnly
@@ -260,7 +284,7 @@ impl Explorer {
         if outdated && glint_model::entries::has_filter_or_path(query) {
             return false;
         }
-        let scope = find_scope(query, location);
+        let scope = find_scope(query, location, super::inside::switches(cx).matching.regex);
         if scope.is_this_pc() {
             self.searched_drives().all(|d| self.indexed(&d.path))
         } else {
@@ -331,22 +355,17 @@ impl Explorer {
         self.run_find_with(tab, query, wider, true, cx)
     }
 
-    /// A search brought back from Back or Forward runs again where it ran (its results weren't kept, or weren't all
-    /// in when it was left). The history already has it where it belongs.
+    /// A search brought back from Back or Forward runs again as `wider` says it ran (its results weren't kept, or weren't
+    /// all in when it was left). The history already has it where it belongs.
     #[must_use = "dropping the task stops waiting for the search, not the search; `.detach()` it to let it run"]
     pub(super) fn run_find_again(
         &mut self,
         tab: TabId,
         query: &str,
-        scope: Location,
+        wider: &Wider,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        // Only a flat view has no words.
-        let wider = Wider {
-            flat: query.is_empty(),
-            ..Wider::in_scope(scope)
-        };
-        self.run_find_with(tab, query, &wider, false, cx)
+        self.run_find_with(tab, query, wider, false, cx)
     }
 
     /// Runs a search in `tab`. With `history`, a search begun where the tab showed its folder is a place of its own
@@ -368,16 +387,22 @@ impl Explorer {
             return Task::ready(());
         };
         let prefs = Prefs::read(cx);
-        let scope = wider.scope.clone().unwrap_or_else(|| find_scope(query, &t.location));
+        let regex = super::inside::switches(cx).matching.regex;
+        let typed_scope = || find_scope(query, &t.location, regex);
+        let scope = wider.scope.clone().unwrap_or_else(typed_scope);
         // Every file of every drive isn't a view anyone can use: a flat view is one folder's.
         if flat && scope.is_this_pc() {
             return Task::ready(());
         }
         // A flat view asks the engine for every file; the run itself has no words.
         let (asked, query) = if flat { (FLAT_QUERY, "") } else { (query, query) };
-        // What's in the Recycle Bin isn't in folders to search: the box filters it as it's typed.
-        if scope.is_recycle_bin() {
-            cx.emit(ExplorerEvent::Find(FindNotice::NothingBelowRecycleBin));
+        // What's in the Recycle Bin, the Gallery or Recent isn't in folders to search: the box filters it as it's typed.
+        if scope.is_recycle_bin() || scope.is_gallery() || scope.is_recent() {
+            if scope.is_recycle_bin() {
+                cx.emit(ExplorerEvent::Find(FindNotice::NothingBelowRecycleBin));
+            }
+            // The results of a drive that was typed here go, and the box narrows the place again.
+            self.leave_find(Some(tab), cx);
             return Task::ready(());
         }
         self.searching.seq += 1;
@@ -396,11 +421,15 @@ impl Explorer {
         // The same folder searched again keeps showing the last results until the first new ones come.
         let before = t.find.as_ref().filter(|f| f.scope == scope);
         let entries = before.map_or_else(no_entries, |f| f.entries.clone());
+        // The same search again also keeps what is selected.
+        let again = before.is_some_and(|f| f.query == query && f.flat == flat);
+        // Close matches stay listed as such: they don't have the words as they were typed.
+        let fuzzy = again && before.is_some_and(|f| f.caveats.fuzzy);
         let engine = t.find.as_ref().and_then(|f| f.engine);
         let kept = !entries.is_empty();
         // The folder, as it was before the search: Back from the results goes there.
         let folder = (history && t.ready && t.find.is_none()).then(|| t.folder_visit());
-        let (inside, inside_now) = inside_plan(query, &scope, wider);
+        let (inside, inside_now) = inside_plan(query, &scope, wider, regex);
         // The older search's content search (this tab's) ends with it.
         self.inside_left(tab);
         self.update_tab(tab, |t| {
@@ -415,16 +444,24 @@ impl Explorer {
                 flat,
                 engine,
                 scope,
+                wider: wider.clone(),
                 entries,
+                lost: no_entries(),
                 kept,
                 running: true,
                 elapsed: Duration::ZERO,
-                caveats: Caveats::default(),
+                caveats: Caveats {
+                    limited: false,
+                    fuzzy,
+                    no_hidden: !options.hidden,
+                },
                 error: None,
                 skipped,
                 inside,
             });
-            t.selection = Selection::default();
+            if !again {
+                t.selection = Selection::default();
+            }
             t.renaming = None;
         });
         if self.resolve_view(tab, cx) {
@@ -477,17 +514,14 @@ impl Explorer {
         cx.spawn(async move |_, _| while wait.recv().await.is_ok() {})
     }
 
-    /// F5 with results showing: the same search again, where it was run. Nothing if the active tab shows no search.
+    /// F5 with results showing: the same search again, where it was run and as widely. Nothing if the active tab shows no
+    /// search.
     #[must_use = "dropping the task stops waiting for the search, not the search; `.detach()` it to let it run"]
     pub fn rerun_find(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let Some(find) = self.active_tab().and_then(|t| t.find.as_ref()) else {
             return Task::ready(());
         };
-        let (query, scope) = (find.query.clone(), find.scope.clone());
-        let wider = Wider {
-            flat: find.flat,
-            ..Wider::in_scope(scope)
-        };
+        let (query, wider) = (find.query.clone(), find.again());
         self.run_find(&query, &wider, cx)
     }
 
@@ -581,6 +615,7 @@ impl Explorer {
             }
         });
         self.rebuild_rows(tab, cx);
+        self.keep_what_was_found(tab, cx);
         cx.emit(ExplorerEvent::TabChanged(tab));
         cx.notify();
     }
@@ -700,7 +735,8 @@ impl Explorer {
         }
         if !ended && !progress.pending.is_empty() {
             let shown = run.entries.len();
-            let worth_waiting = shown >= WORTH_WAITING_FROM && progress.pending.len() * 4 < shown;
+            let part = if shown < WORTH_DOUBLING_FROM { 4 } else { 1 };
+            let worth_waiting = shown >= WORTH_WAITING_FROM && progress.pending.len() * part < shown;
             if !worth_waiting {
                 flagged.extend(add_pending(&mut run, progress));
                 changed = true;
@@ -734,6 +770,9 @@ impl Explorer {
             self.inside_left(tab);
         }
         self.rebuild_rows(tab, cx);
+        if ended {
+            self.keep_what_was_found(tab, cx);
+        }
         // Not `tab_changed`: nothing the session keeps changed, and this runs for every batch.
         cx.emit(ExplorerEvent::TabChanged(tab));
         cx.notify();
@@ -741,6 +780,28 @@ impl Explorer {
             self.offer_instant_search(cx);
         }
         ended
+    }
+
+    /// The search in `tab` has ended: what stayed selected from the same one before and wasn't found again isn't selected
+    /// any more. A command would reach it unseen.
+    pub(super) fn keep_what_was_found(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some(t) = self.tabs.get(&tab) else { return };
+        let Some(find) = t.find.as_ref().filter(|find| !find.running && !find.inside.running) else {
+            return;
+        };
+        let was = &t.selection;
+        let found = |path: &&Path| find.entries.iter().any(|entry| entry.path == **path);
+        let now = if was.is_empty() {
+            // The keyboard can be on an item that isn't selected.
+            Selection {
+                focus: was.focus().filter(found).map(Path::to_path_buf),
+                anchor: was.anchor().filter(found).map(Path::to_path_buf),
+                ..Selection::default()
+            }
+        } else {
+            restored_selection(was, &find.entries)
+        };
+        self.replace_selection(tab, now, cx);
     }
 
     /// After a slow search without the index: what it would have been with it, once. Raised only when instant search
@@ -913,7 +974,22 @@ mod tests {
 
     /// [`super::find_scope`] from the folder `path`, as text.
     fn find_scope(query: &str, path: &str) -> String {
-        super::find_scope(query, &Location::parse(path)).text().into_owned()
+        super::find_scope(query, &Location::parse(path), false)
+            .text()
+            .into_owned()
+    }
+
+    /// Bug: `x:\s*\d+` was searched for on a drive X:.
+    #[test]
+    fn an_expression_that_starts_like_a_drives_path_is_searched_for_here() {
+        let scope = |query, regex| super::find_scope(query, &Location::parse("C:\\Users"), regex);
+        for query in [r"x:\s*\d+", r"T:\d\d", r"x:\w", r"y:\b"] {
+            assert_eq!(scope(query, true), Location::parse("C:\\Users"), "{query}");
+        }
+        for query in [r"D:\work \d+", r"D:\docs\*.txt", r"D:\", r"path:D:\d"] {
+            assert_eq!(scope(query, true), Location::parse("D:\\"), "{query}");
+        }
+        assert_eq!(scope(r"D:\d", false), Location::parse("D:\\"));
     }
 
     #[test]

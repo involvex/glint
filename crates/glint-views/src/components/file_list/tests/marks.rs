@@ -2,11 +2,12 @@
 
 use super::super::cells::{chips_fit, describe_marked, first_line, row_marks};
 use super::*;
+use crate::components::file_grid::labeled_in;
 use crate::components::row_facts::{self, MediaCells, fake};
 use crate::explorer::tags;
 use crate::testing::marks;
 use crate::{state, theme};
-use glint_model::marks::{Marks, NotMarked};
+use glint_model::marks::{Marks, NotMarked, default_labels};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
@@ -85,7 +86,13 @@ fn has(ui: &mut Ui, id: (&'static str, usize)) -> bool {
     })
 }
 
+/// Whether the list draws a folder in the color of the label Red.
+fn has_a_red_folder(ui: &mut Ui) -> bool {
+    testing::has_id(&mut ui.visual, labeled_in(theme::label_tone(0x00ef_4444)))
+}
+
 /// Row 1 of [`small_disk`] is alpha.txt, 2 is berry.png, 3 is beta.md (by name); row 0 is the folder.
+const DOCS: &str = "C:\\x\\docs";
 const ALPHA: &str = "C:\\x\\alpha.txt";
 const BETA: &str = "C:\\x\\beta.md";
 const BERRY: &str = "C:\\x\\berry.png";
@@ -109,6 +116,69 @@ fn a_labeled_row_has_a_wash_and_an_unlabeled_or_unread_one_has_none(cx: &mut Tes
     until(&mut ui, "the wash", |ui| has(ui, ("file-row-wash", 1usize)));
     assert!(!has(&mut ui, ("file-row-wash", 2usize)), "tags alone wash nothing");
     assert!(!has(&mut ui, ("file-row-wash", 0usize)) && !has(&mut ui, ("file-row-wash", 3usize)));
+}
+
+#[gpui_kit::test]
+fn a_labeled_folder_is_in_its_labels_color_until_the_label_is_taken_off(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let red = marks(Some("Red"), &[], None);
+    let backend = fake::MarksBackend::with(&[(ALPHA, red.clone())]);
+    let marks_read: Arc<dyn tags::Backend> = backend.clone();
+    cx.update(|cx| {
+        tags::init_with(cx, marks_read);
+        row_facts::init_with(cx, fake::Media::with(vec![]));
+    });
+    let disk = small_disk();
+    let mut ui = open(cx, &disk, "C:\\x");
+    until(&mut ui, "the marks", |ui| has(ui, ("file-row-wash", 1usize)));
+    assert!(!has_a_red_folder(&mut ui), "a file keeps its kind's color");
+    let listed = disk.listed();
+    ui.visual.update(|_, cx| backend.change(DOCS, red, cx));
+    until(&mut ui, "a red folder", has_a_red_folder);
+    ui.visual.update(|_, cx| backend.change(DOCS, Marks::default(), cx));
+    until(&mut ui, "an ordinary folder", |ui| !has_a_red_folder(ui));
+    assert_eq!(disk.listed(), listed, "nothing was listed again for it");
+}
+
+#[gpui_kit::test]
+fn a_known_folder_keeps_its_own_picture_with_a_label(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = small_disk();
+    disk.set_known(vec![explorer::KnownFolder {
+        id: glint_model::paths::KnownId::Documents,
+        name: "Documents",
+        path: DOCS.into(),
+    }]);
+    let (mut ui, gate) = open_marked(cx, &disk, "C:\\x", &[(DOCS, marks(Some("Red"), &[], None))]);
+    let explorer = ui.explorer.clone();
+    explorer
+        .update(&mut ui.visual, |e, cx| e.init_explorer(Vec::new(), cx))
+        .detach();
+    until(&mut ui, "the known folder", |ui| {
+        explorer.read_with(&ui.visual, |e, _| e.known_id_of(Path::new(DOCS)).is_some())
+    });
+    explorer.update(&mut ui.visual, |e, cx| {
+        e.navigate(Location::parse("C:\\x"), NavOptions::default(), cx);
+    });
+    gate.open();
+    until(&mut ui, "its wash", |ui| has(ui, ("file-row-wash", 0usize)));
+    assert!(!has_a_red_folder(&mut ui));
+}
+
+/// Yellow on its own light wash is the weakest. The folder without a label is at 2.1 on the light sheet.
+#[test]
+fn a_folder_in_its_labels_color_stands_out_from_the_wash_of_its_row() {
+    for t in [Tokens::light(), Tokens::dark()] {
+        let sheet = theme::as_color(t.background);
+        for label in default_labels() {
+            let looks = row_marks(&marks(Some(&label.name), &[], None), &default_labels());
+            let look = looks.label.expect("a label of this PC");
+            let washed = sheet.toward(theme::as_color(look.wash), f64::from(look.wash.a));
+            let reads = theme::as_color(look.tone).contrast(washed);
+            let least = if t.dark { 3.5 } else { 1.65 };
+            assert!(reads >= least, "{} at {reads:.2}", label.name);
+        }
+    }
 }
 
 #[gpui_kit::test]

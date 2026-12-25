@@ -4,47 +4,70 @@
 use super::pages::{self, Group, Page};
 use super::{SettingsView, widgets};
 use crate::kit::prelude::*;
+use crate::theme::glass::{Pane, is_glass};
 use crate::{i18n, t, theme};
 
 /// How wide the list of pages is, in spacing units, and the strip of their signs that takes its place in a narrow window.
 const LIST: f32 = 56.;
 const STRIP: f32 = 13.;
 
+/// How a page's row in the list looks.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Its place in the list.
+    at: usize,
+    /// It is the page shown.
+    chosen: bool,
+    /// The keyboard is on it.
+    lit: bool,
+    /// The window has room for its sign alone.
+    narrow: bool,
+}
+
 impl SettingsView {
     /// The pages in groups, under the search box; in a `narrow` window only their signs.
-    pub(super) fn side(&mut self, narrow: bool, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn side(
+        &mut self,
+        narrow: bool,
+        t: &theme::Tokens,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let searching = !self.search.read(cx).value().is_empty();
+        let by_keyboard = self.pages.is_focused(window) && window.last_input_was_keyboard();
         let updates = self.tools.read(cx).counts().updates;
+        let can_scroll = self.can_scroll(window, cx);
         let mut items: Vec<AnyElement> = Vec::new();
         let mut shown = None;
         let mut last_group = None;
-        for page in Page::ALL {
+        for (at, page) in Page::ALL.into_iter().enumerate() {
             let group = page.group();
             if last_group.replace(group) != Some(group) {
                 items.extend(Self::group_start(group, narrow, t));
             }
             let chosen = page == self.page && !searching;
-            if chosen && std::mem::take(&mut self.reveal_page) {
+            if chosen && can_scroll && std::mem::take(&mut self.reveal_page) {
                 shown = Some(items.len());
             }
-            items.push(Self::page_row(page, (chosen, narrow), updates, t, cx));
-        }
-        // A page that was opened from elsewhere can be out of sight in the list. The one next to it comes into view with it,
-        // so that it isn't at the very edge.
-        if let Some(at) = shown {
-            let above = |row: Bounds<Pixels>| row.top() < self.side_scroll.bounds().top();
-            let next = if self.side_scroll.bounds_for_item(at).is_some_and(above) {
-                at.saturating_sub(1)
-            } else {
-                (at + 1).min(items.len() - 1)
+            let look = Look {
+                at,
+                chosen,
+                lit: page == self.page && by_keyboard,
+                narrow,
             };
-            self.side_scroll.scroll_to_item(next);
+            items.push(Self::page_row(page, look, updates, t, cx));
+        }
+        if let Some(at) = shown {
+            self.reveal_item(at, items.len());
         }
         let list = col()
             .id("settings-sections")
-            .role(Role::Navigation)
+            .role(Role::TabList)
             .aria_label(t!("Settings sections"))
             .test_support()
+            .aria_size_of_set(Page::ALL.len())
+            .track_focus(&self.pages)
+            .on_key_down(cx.listener(Self::page_key))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.side_scroll)
@@ -54,7 +77,8 @@ impl SettingsView {
             .children(items);
         // It fades out at its foot while there is more of it below than the air under its last page.
         let below = self.side_scroll.max_offset().y + self.side_scroll.offset().y;
-        let more = below > theme::rem_size(cx) * 0.8;
+        // On glass there is no color to fade out in.
+        let more = below > theme::rem_size(cx) * 0.8 && !is_glass(Pane::Floating, cx);
         // As round as the dialog inside its border, whose corners it has.
         let corner = theme::size::RADIUS_XL - px(1.);
         let list = div()
@@ -87,7 +111,8 @@ impl SettingsView {
             .flex_none()
             .h_full()
             .w(space(if narrow { STRIP } else { LIST }))
-            .bg(t.chrome)
+            .bg(theme::glass::side(t.chrome, cx))
+            .text_color(t.foreground)
             .border_color(t.border);
         let side = if i18n::is_rtl() {
             side.border_l_1().rounded_tr(corner).rounded_br(corner)
@@ -109,6 +134,31 @@ impl SettingsView {
         )
         .child(self.search_box(t).px(space(2.5)).pb(space(2.)))
         .child(list)
+    }
+
+    /// Whether the list can scroll to a page. The first time it is drawn it doesn't know yet where its pages are, and
+    /// scrolls to nothing: then it is drawn once more.
+    fn can_scroll(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let was_drawn = self.side_scroll.children_count() > 0;
+        if !was_drawn {
+            let id = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(id));
+        }
+        was_drawn
+    }
+
+    /// Scrolls to the list's item `at` of `count`: a page that was opened from elsewhere can be out of sight. The one next
+    /// to it comes into view with it, so that it isn't at the very edge.
+    fn reveal_item(&self, at: usize, count: usize) {
+        // Where the rows are is told as if nothing were scrolled.
+        let scrolled = self.side_scroll.offset().y;
+        let above = |row: Bounds<Pixels>| row.top() + scrolled < self.side_scroll.bounds().top();
+        let next = if self.side_scroll.bounds_for_item(at).is_some_and(above) {
+            at.saturating_sub(1)
+        } else {
+            (at + 1).min(count - 1)
+        };
+        self.side_scroll.scroll_to_item(next);
     }
 
     /// The box that searches every page.
@@ -142,15 +192,15 @@ impl SettingsView {
     }
 
     /// A page in the side list, with the count of updates waiting on the Tools page.
-    fn page_row(
-        page: Page,
-        (chosen, narrow): (bool, bool),
-        updates: usize,
-        t: &theme::Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn page_row(page: Page, look: Look, updates: usize, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let Look {
+            at,
+            chosen,
+            lit,
+            narrow,
+        } = look;
         let name = page.name();
-        let (over, foreground, pressed, ring) = (t.accent, t.foreground, t.pressed, t.ring);
+        let (over, foreground, pressed) = (t.accent, t.foreground, t.pressed);
         let badge = (page == Page::Tools && updates > 0).then(|| {
             div()
                 .flex_none()
@@ -170,23 +220,23 @@ impl SettingsView {
         // start edge, each behind its sign.
         let row = row_start()
             .id(widgets::id(&["settings-nav", page.slot()]))
-            .role(Role::Button)
+            .role(Role::Tab)
             .aria_label(name.clone())
             .aria_selected(chosen)
+            .aria_position_in_set(at)
+            .when(lit, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
-            .tab_index(0)
             .w_full()
             .flex_none()
             .h(space(7.5))
             .rounded(theme::size::RADIUS)
             .border_1()
-            .border_color(transparent_black())
+            .border_color(if lit { t.ring } else { transparent_black() })
             .cursor_pointer()
             .text_color(foreground)
             .when(chosen, |row| row.bg(t.current).font_weight(FontWeight::MEDIUM))
             .when(!chosen, |row| row.hover(move |style| style.bg(over)))
             .active(move |style| style.bg(pressed))
-            .focus_visible(move |style| style.border_color(ring))
             .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)));
         if narrow {
             return row
@@ -278,15 +328,21 @@ impl SettingsView {
                 .child(nothing)
                 .into_any_element();
         }
-        let rows = found.iter().enumerate().map(|(i, entry)| Self::result(i, entry, t, cx));
+        let rows = found.iter().enumerate();
+        let rows = rows.map(|(i, entry)| Self::result((i, found.len()), entry, t, cx));
         widgets::card(rows.collect(), t).into_any_element()
     }
 
-    /// The `i`th setting that was found: its page's sign, its name and its page.
-    fn result(i: usize, entry: &'static pages::Entry, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
+    /// The `i`th of the `count` settings that were found: its page's sign, its name and its page.
+    fn result(
+        (i, count): (usize, usize),
+        entry: &'static pages::Entry,
+        t: &theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (over, ring) = (t.accent, t.ring);
         let (page, label) = (entry.page.name(), i18n::translate(entry.label));
-        row_start()
+        widgets::pressed_row(i, count)
             .id(widgets::id(&["settings-found", &i.to_string()]))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{page} › {label}")))
@@ -301,7 +357,11 @@ impl SettingsView {
             .cursor_pointer()
             .hover(move |style| style.bg(over))
             .focus_visible(move |style| style.border_color(ring))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_found(entry, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_found(entry, window, cx);
+                // The row goes, so the keyboard goes on into the page.
+                window.focus(&this.focus, cx);
+            }))
             .child(
                 icon(entry.page.icon())
                     .size_4()

@@ -9,13 +9,16 @@ pub mod allocations;
 pub mod around;
 #[cfg(test)]
 pub mod pictures;
+pub mod written;
 
+pub use crate::plugins::none::{AtWork, idle as idle_plugin};
 pub use glint_explorer::testing::{
-    Board, drag_for, entry_of, marks, name_of, plain_drag, read_of, send_answer, share, under,
+    Board, drag_for, entry_of, marks, name_of, page_of, plain_drag, read_of, send_answer, share, under,
 };
 pub use glint_kit::testing::{
-    Host, bounds_of, by_id, click, click_label, element, frames, has, has_id, lock, open_window, press, press_at,
-    role_of, set_rtl, settle, settle_notifications, tab_reaches, type_into, until,
+    Host, bounds_of, by_id, click, click_label, element, frame_after, frames, has, has_id, heard, lock, mirror,
+    on_scrollbar, open_window, passes_on, press, press_at, press_with_at, role_of, second_click_at, set_rtl,
+    set_windows_accent, settle, settle_notifications, tab_reaches, type_into, until,
 };
 
 use crate::clipboard::{NotCopied, Refusing, refusing};
@@ -26,12 +29,16 @@ use crate::platform::secondary::{SecondaryGuard, as_secondary, window_on};
 use glint_core::data_lens::{ColumnKind, TableColumn, TablePreview};
 use glint_core::fsx::{Unreported, unreported};
 use glint_model::store::AppState;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{App, AppContext as _, ClipboardItem, TestAppContext, VisualTestContext};
+#[cfg(test)]
+use gpui_kit::{Modifiers, Pixels, Point, Window, point, px};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
+use std::time::Duration;
 
 /// The top crate's part of the start, which [`init`] runs once it is set (glint-ui's About card).
 static TOP_INIT: OnceLock<fn(&mut App)> = OnceLock::new();
@@ -43,11 +50,35 @@ pub fn set_top_init(top: fn(&mut App)) {
     TOP_INIT.get_or_init(|| top);
 }
 
+/// Whether a tooltip comes once the pointer has rested at `at` for a while.
+#[cfg(test)]
+pub fn has_a_tip(visual: &mut VisualTestContext, at: Point<Pixels>) -> bool {
+    // The caret of a text box comes and goes meanwhile.
+    let blocks = |window: &mut Window, cx: &mut App| {
+        window.render_frame(cx);
+        let quads = window.painted_quads();
+        let wide = quads.iter().filter(|quad| quad.bounds.size.width > px(6.).scale(1.));
+        wide.count()
+    };
+    // From the far corner, where nothing stands that is looked at in tests.
+    let corner = visual.update(|window, _| window.viewport_size());
+    for at in [point(corner.width - px(1.), corner.height - px(1.)), at] {
+        visual.simulate_mouse_move(at, None, Modifiers::none());
+        visual.run_until_parked();
+        visual.update(TestWindowExt::render_frame);
+    }
+    let before = visual.update(blocks);
+    visual.background_executor.advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    visual.update(blocks) > before
+}
+
 /// The views' part of the app's start, minus what needs the real PC: the explorer's part
 /// (`glint_explorer::testing::init`, the kit's part among it) with hop mode off, then the top crate's part if one is
 /// set ([`set_top_init`]). After this a test can open windows.
 pub fn init(cx: &mut App) {
     glint_explorer::testing::init(cx);
+    crate::plugins::none::init(cx);
     // Hop mode's switch is the process's too: a test that ended with it on would hide the next one's cards.
     crate::components::hop::off_for_tests();
     if let Some(top) = TOP_INIT.get() {
@@ -59,6 +90,19 @@ pub fn init(cx: &mut App) {
 pub fn window(cx: &mut TestAppContext) -> VisualTestContext {
     cx.update(init);
     open_window(cx, |_, cx| cx.new(|_| Host)).0
+}
+
+/// What the keys type on an English and on an Arabic keyboard, for a person who has both and the English one on: the
+/// rows from the top, the same with Shift, and the space bar.
+#[must_use]
+pub fn english_and_arabic() -> Vec<Vec<String>> {
+    let english = "1 2 3 4 5 6 7 8 9 0 - = q w e r t y u i o p [ ] a s d f g h j k l ; ' ` \\ z x c v b n m , . /
+        ! @ # $ % ^ & * ( ) _ + Q W E R T Y U I O P { } A S D F G H J K L : \" ~ | Z X C V B N M < > ?";
+    let arabic = "1 2 3 4 5 6 7 8 9 0 - = ض ص ث ق ف غ ع ه خ ح ج د ش س ي ب ل ا ت ن م ك ط ذ \\ ئ ء ؤ ر لا ى ة و ز ظ
+        ! @ # $ % ^ & * ) ( _ + \u{64e} \u{64b} \u{64f} \u{64c} لإ إ ‘ ÷ × ؛ < > \u{650} \u{64d} ] [ لأ أ ـ ، / :
+        \" \u{651} | ~ \u{652} } { لآ آ ’ , . ؟";
+    let keys = |texts: &str| texts.split_whitespace().chain([" "]).map(str::to_owned).collect();
+    vec![keys(english), keys(arabic)]
 }
 
 /// A table that was read whole, of a workbook if nothing says otherwise.
@@ -77,6 +121,7 @@ pub fn table_of(format: &'static str, columns: &[(&str, ColumnKind)], rows: &[&[
             .iter()
             .map(|row| row.iter().map(|&cell| cell.to_owned()).collect())
             .collect(),
+        first: 1,
         total_rows: rows.len() as u64,
         total_columns: columns.len() as u64,
         goes_on: false,

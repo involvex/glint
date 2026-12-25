@@ -6,12 +6,16 @@ use crate::columns::ColumnId;
 use crate::custom::{CustomCommand, read_commands};
 use crate::entries::{Sort, SortKey};
 use crate::file_dialog::FileDialogSettings;
+use crate::file_types::brings_an_icon;
 use crate::grid::TileSize;
 use crate::groups::GroupBy;
 use crate::marks::{Label, default_labels};
 use crate::path_json;
+use crate::plugins::{OfPlugin, extension};
+use crate::style::{BarAt, Head, HeadSize, Style, ThemeFile};
 use crate::wallpaper::WallpaperSettings;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The interface's theme.
@@ -167,6 +171,9 @@ pub enum Column {
     Tags,
     /// The first line of the item's comment.
     Comment,
+    /// What a plugin says of the item.
+    #[serde(untagged)]
+    Plugin(OfPlugin),
 }
 
 /// Widths dragged in the list's header, in pixels; unset: the default (`Partial<Record<Column, number>>`).
@@ -205,6 +212,9 @@ pub struct ColumnWidths {
     /// The comment column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<f64>,
+    /// The widths of the columns of plugins, by the text that names each ([`OfPlugin::text`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugins: BTreeMap<String, f64>,
 }
 
 /// Glint's settings. They are saved flat, in the order of the `lenient_deserialize!` list below, whichever group a
@@ -224,12 +234,18 @@ pub struct Settings {
     pub text_weight: TextWeight,
     /// The font family of everything but code. Empty, which isn't written, for Glint's own.
     pub font: String,
+    /// The font family of the folder's name over its files. Empty for the one of everything else.
+    pub head_font: String,
     /// The font family of code, paths and other text whose characters are all as wide. Empty for Glint's own.
     pub code_font: String,
     /// How large the interface is drawn, text included, 100 percent by default.
     pub interface_size: InterfaceSize,
     /// The picture behind the window, off until chosen.
     pub wallpaper: WallpaperSettings,
+    /// How the window is dressed: its colors, its corners and where its parts are. Not written while it is Glint's own.
+    pub style: Style,
+    /// The themes the person saved, in the order they were. Not written while there are none.
+    pub themes: Vec<ThemeFile>,
     /// The most matching lines a text search returns, 10 000 by default. `None` means no limit.
     pub max_results: Option<u64>,
     /// Program used to open files; empty = system default.
@@ -275,6 +291,8 @@ pub struct Settings {
     pub preview_place: PreviewPlace,
     /// The preview pane's height in pixels at the foot of the sidebar, once it was dragged.
     pub preview_height: Option<f64>,
+    /// The sidebar's width in pixels, once it was dragged.
+    pub sidebar_width: Option<f64>,
     /// Dual-pane view: the first pane's share of the width (None: half).
     pub dual_split: Option<f64>,
     /// The disk-usage map's Growth colors: what grew in the last this many days (1, 7 or 30).
@@ -311,6 +329,8 @@ pub struct Settings {
     pub quick_look: QuickLookSettings,
     /// How the two panes look side by side.
     pub panes: PanesSettings,
+    /// What This PC shows.
+    pub this_pc: ThisPcSettings,
     /// How Glint starts and stays.
     pub startup: StartupSettings,
     /// Glint's icon in the tray.
@@ -321,8 +341,18 @@ pub struct Settings {
     pub sidebar: SidebarSettings,
     /// The cloud drives' folders.
     pub clouds: CloudSettings,
+    /// The room the sidebar takes.
+    pub rail: RailSettings,
+    /// What of the window is hidden, whatever the theme has there.
+    pub hides: HiddenSettings,
+    /// Which files are shown by Windows' icons.
+    pub windows_icons: WindowsIcons,
+    /// The sidebar's pinned folders.
+    pub pinned: PinnedSettings,
     /// Copying and deleting.
     pub file_ops: FileOpSettings,
+    /// Deleting for good.
+    pub for_good: ForGoodSettings,
     /// Copying and moving without the queue.
     pub transfers: TransferSettings,
     /// Cleaning up a folder.
@@ -394,11 +424,13 @@ pub struct GridSettings {
     pub names: bool,
 }
 
-/// How the list's rows look.
+/// How the list's rows look, and what a double-click beside them and beside the grid's cells does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ListSettings {
     /// Whether every other row has a light ground, off by default.
     pub stripes: bool,
+    /// Whether a double-click on the empty part beside the files goes up a folder, off by default.
+    pub double_click_up: bool,
 }
 
 /// What Quick Look does when Space opens it.
@@ -413,6 +445,13 @@ pub struct QuickLookSettings {
 pub struct PanesSettings {
     /// Whether each pane has its folder's path over its files, off by default.
     pub paths: bool,
+}
+
+/// What This PC shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThisPcSettings {
+    /// Whether Home, Desktop, Documents and the others are over the drives, on by default.
+    pub folders: bool,
 }
 
 /// How Glint starts and stays.
@@ -447,11 +486,76 @@ pub struct SidebarSettings {
     pub sidebar_tiles: bool,
 }
 
+impl Default for SidebarSettings {
+    fn default() -> Self {
+        Self {
+            folder_tree: true,
+            tree_follows: false,
+            sidebar_tiles: true,
+        }
+    }
+}
+
 /// The folders that cloud drives (iCloud Drive, Google Drive…) keep on this PC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CloudSettings {
     /// Whether they are in the sidebar, under This PC, off by default.
     pub in_sidebar: bool,
+}
+
+/// The room the sidebar takes from the files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RailSettings {
+    /// Whether it is a strip of icons that opens over the files while the pointer is on it, off by default.
+    pub opens_on_hover: bool,
+}
+
+/// What of the window is hidden. A theme that is put on changes nothing of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HiddenSettings {
+    /// Whether the head over the files is, with the folder's name, off by default.
+    pub head: bool,
+    /// Whether the heads of the list's columns are, and the row over the grid that sorts it, off by default.
+    pub column_heads: bool,
+    /// Whether the toolbar is, off by default.
+    pub toolbar: bool,
+}
+
+/// Which files are shown by the icon that Windows has for their type, as File Explorer shows them, in the place of Glint's
+/// own picture of it. Folders never are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsIcons {
+    /// Whether any are, off by default.
+    pub on: bool,
+    /// The extensions of those that are, in lower case and without the dot. All are while there is none.
+    pub types: Vec<String>,
+}
+
+impl WindowsIcons {
+    /// Whether the files with this `extension` are, in lower case and without its dot. Programs and shortcuts have icons of
+    /// their own, which they are shown by anyway.
+    #[must_use]
+    pub fn has(&self, extension: &str) -> bool {
+        self.on
+            && !extension.is_empty()
+            && !brings_an_icon(extension)
+            && (self.types.is_empty() || self.types.iter().any(|of| of == extension))
+    }
+
+    /// The extensions that someone wrote as `text`, such as "docx, *.xlsx": a space, or a comma or a semicolon of any
+    /// language, is between two of them. What no name ends like is left out.
+    pub fn written(text: &str) -> impl Iterator<Item = String> {
+        let ending = |of: &str| of.rsplit_once('.').map_or(of, |(_, ending)| ending).to_owned();
+        text.split(|c: char| c.is_whitespace() || ",;،؛，；、".contains(c))
+            .filter_map(move |of| extension(&ending(of)).ok())
+    }
+}
+
+/// The sidebar's Pinned section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PinnedSettings {
+    /// Whether its folders and files are tiles, two to a line, as [`SidebarSettings::sidebar_tiles`] says of Quick access. Off by default.
+    pub tiles: bool,
 }
 
 /// Copying and moving without the queue.
@@ -468,8 +572,15 @@ pub struct FileOpSettings {
     pub copy_queue: bool,
     /// The queue reads each copy back to check it against its original.
     pub verify_copies: bool,
-    /// Ask before moving to the Recycle Bin (permanent deletes always ask).
+    /// Ask before moving to the Recycle Bin.
     pub confirm_delete: bool,
+}
+
+/// Deleting for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForGoodSettings {
+    /// Ask before Shift+Delete does it, on by default.
+    pub confirm: bool,
 }
 
 /// Cleaning up a folder: what the Clean up dialog keeps between runs. Saved as one object, `cleanup`, and only once
@@ -581,6 +692,19 @@ fn default_exclusions() -> Vec<String> {
     .collect()
 }
 
+/// The patterns "Rename as" offers until others are chosen.
+const QUICK_RENAMES: [&str; 3] = [
+    "{now:yyyyMMdd}_{name}",
+    "{now:yyyyMMdd_HHmm}_{name}",
+    "{name}_{now:yyyyMMdd}",
+];
+
+/// How a list is sorted until somebody sorts it.
+const BY_NAME: Sort = Sort {
+    key: SortKey::Name,
+    desc: false,
+};
+
 impl Default for Settings {
     fn default() -> Self {
         let strings = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<String>>();
@@ -591,9 +715,12 @@ impl Default for Settings {
             font_size: FontSize::Medium,
             text_weight: TextWeight::default(),
             font: String::new(),
+            head_font: String::new(),
             code_font: String::new(),
             interface_size: InterfaceSize::default(),
             wallpaper: WallpaperSettings::default(),
+            style: Style::default(),
+            themes: Vec::new(),
             max_results: Some(10000),
             editor_path: PathBuf::new(),
             exclusions: default_exclusions(),
@@ -605,10 +732,7 @@ impl Default for Settings {
             list_columns: vec![ColumnId::Modified, ColumnId::Type, ColumnId::Size],
             gallery_folders: Vec::new(),
             tile_size: TileSize::Medium,
-            sort: Sort {
-                key: SortKey::Name,
-                desc: false,
-            },
+            sort: BY_NAME,
             find_respect_ignore: false,
             find_max_results: Some(50000),
             find_exclusions: strings(&["node_modules", ".git"]),
@@ -617,17 +741,14 @@ impl Default for Settings {
             preview_width: None,
             preview_place: PreviewPlace::default(),
             preview_height: None,
+            sidebar_width: None,
             dual_split: None,
             growth_days: 7,
             labels: default_labels(),
             sidebar_folded: Vec::new(),
             sidebar_hidden: Vec::new(),
             sidebar_order: Vec::new(),
-            quick_renames: strings(&[
-                "{now:yyyyMMdd}_{name}",
-                "{now:yyyyMMdd_HHmm}_{name}",
-                "{name}_{now:yyyyMMdd}",
-            ]),
+            quick_renames: strings(&QUICK_RENAMES),
             quick_folders: strings(&["{now:yyyy-MM-dd}", "{now:yyyyMMdd_HHmm}"]),
             custom_commands: Vec::new(),
             text_search: TextSearchSettings {
@@ -655,6 +776,7 @@ impl Default for Settings {
             list: ListSettings::default(),
             quick_look: QuickLookSettings { plays: true },
             panes: PanesSettings::default(),
+            this_pc: ThisPcSettings { folders: true },
             startup: StartupSettings {
                 restore_tabs: true,
                 keep_in_tray: false,
@@ -662,18 +784,19 @@ impl Default for Settings {
             },
             tray: TraySettings::default(),
             file_dialogs: FileDialogSettings::default(),
-            sidebar: SidebarSettings {
-                folder_tree: true,
-                tree_follows: false,
-                sidebar_tiles: true,
-            },
+            sidebar: SidebarSettings::default(),
             clouds: CloudSettings::default(),
+            rail: RailSettings::default(),
+            hides: HiddenSettings::default(),
+            windows_icons: WindowsIcons::default(),
+            pinned: PinnedSettings::default(),
             transfers: TransferSettings { fast: true },
             file_ops: FileOpSettings {
                 copy_queue: false,
                 verify_copies: true,
                 confirm_delete: false,
             },
+            for_good: ForGoodSettings { confirm: true },
             cleanup: CleanupSettings::default(),
             compare: CompareSettings::default(),
             app: AppSettings {
@@ -719,21 +842,50 @@ where
     }
 }
 
-impl Serialize for Settings {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct as _;
+impl Settings {
+    /// The head over the files as it is drawn: the theme's, or none while it is hidden.
+    #[must_use]
+    pub const fn head(&self) -> Head {
+        let head = self.style.head;
+        let size = if self.hides.head { HeadSize::Hidden } else { head.size };
+        Head { size, ..head }
+    }
+
+    /// Where the toolbar is, or `None` while it is hidden.
+    #[must_use]
+    pub const fn bar_at(&self) -> Option<BarAt> {
+        if self.hides.toolbar {
+            None
+        } else {
+            Some(self.style.bar_at())
+        }
+    }
+
+    /// How many of the settings that a file says nothing of while they are at their default aren't.
+    fn chosen(&self) -> usize {
         let chosen = [
             is_chosen(&self.text_weight),
             is_chosen(&self.font),
+            is_chosen(&self.head_font),
             is_chosen(&self.code_font),
             is_chosen(&self.interface_size),
             is_chosen(&self.wallpaper),
+            is_chosen(&self.style),
+            is_chosen(&self.themes),
             is_chosen(&self.cleanup),
             is_chosen(&self.preview_place),
             is_chosen(&self.preview_height),
+            is_chosen(&self.sidebar_width),
             is_chosen(&self.sidebar_hidden),
             is_chosen(&self.sidebar_order),
             self.clouds.in_sidebar,
+            self.rail.opens_on_hover,
+            self.hides.head,
+            self.hides.column_heads,
+            self.hides.toolbar,
+            self.windows_icons.on,
+            is_chosen(&self.windows_icons.types),
+            self.pinned.tiles,
             is_chosen(&self.custom_commands),
             !self.transfers.fast,
             !self.grid.folder_pictures,
@@ -741,10 +893,20 @@ impl Serialize for Settings {
             self.list.stripes,
             !self.quick_look.plays,
             self.panes.paths,
+            !self.this_pc.folders,
+            !self.for_good.confirm,
+            self.list.double_click_up,
             self.tray.hide_icon,
             is_chosen(&self.file_dialogs),
         ];
-        let fields = 52 + chosen.iter().filter(|chosen| **chosen).count();
+        chosen.iter().filter(|chosen| **chosen).count()
+    }
+}
+
+impl Serialize for Settings {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let fields = 52 + self.chosen();
         let mut out = serializer.serialize_struct("Settings", fields)?;
         out.serialize_field("theme", &self.theme)?;
         out.serialize_field("backdrop", &self.backdrop)?;
@@ -752,9 +914,12 @@ impl Serialize for Settings {
         out.serialize_field("fontSize", &self.font_size)?;
         write_chosen(&mut out, "textWeight", &self.text_weight)?;
         write_chosen(&mut out, "font", &self.font)?;
+        write_chosen(&mut out, "headFont", &self.head_font)?;
         write_chosen(&mut out, "codeFont", &self.code_font)?;
         write_chosen(&mut out, "interfaceSize", &self.interface_size)?;
         write_chosen(&mut out, "wallpaper", &self.wallpaper)?;
+        write_chosen(&mut out, "style", &self.style)?;
+        write_chosen(&mut out, "themes", &self.themes)?;
         out.serialize_field("showLineNumbers", &self.text_search.show_line_numbers)?;
         out.serialize_field("maxResults", &self.max_results)?;
         out.serialize_field("editorPath", &PathOut(&self.editor_path))?;
@@ -782,7 +947,9 @@ impl Serialize for Settings {
         write_chosen(&mut out, "listStripes", &self.list.stripes)?;
         write_switched_off(&mut out, "quickLookPlays", self.quick_look.plays)?;
         write_chosen(&mut out, "panePaths", &self.panes.paths)?;
+        write_switched_off(&mut out, "thisPcFolders", self.this_pc.folders)?;
         out.serialize_field("confirmDelete", &self.file_ops.confirm_delete)?;
+        write_switched_off(&mut out, "confirmDeleteForGood", self.for_good.confirm)?;
         write_chosen(&mut out, "cleanup", &self.cleanup)?;
         out.serialize_field("sort", &self.sort)?;
         out.serialize_field("findRespectIgnore", &self.find_respect_ignore)?;
@@ -799,10 +966,12 @@ impl Serialize for Settings {
         out.serialize_field("previewWidth", &self.preview_width)?;
         write_chosen(&mut out, "previewPlace", &self.preview_place)?;
         write_chosen(&mut out, "previewHeight", &self.preview_height)?;
+        write_chosen(&mut out, "sidebarWidth", &self.sidebar_width)?;
         out.serialize_field("dualSplit", &self.dual_split)?;
         out.serialize_field("growthDays", &self.growth_days)?;
         out.serialize_field("showReadme", &self.folder.show_readme)?;
         out.serialize_field("readmeOpen", &self.folder.readme_open)?;
+        write_chosen(&mut out, "doubleClickUp", &self.list.double_click_up)?;
         out.serialize_field("autoUpdate", &self.app.auto_update)?;
         out.serialize_field("haptics", &self.app.haptics)?;
         out.serialize_field("labels", &self.labels)?;
@@ -812,6 +981,13 @@ impl Serialize for Settings {
         write_chosen(&mut out, "sidebarHidden", &self.sidebar_hidden)?;
         write_chosen(&mut out, "sidebarOrder", &self.sidebar_order)?;
         write_chosen(&mut out, "sidebarClouds", &self.clouds.in_sidebar)?;
+        write_chosen(&mut out, "sidebarOpensOnHover", &self.rail.opens_on_hover)?;
+        write_chosen(&mut out, "hideHead", &self.hides.head)?;
+        write_chosen(&mut out, "hideColumnHeads", &self.hides.column_heads)?;
+        write_chosen(&mut out, "hideToolbar", &self.hides.toolbar)?;
+        write_chosen(&mut out, "windowsIcons", &self.windows_icons.on)?;
+        write_chosen(&mut out, "windowsIconTypes", &self.windows_icons.types)?;
+        write_chosen(&mut out, "pinnedTiles", &self.pinned.tiles)?;
         out.serialize_field("quickRenames", &self.quick_renames)?;
         out.serialize_field("quickFolders", &self.quick_folders)?;
         out.serialize_field("windowsPreviewers", &self.preview.windows_previewers)?;
@@ -834,6 +1010,7 @@ lenient_deserialize!(ColumnWidths {
     "label" => label,
     "tags" => tags,
     "comment" => comment,
+    "plugins" => plugins,
 });
 lenient_deserialize!(CleanupSettings {
     "lastKind" => last_kind,
@@ -849,9 +1026,12 @@ lenient_deserialize!(Settings {
     "fontSize" => font_size,
     "textWeight" => text_weight,
     "font" => font,
+    "headFont" => head_font,
     "codeFont" => code_font,
     "interfaceSize" => interface_size,
     "wallpaper" => wallpaper,
+    "style" => style,
+    "themes" => themes,
     "showLineNumbers" => text_search.show_line_numbers,
     "maxResults" => max_results,
     "editorPath" => editor_path with path_json::deserialize,
@@ -879,7 +1059,9 @@ lenient_deserialize!(Settings {
     "listStripes" => list.stripes,
     "quickLookPlays" => quick_look.plays,
     "panePaths" => panes.paths,
+    "thisPcFolders" => this_pc.folders,
     "confirmDelete" => file_ops.confirm_delete,
+    "confirmDeleteForGood" => for_good.confirm,
     "cleanup" => cleanup,
     "sort" => sort,
     "findRespectIgnore" => find_respect_ignore,
@@ -896,10 +1078,12 @@ lenient_deserialize!(Settings {
     "previewWidth" => preview_width,
     "previewPlace" => preview_place,
     "previewHeight" => preview_height,
+    "sidebarWidth" => sidebar_width,
     "dualSplit" => dual_split,
     "growthDays" => growth_days,
     "showReadme" => folder.show_readme,
     "readmeOpen" => folder.readme_open,
+    "doubleClickUp" => list.double_click_up,
     "autoUpdate" => app.auto_update,
     "haptics" => app.haptics,
     "labels" => labels,
@@ -909,6 +1093,13 @@ lenient_deserialize!(Settings {
     "sidebarHidden" => sidebar_hidden,
     "sidebarOrder" => sidebar_order,
     "sidebarClouds" => clouds.in_sidebar,
+    "sidebarOpensOnHover" => rail.opens_on_hover,
+    "hideHead" => hides.head,
+    "hideColumnHeads" => hides.column_heads,
+    "hideToolbar" => hides.toolbar,
+    "windowsIcons" => windows_icons.on,
+    "windowsIconTypes" => windows_icons.types,
+    "pinnedTiles" => pinned.tiles,
     "quickRenames" => quick_renames,
     "quickFolders" => quick_folders,
     "windowsPreviewers" => preview.windows_previewers,

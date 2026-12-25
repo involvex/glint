@@ -5,31 +5,37 @@
 //! Buttons act through the workspace's actions, through explorer methods, or, for what the window owns, through a
 //! [`CommandBarEvent`]. As its place narrows buttons move into menus, and then words go (see [`Fold`]).
 //! Make one per window, subscribe to its events, place it over the dock, and tell it the room each side keeps with
-//! [`CommandBar::set_side_room`]. docs/architecture/ui.md says how the widths are measured.
+//! [`CommandBar::set_side_room`]. docs/architecture/ui.md says how the widths are measured. While Settings hides the
+//! toolbar, only the basket's pill is there, once something is in the basket.
 
 mod facts;
 mod groups;
 mod menus;
 pub mod paste;
+mod place;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_paste;
 
-pub use facts::{Facts, Fold, Folding, Pair};
+pub use facts::{Facts, Fold, Folding, Pair, compare_pair};
 pub use menus::{Pick, keyed, keyed_with, keys_of};
 
 use crate::actions;
 use crate::components::basket_drawer::{BasketDrawer, BasketDrawerEvent};
-use crate::components::disk_usage;
 use crate::components::menus::{
     MenuEvent, MenuViewEvent, Node, OpenMenu, Opens, Run, Task as MenuTask, quick, visible_items,
 };
+use crate::components::shown::{choose_view, cover};
+use crate::components::{disk_usage, time_machine};
 use crate::dialogs::action_run::CoreError;
 use crate::explorer::{self, Explorer, JobKind};
+use crate::kit::joined::bar_fill;
+use crate::kit::parts::{Part, probe};
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{Answer, Under};
-use crate::theme::{self, Tokens};
+use crate::theme::glass::{OnPane as _, Pane};
+use crate::theme::{self, Region, Tokens};
 use crate::{aware, i18n, state, t};
 use glint_model::aware::Clip;
 use glint_model::format::now_ms;
@@ -38,6 +44,7 @@ use glint_model::location::Location;
 use glint_model::num::saturating_u32;
 use glint_model::paths::into_text;
 use glint_model::store::ViewMode;
+use glint_model::style::{Bar, BarAlign, BarEdge, BarPart, BarShape, BarWords};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
@@ -58,6 +65,8 @@ const ISLAND_FIRST: f32 = 30.;
 const ISLAND_OWN: f32 = 1.25;
 /// The island's border, in pixels (one at each side, one px wide, and the divider's own line).
 const ISLAND_BORDER: f32 = 3.;
+/// The room between the island and the edge of the sheet it is aligned to.
+pub const ISLAND_EDGE: Pixels = px(8.);
 /// A press that closed a menu is the press of the button that opened it if it comes this soon after.
 const SAME_PRESS: Duration = Duration::from_millis(300);
 
@@ -142,8 +151,12 @@ pub struct CommandBar {
     /// The explorer, the settings or the map changed since `facts` was made.
     dirty: bool,
     folding: Folding,
+    /// How text was drawn when the buttons were measured.
+    measured_at: theme::TextLook,
     /// The room kept free at each side of the island's place, in rems (see `set_side_room`).
     side_room: f32,
+    /// Where the bar is and how it is drawn, as the settings have it.
+    style: Bar,
     measured: Rc<Measured>,
     /// The island's width easing from one size to the next.
     ease: Ease,
@@ -156,6 +169,8 @@ pub struct CommandBar {
     anchors: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// Folder sizes are being measured (the window says so).
     sizing: bool,
+    /// What carries the bar to another place.
+    grip: place::Grip,
     /// The menu on screen, and which button opened it.
     menu: Option<(&'static str, OpenMenu)>,
     /// What is on the clipboard, as the Aware entity last said.
@@ -198,9 +213,13 @@ impl CommandBar {
                 cx.notify();
             }),
         ];
-        // The map's state (a tab shows it or not) lives in disk_usage.
-        let usage = disk_usage::shared(cx);
+        // Whether a tab shows its map or Time Machine, those two know.
+        let (usage, moments) = (disk_usage::shared(cx), time_machine::shared(cx));
         subscriptions.push(cx.observe(&usage, |this: &mut Self, _, cx| {
+            this.dirty = true;
+            cx.notify();
+        }));
+        subscriptions.push(cx.observe(&moments, |this: &mut Self, _, cx| {
             this.dirty = true;
             cx.notify();
         }));
@@ -221,13 +240,16 @@ impl CommandBar {
             facts: Facts::none(),
             dirty: true,
             folding: Folding::default(),
+            measured_at: theme::text_look(cx),
             side_room: 0.,
+            style: state::settings(cx).style.bar,
             measured: Rc::new(Measured::default()),
             ease: Ease::default(),
             overhead: ISLAND_OWN + ISLAND_BORDER / 16.,
             was_pinned: false,
             anchors: Rc::new(RefCell::new(HashMap::new())),
             sizing: false,
+            grip: place::Grip::default(),
             menu: None,
             clip: Clip::Empty,
             copied: Copied::default(),
@@ -283,11 +305,10 @@ impl CommandBar {
     #[must_use]
     pub fn widths(&self, rem: f32) -> (f32, f32) {
         let m = &self.measured;
-        let island = if m.left.get() > 0. && m.right.get() > 0. {
-            m.left.get() + m.right.get() + rem * ISLAND_PAD
-        } else {
-            0.
-        };
+        // Either group can have nothing in it: the buttons at its start can all be left out, and of a hidden toolbar
+        // there is the basket's pill at most.
+        let groups = m.left.get() + m.right.get();
+        let island = if groups > 0. { groups + rem * ISLAND_PAD } else { 0. };
         (m.bar.get(), island)
     }
 
@@ -302,17 +323,20 @@ impl CommandBar {
     /// Makes the facts again.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.dirty = false;
+        let settings = state::settings(cx);
+        self.style = settings.style.bar;
+        if settings.hides.toolbar {
+            // What there is of it is at the foot of the window, whatever its edge is.
+            self.style.edge = BarEdge::Bottom;
+        }
         let facts = {
             let explorer = self.explorer.read(cx);
-            let mapped = explorer
-                .active_tab()
-                .is_some_and(|tab| tab.find.is_none() && disk_usage::shows(cx, tab.id));
-            Facts::read(explorer, mapped, state::settings(cx))
+            Facts::read(explorer, cover(explorer.active_tab_id(), cx), state::settings(cx))
         };
         let clip = aware::try_shared(cx)
             .map(|aware| aware.read(cx).clip().clone())
             .unwrap_or_default();
-        if clip != self.clip && matches!(clip, Clip::Files { .. }) {
+        if clip != self.clip && matches!(clip, Clip::Files { .. } | Clip::Promised) {
             self.clip_turn += 1;
         }
         self.clip = clip;
@@ -330,7 +354,7 @@ impl CommandBar {
     /// is drawn at the fold that fits them, and none is drawn only to find it.
     fn need(&self, fold: Fold, t: &Tokens, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let all = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-        let groups = [self.left_group(fold, t, cx), self.right_group(fold, t, cx)];
+        let groups = [self.left_group(fold, t, cx).0, self.right_group(fold, t, cx)];
         let wide = groups.map(|group| group.into_any_element().layout_as_root(all, window, cx).width);
         // Its own padding and divider, and a little air it keeps from the dock's edges.
         let own = window.rem_size() * (ISLAND_PAD + 0.5);
@@ -364,7 +388,7 @@ impl CommandBar {
             f.shows.find,
             f.folder.has_folders,
             f.folder.can_flat || f.shows.flat,
-            f.view == ViewMode::Grid && !f.shows.mapped,
+            f.view == Some(ViewMode::Grid),
             f.shows.mapped,
             f.panes.other,
             f.can_view(),
@@ -373,6 +397,7 @@ impl CommandBar {
         // Paste's words change how much room the island needs, and so do the two that come and go beside it.
         (paste::paste_words(&self.clip), self.copied.path.is_some()).hash(&mut hasher);
         (self.basket, self.drawer.read(cx).size_words()).hash(&mut hasher);
+        (self.style.words, self.style.hides).hash(&mut hasher);
         hasher.finish()
     }
 
@@ -386,14 +411,6 @@ impl CommandBar {
         window.dispatch_action(action, cx);
     }
 
-    /// List, grid or columns for the active tab: a map it showed goes first.
-    fn choose_view(&self, view: ViewMode, cx: &mut App) {
-        let explorer = self.explorer.clone();
-        let tab = explorer.read(cx).active_tab_id();
-        disk_usage::set(cx, tab, false);
-        explorer.update(cx, |e, cx| e.set_view(view, None, cx));
-    }
-
     /// The tile size `steps` bigger than the active tab's, or smaller below zero.
     fn zoomed_size(&self, steps: i64, cx: &App) -> TileSize {
         self.explorer.read(cx).zoomed_size(steps, None, cx)
@@ -402,7 +419,7 @@ impl CommandBar {
     /// A tile size for the active tab, shown as a grid.
     fn choose_tiles(&self, size: TileSize, cx: &mut App) {
         self.explorer.update(cx, |e, cx| e.set_tile_size(size, None, cx));
-        self.choose_view(ViewMode::Grid, cx);
+        choose_view(ViewMode::Grid, cx);
     }
 
     /// Highlight the differences between the two panes, or stop (the explorer computes the comparison).
@@ -428,7 +445,7 @@ impl CommandBar {
             Pick::Flat => action(Box::new(actions::FlatView), self, window, cx),
             Pick::Dual => action(Box::new(actions::DualPane), self, window, cx),
             Pick::ComparePanes => self.toggle_compare_panes(cx),
-            Pick::View(view) => self.choose_view(view, cx),
+            Pick::View(view) => choose_view(view, cx),
             Pick::Tiles(size) => self.choose_tiles(size, cx),
             Pick::Larger => self.choose_tiles(self.zoomed_size(1, cx), cx),
             Pick::Smaller => self.choose_tiles(self.zoomed_size(-1, cx), cx),
@@ -445,6 +462,13 @@ impl CommandBar {
                 .explorer
                 .update(cx, |e, cx| e.copy_to_other_pane(JobKind::Move, None, cx).detach()),
             Pick::GoToCopied => action(Box::new(actions::GoToCopied), self, window, cx),
+            Pick::BarEdge(_)
+            | Pick::BarAlign(_)
+            | Pick::BarPart(_)
+            | Pick::BarShape(_)
+            | Pick::BarFill(_)
+            | Pick::BarIcons
+            | Pick::BarSettings => Self::pick_place(pick, window, cx),
         }
     }
 
@@ -492,16 +516,70 @@ impl CommandBar {
         }
         self.close_menu(cx);
         let anchor = self.anchors.borrow().get(by).copied();
-        let rtl = i18n::is_rtl();
-        // Over the button, at its start edge (the island is at the foot of the window): the menu opens upward
-        // and toward the end (toward the start in Arabic).
-        let at = match anchor {
-            Some(bounds) => point(if rtl { bounds.right() } else { bounds.left() }, bounds.top() - px(6.)),
-            None => point(px(8.), window.viewport_size().height - px(56.)),
-        };
-        let open = OpenMenu::open(nodes, label, at, Opens::Up, window, cx, Self::on_menu_view);
+        // At the button's start edge, toward the end (toward the start in Arabic): over it while the island is at the
+        // foot of the window, and under it at the top.
+        let (at, _) = self.opens_at(anchor, window);
+        let opens = if self.at_top() { Opens::Down } else { Opens::Up };
+        let open = OpenMenu::open(nodes, label, at, opens, window, cx, Self::on_menu_view);
         self.menu = Some((by, open));
         cx.notify();
+    }
+
+    /// Whether the bar is over the files, and what it opens goes down.
+    fn at_top(&self) -> bool {
+        self.style.edge == BarEdge::Top
+    }
+
+    /// The fold the View menu is made for at `fold`: views that were left out of the bar are in it, as folded ones are.
+    fn view_fold(&self, fold: Fold) -> Fold {
+        if self.style.hides.has(BarPart::Views) {
+            fold.max(Fold::Views)
+        } else {
+            fold
+        }
+    }
+
+    /// The fold the Tools menu is made for at `fold`, as [`Self::view_fold`] is the View menu's.
+    fn tools_fold(&self, fold: Fold) -> Fold {
+        let hides = self.style.hides;
+        if hides.has(BarPart::Disk) {
+            fold.max(Fold::Disk)
+        } else if hides.has(BarPart::Palette) {
+            fold.max(Fold::Panes)
+        } else {
+            fold
+        }
+    }
+
+    /// Whether buttons have words where there is room, and not their pictures alone.
+    fn is_worded(&self) -> bool {
+        self.style.words == BarWords::Auto
+    }
+
+    /// Whether the buttons have their words at `fold`, when they have them until `last`.
+    fn has_words(&self, fold: Fold, last: Fold) -> bool {
+        self.is_worded() && fold < last
+    }
+
+    /// Where what a button opens goes, and the corner of it that is there. `button` is where the button was painted.
+    fn opens_at(&self, button: Option<Bounds<Pixels>>, window: &Window) -> (Point<Pixels>, Anchor) {
+        let rtl = i18n::is_rtl();
+        let (top, foot) = (self.at_top(), window.viewport_size().height);
+        let at = match button {
+            Some(bounds) => {
+                let x = if rtl { bounds.right() } else { bounds.left() };
+                let y = if top { bounds.bottom() } else { bounds.top() };
+                point(x, if top { y + px(6.) } else { y - px(6.) })
+            }
+            None => point(px(8.), if top { px(104.) } else { foot - px(56.) }),
+        };
+        let corner = match (top, rtl) {
+            (true, false) => Anchor::TopLeft,
+            (true, true) => Anchor::TopRight,
+            (false, false) => Anchor::BottomLeft,
+            (false, true) => Anchor::BottomRight,
+        };
+        (at, corner)
     }
 
     /// Closes the menu without choosing anything.
@@ -561,7 +639,12 @@ impl CommandBar {
 
     fn show_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = facts::selected_entries(self.explorer.read(cx));
-        let nodes = menus::tools_menu(&self.facts, &selected, self.folding.fold(), self.sizing);
+        let nodes = menus::tools_menu(
+            &self.facts,
+            &selected,
+            self.tools_fold(self.folding.fold()),
+            self.sizing,
+        );
         self.open_menu("tools", nodes, t!("Tools"), window, cx);
     }
 
@@ -627,7 +710,7 @@ impl CommandBar {
     }
 
     fn show_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let nodes = menus::view_menu(&self.facts, self.folding.fold());
+        let nodes = menus::view_menu(&self.facts, self.view_fold(self.folding.fold()));
         self.open_menu("view", nodes, t!("View"), window, cx);
     }
 
@@ -832,8 +915,16 @@ impl Ease {
     }
 }
 
+/// The room at each side of a [`divider`], in rems.
+const DIVIDER_APART: f32 = 0.25;
+
 fn divider(t: &Tokens) -> Div {
-    div().mx(space(1.)).h(space(5.)).w(px(1.)).flex_none().bg(t.border)
+    div()
+        .mx(rems(DIVIDER_APART))
+        .h(space(5.))
+        .w(px(1.))
+        .flex_none()
+        .bg(t.border)
 }
 
 /// Where a button that opens a menu is, for the menu to open over it. The probe needs its insets: without them it is
@@ -881,6 +972,86 @@ enum Width {
     Island,
 }
 
+impl CommandBar {
+    /// `island` in the toolbar's shape. It has a line round it in each, to be seen or not, so the toolbar needs the same room.
+    fn shaped<E: Styled>(&self, island: E, t: &Tokens, cx: &App) -> E {
+        let quiet = match self.style.shape {
+            BarShape::Floating => t.stroke,
+            BarShape::Flat | BarShape::Strip => transparent_black(),
+        };
+        let island = island.border_color(if self.is_carried() { t.primary } else { quiet });
+        match self.style.shape {
+            BarShape::Floating => island
+                .shadow(theme::elevation::raised(cx))
+                .pane(Pane::Bar, bar_fill(cx), cx),
+            // In a color of its own it is to be seen, without a strip there to have it.
+            BarShape::Flat if Region::now() == Region::Bar => island.bg(t.ground),
+            BarShape::Flat | BarShape::Strip => island,
+        }
+    }
+
+    /// `island`, taking the files that are dragged onto it into the basket (the drag's words say so): nothing moves or copies.
+    fn takes_files<E: InteractiveElement>(island: E, cx: &mut Context<Self>) -> E {
+        island
+            .on_drag_move(cx.listener(|_, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if crate::drops::are_over(event, cx) {
+                    crate::drops::answer(
+                        cx,
+                        Answer::Accept(Under {
+                            copy: t!("Add to the basket").to_string(),
+                            moves: t!("Add to the basket").to_string(),
+                            ..Under::default()
+                        }),
+                    );
+                }
+            }))
+            .on_drop(cx.listener(|this, drop: &ExternalPaths, _, cx| {
+                // The basket holds its items as text.
+                let paths = drop.paths().iter().map(into_text).collect();
+                this.explorer.update(cx, |e, cx| e.add_to_basket(paths, cx));
+            }))
+    }
+
+    /// The dock, whose whole width is measured, with `island` in its middle or at one of its ends. Nothing here takes the
+    /// mouse but the island: the status bar under the rest stays live.
+    fn in_dock(&self, island: impl IntoElement, cx: &Context<Self>) -> Div {
+        row_start()
+            .relative()
+            .size_full()
+            .px(ISLAND_EDGE)
+            .map(|dock| match self.style.align {
+                BarAlign::Start if i18n::is_rtl() => dock.justify_end(),
+                BarAlign::Start => dock.justify_start(),
+                BarAlign::Center => dock.justify_center(),
+                BarAlign::End => dock.pack_end(),
+            })
+            .child(island)
+            .child(width_probe(&self.measured, Width::Bar, cx.entity_id()))
+    }
+
+    /// What there is of a hidden toolbar: the basket's pill, once something is in the basket, and what opens from it. The
+    /// keyboard can be here without it, for what is run from here ([`Self::dispatch`]).
+    fn hidden(&self, t: &Tokens, window: &Window, cx: &mut Context<Self>) -> Div {
+        self.measured.right.set(0.);
+        let rest = div()
+            .id("basket-alone")
+            .key_context("CommandBar")
+            .track_focus(&self.focus)
+            .relative()
+            .flex_none()
+            .child(width_probe(&self.measured, Width::Left, cx.entity_id()));
+        let rest = match self.basket_button(Fold::Open, t, cx) {
+            Some(pill) => Self::takes_files(rest, cx)
+                .occlude()
+                .child(pill)
+                .children(self.menu_popup())
+                .children(self.drawer_popup(window, cx)),
+            None => rest,
+        };
+        self.in_dock(rest, cx)
+    }
+}
+
 impl Render for CommandBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span = crate::perf::span("command bar");
@@ -888,11 +1059,21 @@ impl Render for CommandBar {
             self.refresh(cx);
         }
         let t = theme::tokens(cx).clone();
+        if state::settings(cx).hides.toolbar {
+            return self.hidden(&t, window, cx);
+        }
         let rem = f32::from(window.rem_size());
         // What the island may take of the dock: all but the room the status bar's words keep at each side.
         let dock = self.measured.bar.get();
-        let sides = (dock - rem * ISLAND_FIRST).clamp(0., rem * self.side_room * 2.);
+        // Over the files it is alone.
+        let side_room = if self.at_top() { 0. } else { self.side_room };
+        let sides = (dock - rem * ISLAND_FIRST).clamp(0., rem * side_room * 2.);
         let room = if dock > 0. { (dock - sides).max(1.) } else { 0. };
+        let look = theme::text_look(cx);
+        if look != self.measured_at {
+            self.measured_at = look;
+            self.folding.forget();
+        }
         let signature = self.signature(window, cx);
         // Out of the bar while it asks the bar what a fold needs.
         let mut folding = std::mem::take(&mut self.folding);
@@ -906,15 +1087,20 @@ impl Render for CommandBar {
         if !self.was_pinned && m.island.get() > 0. && m.left.get() > 0. && m.right.get() > 0. {
             self.overhead = (m.island.get() + 2. - m.left.get() - m.right.get()) / rem;
         }
-        let natural =
-            (m.left.get() > 0. && m.right.get() > 0.).then(|| m.left.get() + m.right.get() + rem * self.overhead);
+        // With nothing at its start there is no line between two groups either.
+        let line = if m.left.get() > 0. {
+            0.
+        } else {
+            rem * DIVIDER_APART * 2. + 1.
+        };
+        let natural = (m.right.get() > 0.).then(|| m.left.get() + m.right.get() + rem * self.overhead - line);
         let pinned = self.ease.step(natural, dock, cx.reduce_motion(), Instant::now());
         self.was_pinned = pinned.is_some();
         if self.ease.moving() {
             window.request_animation_frame();
         }
 
-        let left = self.left_group(fold, &t, cx);
+        let (left, starts) = self.left_group(fold, &t, cx);
         let right = self.right_group(fold, &t, cx);
         let id = cx.entity_id();
         let menu = self.menu_popup();
@@ -945,42 +1131,18 @@ impl Render for CommandBar {
             .when(dock <= 0., Styled::invisible)
             // Held at the width it is easing to (a hair more, for rounding), clipping what hasn't been grown into.
             .when_some(pinned, |island, width| island.w(px(width + 1.)).overflow_hidden())
-            .rounded(theme::size::RADIUS_SHEET)
+            .rounded(theme::size::RADIUS_BAR)
             .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .shadow(theme::elevation::raised(cx))
+            .map(|island| self.shaped(island, &t, cx))
             .child(left)
-            .child(divider(&t))
+            .children(starts.then(|| divider(&t)))
             .child(right)
             .child(width_probe(&self.measured, Width::Island, id))
+            .child(probe(Part::Toolbar))
+            .child(self.grip(&t, cx))
             .children(menu)
-            .children(drawer)
-            // Files dragged onto the dock go into the basket (the drag's words say so); nothing moves or copies.
-            .on_drag_move(cx.listener(|_, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                if event.bounds.contains(&event.event.position) {
-                    crate::drops::answer(
-                        cx,
-                        Answer::Accept(Under {
-                            copy: t!("Add to the basket").to_string(),
-                            moves: t!("Add to the basket").to_string(),
-                            ..Under::default()
-                        }),
-                    );
-                }
-            }))
-            .on_drop(cx.listener(|this, drop: &ExternalPaths, _, cx| {
-                // The basket holds its items as text.
-                let paths = drop.paths().iter().map(into_text).collect();
-                this.explorer.update(cx, |e, cx| e.add_to_basket(paths, cx));
-            }));
-        // The dock's whole width is measured, and the island sits in its middle. Nothing here takes the mouse
-        // but the island: the status bar under the rest stays live.
-        row_start()
-            .relative()
-            .size_full()
-            .justify_center()
-            .child(island)
-            .child(width_probe(&self.measured, Width::Bar, id))
+            .children(drawer);
+        let island = Self::takes_files(Self::with_place_menu(island, cx), cx);
+        self.in_dock(island, cx).child(self.grip_probe(cx))
     }
 }

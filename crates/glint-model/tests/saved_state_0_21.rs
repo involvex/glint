@@ -13,11 +13,12 @@ use glint_model::marks::Label;
 use glint_model::rank::Visit;
 use glint_model::store::{
     Accent, AppSettings, AppState, Backdrop, CleanupSettings, CloudSettings, ColumnWidths, CompareSettings,
-    FileOpSettings, FolderSettings, FolderView, FontSize, GridSettings, HistoryItem, InterfaceSize, ListSettings,
-    MatchOptions, Mode, OrderedMap, PanesSettings, PreviewPlace, PreviewSettings, QuickLookSettings, RemoteConnection,
-    SavedSearch, SearchOptions, Session, SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings,
-    StripSettings, TabScroll, TextSearchSettings, TextWeight, Theme, TransferSettings, TraySettings, ViewMode,
-    Workspace, parse_persisted, persisted_json,
+    FileOpSettings, FolderSettings, FolderView, FontSize, ForGoodSettings, GridSettings, HiddenSettings, HistoryItem,
+    InterfaceSize, ListSettings, MatchOptions, Mode, OrderedMap, PanesSettings, PinnedSettings, PreviewPlace,
+    PreviewSettings, QuickLookSettings, RailSettings, RemoteConnection, SavedSearch, SearchOptions, Session,
+    SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings, StripSettings, TabScroll, TextSearchSettings,
+    TextWeight, Theme, ThisPcSettings, TransferSettings, TraySettings, ViewMode, WindowsIcons, Workspace,
+    parse_persisted, persisted_json,
 };
 use glint_model::{Location, Place};
 use serde::{Deserialize, Serialize};
@@ -122,9 +123,12 @@ fn expected() -> AppState {
             font_size: FontSize::Large,
             text_weight: TextWeight::default(),
             font: String::new(),
+            head_font: String::new(),
             code_font: String::new(),
             interface_size: InterfaceSize::default(),
             wallpaper: glint_model::wallpaper::WallpaperSettings::default(),
+            style: glint_model::style::Style::default(),
+            themes: Vec::new(),
             max_results: Some(2500),
             editor_path: PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"),
             exclusions: strings(&["node_modules", "target"]),
@@ -152,6 +156,7 @@ fn expected() -> AppState {
             preview_width: Some(360.0),
             preview_place: PreviewPlace::default(),
             preview_height: None,
+            sidebar_width: None,
             dual_split: Some(0.4),
             growth_days: 30,
             labels: vec![
@@ -195,6 +200,7 @@ fn expected() -> AppState {
             list: ListSettings::default(),
             quick_look: QuickLookSettings { plays: true },
             panes: PanesSettings::default(),
+            this_pc: ThisPcSettings { folders: true },
             folder: FolderSettings {
                 per_folder_views: false,
                 show_readme: false,
@@ -215,12 +221,18 @@ fn expected() -> AppState {
             },
             // Newer than the file.
             clouds: CloudSettings::default(),
+            rail: RailSettings::default(),
+            hides: HiddenSettings::default(),
+            windows_icons: WindowsIcons::default(),
+            pinned: PinnedSettings::default(),
             transfers: TransferSettings { fast: true },
             file_ops: FileOpSettings {
                 copy_queue: true,
                 verify_copies: false,
                 confirm_delete: true,
             },
+            // Newer than the file.
+            for_good: ForGoodSettings { confirm: true },
             // Newer than the file.
             cleanup: CleanupSettings::default(),
             compare: CompareSettings {
@@ -245,6 +257,7 @@ fn expected() -> AppState {
             (r"\\192.168.1.6\share".to_string(), "nShare".to_string()),
         ]),
         quick_pins: BTreeSet::new(),
+        pinned_files: Vec::new(),
         saved_searches: vec![
             SavedSearch {
                 query: "*.pdf".to_string(),
@@ -282,6 +295,7 @@ fn expected() -> AppState {
                     sets: None,
                 },
             ],
+            closed: Vec::new(),
         }),
         workspaces: vec![Workspace {
             id: "ws-1".to_string(),
@@ -306,6 +320,7 @@ fn expected() -> AppState {
                         sets: None,
                     },
                 ],
+                closed: Vec::new(),
             },
             dual_split: Some(0.6),
             scrolls: vec![
@@ -400,6 +415,8 @@ fn expected() -> AppState {
         ]),
         // Newer than the file.
         file_dialogs: glint_model::file_dialog::DialogMemory::default(),
+        allowed_plugins: BTreeMap::new(),
+        theme_memory: glint_model::store::ThemeMemory::default(),
     }
 }
 

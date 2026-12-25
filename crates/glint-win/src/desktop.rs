@@ -1,8 +1,11 @@
 //! The desktop: its wallpaper, and whether what is inside windows animates.
 
 use crate::error::{CallError, Named};
+use crate::registry;
 use crate::text::wide;
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt as _;
+use std::path::{Path, PathBuf};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
@@ -29,6 +32,16 @@ pub fn set_wallpaper(path: &Path) -> Result<(), CallError> {
     .named("SystemParametersInfoW")
 }
 
+/// The picture that is the desktop wallpaper, if there is one.
+#[must_use]
+pub fn wallpaper() -> Option<PathBuf> {
+    let value = registry::get(r"Control Panel\Desktop", "WallPaper")?;
+    let (units, _) = value.data.as_chunks::<2>();
+    let units = units.iter().map(|&unit| u16::from_le_bytes(unit));
+    let path: Vec<u16> = units.take_while(|&unit| unit != 0).collect();
+    (!path.is_empty()).then(|| OsString::from_wide(&path).into())
+}
+
 /// Whether Windows' "Animation effects" setting is on, which asks programs to animate what is inside their windows.
 ///
 /// # Errors
@@ -47,6 +60,27 @@ pub fn animation_effects() -> Result<bool, CallError> {
     }
     .named("SystemParametersInfoW")?;
     Ok(on.as_bool())
+}
+
+/// Whether Windows asks programs to show things that are seen through: its "Transparency effects" setting is on, and no
+/// contrast theme is.
+#[must_use]
+pub fn transparency_effects() -> bool {
+    /// The bit of the flags that says that a contrast theme is on (`HCF_HIGHCONTRASTON`).
+    const CONTRAST_ON: u32 = 1;
+    let personal = registry::get(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "EnableTransparency",
+    );
+    let is_off = personal.is_some_and(|value| value.data.iter().all(|&byte| byte == 0));
+    let contrast = registry::get(r"Control Panel\Accessibility\HighContrast", "Flags").is_some_and(|value| {
+        let (units, _) = value.data.as_chunks::<2>();
+        let units: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
+        let flags = String::from_utf16(&units).unwrap_or_default();
+        let flags = flags.trim_end_matches('\0').parse::<u32>();
+        flags.is_ok_and(|flags| flags & CONTRAST_ON != 0)
+    });
+    !is_off && !contrast
 }
 
 /// A desktop that nobody sees ([`leave_the_screen`]).

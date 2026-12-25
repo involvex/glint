@@ -167,6 +167,8 @@ fn short_pictures_drop_the_weekday_and_shorten_the_month() {
     assert_eq!(short_picture("d MMMM yyyy, dddd"), "d MMM yyyy");
     // Quoted text is literal: a quoted "dddd" and "MMMM" stay.
     assert_eq!(short_picture("'dddd' MMMM d"), "'dddd' MMM d");
+    // Thai has a text before the weekday and one after it, which are one word without it.
+    assert_eq!(short_picture("'วัน'dddd'ที่' d MMMM yyyy"), "'วันที่' d MMM yyyy");
     assert_eq!(short_picture("yyyy MMM d"), "yyyy MMM d");
     assert_eq!(short_picture(""), "");
 }
@@ -253,6 +255,42 @@ fn a_now_outside_the_calendar_does_not_overflow_its_day() {
 }
 
 #[test]
+fn a_day_without_a_time_is_said_as_a_date_is() {
+    let day = crate::calendar::days_from_civil(2026, 10, 3);
+    let said = format_day_number(day, Language::En);
+    assert_eq!(said, format_day_text("2026-10-03", Language::En));
+    // The date of a file of that day has it too, before the time.
+    let of_a_file = format_date(local_ms(2026, 10, 3, 9, 5), None, Language::En);
+    assert!(
+        !said.is_empty() && of_a_file.starts_with(&said),
+        "{said:?} and {of_a_file:?}"
+    );
+    assert_ne!(said, format_day_number(day + 1, Language::En));
+    for none in [
+        "",
+        "soon",
+        "2026-10",
+        "2026-13-01",
+        "2026-02-30",
+        "2026-10-03-1",
+        "2026-10-03T09:00",
+    ] {
+        assert_eq!(format_day_text(none, Language::En), "", "{none:?}");
+    }
+    assert_eq!(format_day_number(i64::MAX / 2, Language::En), "");
+}
+
+#[test]
+fn today_is_the_day_of_now() {
+    let before = crate::calendar::civil_from_days(today());
+    let now = Local::now().date_naive();
+    let after = crate::calendar::civil_from_days(today());
+    // Unless the day ended in between.
+    let now = (i64::from(now.year()), now.month(), now.day());
+    assert!(now == before || now == after, "{now:?}, {before:?}, {after:?}");
+}
+
+#[test]
 fn a_zero_date_is_empty() {
     assert_eq!(format_date(0, None, Language::En), "");
     assert_eq!(format_full_date(0), "");
@@ -332,9 +370,9 @@ fn russian_counts_agree_with_their_last_digits() {
 #[test]
 fn brazilian_portuguese_numbers_and_nouns() {
     crate::i18n::speaking(Language::PtBr, || {
-        assert_eq!(format_size(1536), "1,5 KB");
-        assert_eq!(format_duration(0.42), "0,4 ms");
-        assert_eq!(format_duration(1234.0), "1,23 s");
+        assert_eq!(format_size_in(1536, Some("pt-BR")), "1,5 KB");
+        assert_eq!(format_duration_in(0.42, Some("pt-BR")), "0,4 ms");
+        assert_eq!(format_duration_in(1234.0, Some("pt-BR")), "1,23 s");
         assert_eq!(plural(1, "folder"), "1 pasta");
         assert_eq!(plural(2, "folder"), "2 pastas");
         assert_eq!(plural(0, "file"), "0 arquivos");
@@ -343,6 +381,34 @@ fn brazilian_portuguese_numbers_and_nouns() {
         assert_eq!(plural(2, "item"), "2 itens");
         assert_eq!(plural(2, "label"), "2 rótulos");
     });
+}
+
+/// The groups came from Windows' region and the decimals had a point, so a Glint on a German region wrote "1.023 KB"
+/// beside "1.5 KB". The language has no say in either.
+#[test]
+fn decimals_follow_the_region_as_the_groups_do() {
+    let written = |locale| {
+        [
+            format_size_in(1023 * 1024, locale),
+            format_size_in(1536, locale),
+            format_duration_in(0.42, locale),
+            format_duration_in(1234.0, locale),
+            format_decimal_in(3.16, 1, locale),
+            format_number_in(44.1, locale),
+            format_number_in(48.0, locale),
+        ]
+    };
+    let comma = ["1.023 KB", "1,5 KB", "0,4 ms", "1,23 s", "3,2", "44,1", "48"];
+    let point = ["1,023 KB", "1.5 KB", "0.4 ms", "1.23 s", "3.2", "44.1", "48"];
+    for language in [Language::En, Language::De, Language::PtBr, Language::Ar] {
+        crate::i18n::speaking(language, || {
+            assert_eq!(written(Some("de-DE")), comma, "{language:?}");
+            assert_eq!(written(Some("pt-BR")), comma, "{language:?}");
+            assert_eq!(written(Some("en-US")), point, "{language:?}");
+            // As in English until the window asks for Windows' settings, so that tests read the same on every PC.
+            assert_eq!(written(None), point, "{language:?}");
+        });
+    }
 }
 
 #[test]
@@ -364,6 +430,19 @@ fn polish_counts_agree_with_their_last_digits() {
             "25 plików",
         ]
     );
+}
+
+#[test]
+fn hebrew_counts_use_their_dual_form() {
+    let ago = |n| plural_sentence_in(n, "{n} day ago", "{n} days ago", &[], Some("en-US"), Language::He);
+    assert_eq!(ago(1), "לפני יום");
+    assert_eq!(ago(2), "לפני יומיים");
+    assert_eq!(ago(3), "לפני 3 ימים");
+    let files = |n| plural_in(n, "file", Some("en-US"), Language::He);
+    assert_eq!(files(0), "0 קבצים");
+    assert_eq!(files(1), "קובץ אחד");
+    assert_eq!(files(2), "2 קבצים");
+    assert_eq!(files(5), "5 קבצים");
 }
 
 #[test]
@@ -427,10 +506,13 @@ fn groups_follow_their_sizes_from_the_right() {
 }
 
 #[test]
-fn whole_numbers_are_grouped_as_in_english_until_the_window_asks_for_windows_grouping() {
-    // No test calls `use_windows_grouping`, so this holds on a Windows that writes "1.204" too.
+fn numbers_are_written_as_in_english_until_the_window_asks_for_windows_settings() {
+    // No test calls `use_windows_numbers`, so this holds on a Windows that writes "1.204" and "1,5" too.
     assert_eq!(format_count(1204), "1,204");
     assert_eq!(format_size(1_024_000), "1,000 KB");
+    assert_eq!(format_size(1536), "1.5 KB");
+    assert_eq!(format_decimal(1.5, 1), "1.5");
+    assert_eq!(format_number(1.5), "1.5");
 }
 
 /// The result of Windows' `GetNumberFormatEx` for `digits` with the locale's separator and grouping, which is
@@ -610,9 +692,26 @@ fn a_size_and_a_time_keep_their_unit_after_the_number_beside_arabic_words() {
         ("\u{202A}1.5 KB\u{202C}".into(), "\u{202A}72 ms\u{202C}".into())
     );
     assert_eq!(said(Language::En), ("1.5 KB".into(), "72 ms".into()));
+    assert_eq!(said(Language::De), ("1.5 KB".into(), "72 ms".into()));
     // A time too, wherever its letters are Latin ones.
     assert_eq!(in_order("9:31 PM".into(), Language::Ar), "\u{202A}9:31 PM\u{202C}");
     for as_it_is in ["21:31", "9:31 م", ""] {
         assert_eq!(in_order(as_it_is.into(), Language::Ar), as_it_is);
     }
+    // So does a height after its width, though no letters are in them.
+    let across = |language| speaking(language, || format_dimensions(1920, 1080));
+    assert_eq!(across(Language::Ar), "\u{202A}1920 × 1080\u{202C}");
+    assert_eq!(across(Language::En), "1920 × 1080");
+}
+
+/// Bug: they stood in Latin letters beside sentences that write them in Russian ones, such as "61 KB из 64 КБ".
+#[test]
+fn units_are_in_russian_letters_in_russian() {
+    let sizes = [512, 1536, 12 << 20, 3 << 30, 5 << 40, 7 << 50].map(format_size);
+    assert_eq!(sizes, ["512 B", "1.5 KB", "12 MB", "3.0 GB", "5.0 TB", "7.0 PB"]);
+    crate::i18n::speaking(Language::Ru, || {
+        let sizes = [512, 1536, 12 << 20, 3 << 30, 5 << 40, 7 << 50].map(format_size);
+        assert_eq!(sizes, ["512 Б", "1.5 КБ", "12 МБ", "3.0 ГБ", "5.0 ТБ", "7.0 ПБ"]);
+        assert_eq!([72., 1234.].map(format_duration), ["72 мс", "1.23 с"]);
+    });
 }

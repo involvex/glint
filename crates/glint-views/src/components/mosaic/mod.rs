@@ -55,7 +55,7 @@ const LIGHT_INSET: f32 = 8.;
 const THERE: f32 = 0.5;
 /// The number that what is held over the panes has meanwhile, which no pane has.
 const VISITOR: usize = usize::MAX;
-/// The spring the panes move on: the one the window's depth moves by.
+/// The spring the panes move on.
 const SPRING: SpringConfig = theme::motion::DEPTH_SPRING;
 
 /// What a person did to a mosaic, for whoever draws it to act on.
@@ -260,12 +260,8 @@ impl Render for CarriedChip {
             .px(space(2.5))
             .max_w(space(52.))
             .rounded(theme::size::RADIUS_LG)
-            .border_1()
-            .border_color(t.stroke)
-            .bg(t.popover)
-            .text_color(t.foreground)
             .text_size(theme::size::SM)
-            .shadow(theme::elevation::floating(cx))
+            .floats(cx)
             .child(icon(IconName::Columns2).size_4().text_color(t.muted_foreground))
             .child(div().min_w_0().truncate().child(isolate(self.name.clone())));
         // Beside the pointer, so that it hides nothing of where it points.
@@ -617,6 +613,7 @@ impl MosaicEl {
         let t = theme::tokens(cx).clone();
         let upright = at.axis == Axis::Row;
         let (hand, tell, seam) = (self.hand.clone(), self.tell.clone(), at.seam.clone());
+        let id = ("mosaic-seam", index);
         let group = SharedString::from(format!("mosaic-seam-{index}"));
         let line = div().flex_none().bg(t.stroke);
         let pill = div()
@@ -628,7 +625,7 @@ impl MosaicEl {
                     .group_hover(group.clone(), |pill| pill.bg(t.muted_foreground.opacity(0.35)))
             });
         div()
-            .id(("mosaic-seam", index))
+            .id(id)
             .group(group)
             .role(Role::Splitter)
             .aria_label(t!("Resize the panes"))
@@ -654,7 +651,7 @@ impl MosaicEl {
             .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                if event.click_count >= 2 {
+                if window.clicks_on(id, event.click_count) >= 2 {
                     hand.0.borrow_mut().seam = None;
                     tell(MosaicEvent::SeamEvened(seam.clone()), window, cx);
                 } else {
@@ -672,7 +669,7 @@ impl MosaicEl {
             .id("mosaic-landing")
             .test_support()
             .size_full()
-            .rounded(theme::size::RADIUS_SHEET)
+            .rounded(theme::size::RADIUS_FLOAT)
             .border_1()
             .border_color(t.stroke)
             .bg(t.primary.opacity(0.08))

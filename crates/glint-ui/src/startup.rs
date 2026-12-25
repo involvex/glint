@@ -11,9 +11,10 @@ use crate::components::quick_search;
 use crate::components::settings::tools::describe_progress;
 use crate::components::settings::{CoreBackend, Fetch, Fut as SettingsFut};
 use crate::core_bridge::CallError;
+use crate::dialogs::plugin::market;
 use crate::explorer::Explorer;
 use crate::kit::prelude::*;
-use crate::notices::name_of;
+use crate::notices::{corner, name_of};
 use crate::platform::window_state::ProgressState;
 use crate::platform::{file_dialog, launch, preview_host, secondary, tray, window_state};
 use crate::{core_bridge, explorer, persistence, state, t, workspace};
@@ -38,6 +39,9 @@ use tray_settings::start_tray;
 const SHOWN_EMPTY_AFTER: std::time::Duration = std::time::Duration::from_millis(120);
 /// The engine's background work starts this long after the first folder, clear of the first frames.
 const BACKGROUND_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A window that waits for its copies to end looks this often whether they have.
+const COPIES_ASKED_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The main window's handle, once it exists: posted jobs and the tray's callbacks can't hold a `Window`.
 static MAIN_HWND: OnceLock<Hwnd> = OnceLock::new();
@@ -89,8 +93,9 @@ pub(crate) fn start(cx: &mut App, request: launch::Request) {
     let first = explorer::explorer(cx).update(cx, |explorer, cx| explorer.init_explorer(targets, cx));
     glint_core::startup::mark("first folders asked for");
     let reveal = reveal_after_a_moment(cx, secondary_window.is_none() && !request.tray);
-    // The main Glint ending ends this window (Quit; a main window hidden in the tray is still running).
-    secondary::follow_main_process(cx, |cx| cx.quit());
+    // The main Glint ending ends this window (Quit; a main window hidden in the tray is still running), once what is
+    // copied or moved here is done.
+    secondary::follow_main_process(cx, |cx| once_nothing_copies(cx, |cx| cx.quit()));
     start_after_first_folder(cx, first, reveal, services, request.tray);
 
     if request.quick_search && services.contains(&Service::QuickSearchWindow) {
@@ -134,6 +139,10 @@ fn start_shared_services(cx: &mut App, main: bool, started_in_tray: bool) {
     // Early, before the saved state is first written: the updater tells a first start after an update by it. (A
     // secondary window's stays idle; see `Updater::start`.)
     start_updater(cx, started_in_tray);
+    if main {
+        market::watch(notify, cx);
+        glint_views::plugins::making::follow(main_window, cx);
+    }
     // The rows' marks, read whole only while a filter, a sort or a group is by a mark.
     crate::components::marked::init(cx);
     // XYplorer's tag.dat, followed once it was brought in and the setting says so.
@@ -166,6 +175,14 @@ fn open_window(cx: &mut App, secondary_window: Option<&secondary::SecondaryWindo
         // it starts in the tray.
         None => place_main_window(cx, false),
     }
+    // However Glint ends: Windows signing out closes no window first. A hidden one's place was kept as it hid.
+    cx.on_app_quit(|_| {
+        if let Some(hwnd) = main_hwnd() {
+            window_state::save_hwnd(hwnd);
+        }
+        async {}
+    })
+    .detach();
     if thumb_buttons {
         keep_thumb_buttons(cx);
     }
@@ -410,7 +427,8 @@ fn services(secondary: bool) -> &'static [Service] {
 }
 
 /// What runs once per process, on a thread of its own, a moment after the first folder is shown: what removed
-/// features and old tools left behind is deleted (`retired::sweep`, `tools::sweep`).
+/// features, old tools and earlier versions' plugins left behind is deleted (`retired::sweep`, `tools::sweep`,
+/// `plugins::sweep`).
 fn start_background(cx: &mut App) {
     if !cx.has_global::<core_bridge::Core>() {
         return;
@@ -420,6 +438,7 @@ fn start_background(cx: &mut App) {
         glint_core::named_thread("glint-background", move || {
             glint_core::retired::sweep();
             glint_core::tools::sweep();
+            glint_core::plugins::sweep();
         });
     })
     .detach();
@@ -461,7 +480,7 @@ pub(crate) fn reveal_main() {
 
 /// Closing the main window keeps its place, then hides it in the tray when the tray keeps Glint running, and
 /// otherwise lets it close (the last window closing quits; see `run`). Quitting asks first when it would cut a
-/// copy or move short; hidden in the tray, nothing stops.
+/// copy or move short; hidden in the tray, that goes on, but what plays pauses and what is measured stops.
 fn close_to_tray(window: &mut Window, cx: &mut App) {
     window.on_window_should_close(cx, |window, cx| {
         let Some(hwnd) = core_bridge::hwnd_of(window) else {
@@ -478,6 +497,10 @@ fn close_to_tray(window: &mut Window, cx: &mut App) {
             quick_search::close(cx);
             return true;
         }
+        // Nothing plays on, or keeps the disk busy, where nobody could stop it.
+        if let Some(main) = main_workspace(cx) {
+            main.update(cx, |main, cx| main.put_away(cx));
+        }
         core_bridge::post_to_ui(move || hwnd.show(Show::Hidden));
         false
     });
@@ -489,6 +512,17 @@ fn copying(cx: &App) -> bool {
         || cx
             .try_global::<MainWorkspace>()
             .is_some_and(|main| main.0.read(cx).copy_queue_running(cx))
+}
+
+/// Runs `then` once no copy or move is running, here or in the copy queue.
+fn once_nothing_copies(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    cx.spawn(async move |cx| {
+        while cx.update(|cx| copying(cx)) {
+            cx.background_executor().timer(COPIES_ASKED_EVERY).await;
+        }
+        cx.update(then);
+    })
+    .detach();
 }
 
 /// The question before quitting while a copy is still running: the window closes (and Glint quits) only on yes. What
@@ -538,12 +572,11 @@ fn when_operations_done(cx: &mut App, then: AfterOperations) {
     let Some(explorer) = explorer::try_explorer(cx).filter(|e| e.read(cx).busy_count() > 0) else {
         return then(cx);
     };
-    notify(
-        cx,
-        Notification::info(t!("Installing once the file operation finishes…"))
-            .id::<UpdateWaitingToast>()
-            .autohide(false),
-    );
+    if let Some(main) = main_window(cx) {
+        let waiting = Notification::info(t!("Installing once the file operation finishes…")).id::<UpdateWaitingToast>();
+        main.update(cx, |_, window, cx| corner::show_under_way(waiting, window, cx))
+            .ok();
+    }
     if cx.has_global::<OperationsWait>() {
         cx.global_mut::<OperationsWait>().then.push(then);
         return;
@@ -623,7 +656,7 @@ fn ask_quit_for_update(cx: &mut App, go: Box<dyn FnOnce(&mut App)>) {
 fn start_updater(cx: &mut App, in_tray: bool) {
     let hooks = crate::updater::Hooks {
         confirm_quit: Rc::new(confirm_quit_for_update),
-        quit: Rc::new(quit),
+        quit: Rc::new(|cx| cx.quit()),
         // A restart nobody asked for waits for these.
         busy: Rc::new(copying),
     };
@@ -675,7 +708,8 @@ fn notify(cx: &mut App, notification: Notification) {
 fn hear_later_launches(cx: &mut App) {
     let hub = launch::init(cx);
     cx.subscribe(&hub, |_, event: &launch::LaunchEvent, cx| match event {
-        launch::LaunchEvent::Open(targets) => {
+        // Folders to go to, or the item an app's "Show in folder" asks for in one that a launch opened just before (#13).
+        launch::LaunchEvent::Open(targets) | launch::LaunchEvent::Reveal(targets) => {
             // A launch names its folders and items as text.
             let targets: Vec<_> = targets
                 .iter()
@@ -685,19 +719,8 @@ fn hear_later_launches(cx: &mut App) {
                 })
                 .collect();
             explorer::explorer(cx).update(cx, |explorer, cx| explorer.open_requested(&targets, cx));
+            uncover_files(cx);
             // Launch already brought the window forward; this maximizes it if it starts in the tray maximized.
-            core_bridge::post_to_ui(reveal_main);
-        }
-        // What an app's "Show in folder" asked for, in the folder a launch opened just before (#13).
-        launch::LaunchEvent::Reveal(targets) => {
-            let targets = targets
-                .iter()
-                .map(|target| explorer::LaunchTarget {
-                    path: Location::parse(&target.path),
-                    select: target.select.as_ref().map(PathBuf::from),
-                })
-                .collect();
-            explorer::explorer(cx).update(cx, |explorer, cx| explorer.reveal_requested(targets, cx));
             core_bridge::post_to_ui(reveal_main);
         }
         launch::LaunchEvent::QuickSearch => quick_search(cx),
@@ -709,6 +732,17 @@ fn hear_later_launches(cx: &mut App) {
     })
     .detach();
     launch::hear_win_e();
+}
+
+/// Has the main window show its files, where the gallery of themes was over them.
+fn uncover_files(cx: &mut App) {
+    let (Some(main), Some(workspace)) = (main_window(cx), main_workspace(cx)) else {
+        return;
+    };
+    main.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.uncover_files(window, cx));
+    })
+    .ok();
 }
 
 /// Settings in the main window, at `section` when one is named.
@@ -731,7 +765,7 @@ fn quick_search(cx: &mut App) {
 }
 
 /// The Quick Search window's hub: "show it in Glint" opens the folder (or the file's folder, the file selected)
-/// in a new tab and brings the main window forward.
+/// in a tab and brings the main window forward.
 fn start_quick_search(cx: &mut App) {
     let hub = quick_search::init(cx);
     cx.subscribe(&hub, |_, event: &quick_search::QuickSearchEvent, cx| {
@@ -748,19 +782,11 @@ fn start_quick_search(cx: &mut App) {
                 }
             };
             explorer::explorer(cx).update(cx, |explorer, cx| explorer.open_requested(&[target], cx));
+            uncover_files(cx);
             core_bridge::post_to_ui(reveal_main);
         }
     })
     .detach();
-}
-
-/// The tray menu's Quit Glint: the window's place is kept (a hidden one's was as it hid), then GPUI quits,
-/// which saves the state.
-fn quit(cx: &mut App) {
-    if let Some(hwnd) = main_hwnd() {
-        window_state::save_hwnd(hwnd);
-    }
-    cx.quit();
 }
 
 /// Gives core the settings' labels now and again whenever they change (and only then).

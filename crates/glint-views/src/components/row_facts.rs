@@ -35,6 +35,10 @@ const KEEP_FOLDERS: usize = 8;
 pub const MOST_PER_FOLDER: usize = 20_000;
 /// How many times a read that failed is asked again before the folder is listed again.
 const READ_RETRIES: u8 = 2;
+/// The folders drawn by themselves are kept as those of a folder of this name, which no view has.
+const BY_THEMSELVES: &str = "by themselves";
+/// The same for the folders that views show as small icons ([`RowFacts::ask_in_passing`]).
+const IN_PASSING: &str = "in passing";
 
 /// Which files to read what they say about themselves for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,10 +145,16 @@ struct TagsRead {
     epoch: u64,
 }
 
+/// Which version of a file it is: its modified time, which in the Gallery is when a photo was taken, and its size.
+type Version = (i64, u64);
+
+fn version_of(entry: &FileEntry) -> Version {
+    (entry.modified, entry.size)
+}
+
 /// A file's media facts as read, for one version of the file.
 struct MediaRead {
-    /// The file's modified time when asked: another one means another version.
-    modified: i64,
+    version: Version,
     facts: Option<MediaFacts>,
 }
 
@@ -162,11 +172,11 @@ struct Store {
     /// case.
     spellings: Spellings,
     media: HashMap<String, MediaRead>,
-    /// Paths being read, and the modified time they were asked for.
-    media_inflight: HashMap<String, i64>,
+    /// Paths being read, and the version they were asked for.
+    media_inflight: HashMap<String, Version>,
     /// Paths whose media read failed, with the version asked and how many times: asked again up to
     /// [`READ_RETRIES`], then only after the folder is listed again.
-    media_failed: HashMap<String, (i64, u8)>,
+    media_failed: HashMap<String, (Version, u8)>,
     /// A whole read of the folder's marks has landed (`ask_all`): a sort needs every row, so `trim` leaves it be.
     whole: bool,
     /// The ticket of the whole read on its way.
@@ -241,11 +251,11 @@ impl Store {
     }
 
     /// `path`'s media read brought nothing: as [`Store::tags_lost`], for one version of the file.
-    fn media_lost(&mut self, path: &str, modified: i64) {
+    fn media_lost(&mut self, path: &str, version: Version) {
         self.media_inflight.remove(path);
-        let tries = self.media_failed.entry(path.to_owned()).or_insert((modified, 0));
-        if tries.0 != modified {
-            *tries = (modified, 0);
+        let tries = self.media_failed.entry(path.to_owned()).or_insert((version, 0));
+        if tries.0 != version {
+            *tries = (version, 0);
         }
         tries.1 = tries.1.saturating_add(1);
     }
@@ -257,10 +267,10 @@ fn gave_up(failed: &HashMap<String, u8>, path: &str) -> bool {
 }
 
 /// As [`gave_up`], for the media facts of one version of a file.
-fn gave_up_media(failed: &HashMap<String, (i64, u8)>, path: &str, modified: i64) -> bool {
+fn gave_up_media(failed: &HashMap<String, (Version, u8)>, path: &str, version: Version) -> bool {
     failed
         .get(path)
-        .is_some_and(|&(version, tries)| version == modified && tries > READ_RETRIES)
+        .is_some_and(|&(asked, tries)| asked == version && tries > READ_RETRIES)
 }
 
 /// Paths by their lowercase: each with the spellings it was met in (one, unless a folder holds names that differ
@@ -342,7 +352,7 @@ struct WholeAsk {
 struct MediaAsk {
     folder: String,
     path: String,
-    modified: i64,
+    version: Version,
 }
 
 /// The reads of one frame, taken to be made.
@@ -354,6 +364,29 @@ struct Batch {
     backend: Arc<dyn Backend>,
     source: Arc<dyn MediaSource>,
     runner: Runner,
+}
+
+impl Batch {
+    /// Takes out the folders shown as small icons whose disk stands still.
+    async fn leave_sleeping(&mut self) -> Vec<TagsAsk> {
+        let in_passing = |ask: &TagsAsk| ask.folder == IN_PASSING;
+        let paths: Vec<String> = self
+            .tags
+            .iter()
+            .filter(|ask| in_passing(ask))
+            .map(|ask| ask.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let awake = self.runner.run(self.backend.are_awake(paths)).await;
+        let mut awake = awake.unwrap_or_default().into_iter();
+        let (read, asleep) = std::mem::take(&mut self.tags)
+            .into_iter()
+            .partition(|ask| !in_passing(ask) || awake.next().unwrap_or(false));
+        self.tags = read;
+        asleep
+    }
 }
 
 /// The tags and media facts of the rows views show. One per app ([`shared`]); see the module notes.
@@ -379,10 +412,19 @@ impl RowFacts {
         let mut subscriptions = Vec::new();
         if let Some(explorer) = explorer::try_explorer(cx) {
             subscriptions.push(cx.subscribe(&explorer, |this, explorer, event: &ExplorerEvent, cx| {
+                if matches!(event, ExplorerEvent::DrivesChanged) {
+                    // What wasn't there had no marks, and may be there now.
+                    this.listed_again(IN_PASSING, cx);
+                }
                 if let ExplorerEvent::ListingChanged { tab, .. } = event {
                     let key = explorer.read(cx).tab(*tab).map(Tab::view_key);
                     if let Some(key) = key {
                         this.listed_again(&key, cx);
+                    }
+                    this.listed_again(BY_THEMSELVES, cx);
+                    // A disk that stood still may be awake now.
+                    if let Some(store) = this.stores.get_mut(IN_PASSING) {
+                        store.tags_failed.clear();
                     }
                 }
             }));
@@ -447,6 +489,29 @@ impl RowFacts {
         self.queue(tags, Vec::new(), Vec::new(), cx);
     }
 
+    /// [`RowFacts::ask_tags_of`] for a folder that a view draws by itself (at the head of its pane, in its preview): the
+    /// rows on screen needn't have it. Not over the network, where the rows' aren't read either.
+    pub(crate) fn ask_by_itself(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if !on_network(folder) {
+            self.ask_tags_of(BY_THEMSELVES, [folder], cx);
+        }
+    }
+
+    /// [`RowFacts::ask_tags_of`] for a folder that a view shows as a small icon: among the tabs, in the sidebar. It is
+    /// read once, and again after its marks or the drives change. Not over the network, and no disk is woken for it.
+    pub(crate) fn ask_in_passing(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if !on_network(folder) {
+            self.ask_tags_of(IN_PASSING, [folder], cx);
+        }
+    }
+
+    /// The marks of a folder that a view shows as a small icon: its own, which are the ones that anything read last
+    /// ([`RowFacts::keep_in_passing`]), or those that something else has.
+    pub(crate) fn marks_in_passing(&self, folder: &str) -> Option<&Marks> {
+        self.marks_of(IN_PASSING, folder)
+            .or_else(|| self.marks_anywhere(folder))
+    }
+
     /// The folder's store, made if it is new, and now the most recently used; the oldest beyond [`KEEP_FOLDERS`]
     /// are let go.
     fn store_for<'s>(stores: &'s mut HashMap<String, Store>, order: &mut Vec<String>, folder: &str) -> &'s mut Store {
@@ -479,7 +544,11 @@ impl RowFacts {
                 let Ok(batch) = this.update(cx, RowFacts::take) else {
                     return;
                 };
-                let Some(batch) = batch else { return };
+                let Some(mut batch) = batch else { return };
+                let asleep = batch.leave_sleeping().await;
+                if this.update(cx, |this, _| this.lose(&asleep)).is_err() {
+                    return;
+                }
                 for part in batch.tags.chunks(TAGS_BATCH) {
                     let paths = part.iter().map(|ask| ask.path.clone()).collect();
                     let read = batch.runner.run(batch.backend.read_marks(paths)).await;
@@ -530,6 +599,19 @@ impl RowFacts {
         })
     }
 
+    /// Nothing came for these paths. They stay unread (no dots, not "no marks") and are asked again: a failure is no
+    /// answer.
+    fn lose(&mut self, asked: &[TagsAsk]) {
+        for ask in asked {
+            let Some(store) = self.stores.get_mut(&ask.folder) else {
+                continue;
+            };
+            if store.tags_inflight.get(&ask.path) == Some(&ask.ticket) {
+                store.tags_lost(&ask.path);
+            }
+        }
+    }
+
     fn tags_arrived(&mut self, asked: &[TagsAsk], read: Result<Vec<Marks>, ReadError>, cx: &mut Context<Self>) {
         if self.keep_marks(asked, read) {
             cx.notify();
@@ -569,15 +651,7 @@ impl RowFacts {
                     "couldn't read the marks of {} items: {error}",
                     asked.len()
                 ));
-                // The paths stay unread (no dots, not "no marks") and are asked again: a failure is no answer.
-                for ask in asked {
-                    let Some(store) = self.stores.get_mut(&ask.folder) else {
-                        continue;
-                    };
-                    if store.tags_inflight.get(&ask.path) == Some(&ask.ticket) {
-                        store.tags_lost(&ask.path);
-                    }
-                }
+                self.lose(asked);
                 return false;
             }
         };
@@ -601,9 +675,33 @@ impl RowFacts {
             store.tags_failed.remove(&ask.path);
             store.trim();
             let shown = store.tags.get(&ask.path).map(|read| &read.marks);
-            changed |= shown.map_or_else(|| marks != Marks::default(), |shown| *shown != marks);
+            // (Until its own were read, a folder drawn by itself was drawn with those another store has.)
+            changed |= ask.folder == BY_THEMSELVES
+                || ask.folder == IN_PASSING
+                || shown.map_or_else(|| marks != Marks::default(), |shown| *shown != marks);
             let epoch = store.epoch;
+            let read = marks.clone();
             store.keep_read(&ask.path, TagsRead { marks, epoch });
+            if ask.folder != IN_PASSING {
+                changed |= self.keep_in_passing(&ask.path, &read);
+            }
+        }
+        changed
+    }
+
+    /// The marks of `path` were read for a list or the head of a pane. A folder that is shown as a small icon too has
+    /// them from now on: it isn't read again by itself. Whether it had others.
+    fn keep_in_passing(&mut self, path: &str, marks: &Marks) -> bool {
+        let Some(store) = self.stores.get_mut(IN_PASSING) else {
+            return false;
+        };
+        let mut changed = false;
+        for spelling in store.spellings.of(path) {
+            if let Some(read) = store.tags.get_mut(spelling) {
+                changed |= read.marks != *marks;
+                read.marks = marks.clone();
+                read.epoch = store.epoch;
+            }
         }
         changed
     }
@@ -626,10 +724,10 @@ impl RowFacts {
                     let Some(store) = self.stores.get_mut(&ask.folder) else {
                         continue;
                     };
-                    if store.media_inflight.get(&ask.path) != Some(&ask.modified) {
+                    if store.media_inflight.get(&ask.path) != Some(&ask.version) {
                         continue;
                     }
-                    store.media_lost(&ask.path, ask.modified);
+                    store.media_lost(&ask.path, ask.version);
                     if store.media_whole_inflight && store.media_inflight.is_empty() {
                         // A whole read that failed is not whole: asked again for what is left.
                         store.media_whole_inflight = false;
@@ -646,7 +744,7 @@ impl RowFacts {
             let Some(store) = self.stores.get_mut(&ask.folder) else {
                 continue;
             };
-            if store.media_inflight.get(&ask.path) != Some(&ask.modified) {
+            if store.media_inflight.get(&ask.path) != Some(&ask.version) {
                 continue;
             }
             store.media_inflight.remove(&ask.path);
@@ -655,7 +753,7 @@ impl RowFacts {
             store.media.insert(
                 ask.path.clone(),
                 MediaRead {
-                    modified: ask.modified,
+                    version: ask.version,
                     facts,
                 },
             );
@@ -812,7 +910,7 @@ impl RowFacts {
         else {
             return MediaState::Unread;
         };
-        if read.modified != entry.modified {
+        if read.version != version_of(entry) {
             return MediaState::Unread;
         }
         read.facts.as_ref().map_or(MediaState::Silent, MediaState::Said)
@@ -867,29 +965,38 @@ impl RowFacts {
                 let read = store
                     .media
                     .get(entry.path.to_str()?)
-                    .filter(|read| read.modified == entry.modified)?;
+                    .filter(|read| read.version == version_of(entry))?;
                 Some((entry.path.clone(), read.facts.clone()?))
             })
             .collect()
     }
 
+    /// The marks read for `path` in any folder, or None while they are unread. Several folders can have it, such as a
+    /// search it was found by, and one that isn't on screen isn't read again after a change: those read since count, of
+    /// them the ones of the folder asked about last.
+    #[must_use]
+    pub fn marks_anywhere(&self, path: &str) -> Option<&Marks> {
+        let mut old = None;
+        for store in self.order.iter().rev().filter_map(|folder| self.stores.get(folder)) {
+            // In any case: the store keeps the spelling the listing gave.
+            let mut spellings = store.spellings.of(path).iter();
+            let Some(read) = spellings.find_map(|spelling| store.tags.get(spelling)) else {
+                continue;
+            };
+            if read.epoch == store.epoch {
+                return Some(&read.marks);
+            }
+            old = old.or(Some(&read.marks));
+        }
+        old
+    }
+
     /// The marks read for these paths in any folder, by path in lower case. Paths not read are left out.
     pub fn marks_among<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> HashMap<String, Marks> {
-        let mut found = HashMap::new();
-        for path in paths {
-            // In any case: the store keeps the spelling the listing gave.
-            let read = self.stores.values().find_map(|store| {
-                store
-                    .spellings
-                    .of(path)
-                    .iter()
-                    .find_map(|spelling| store.tags.get(spelling))
-            });
-            if let Some(read) = read {
-                found.insert(path.to_lowercase(), read.marks.clone());
-            }
-        }
-        found
+        paths
+            .into_iter()
+            .filter_map(|path| Some((path.to_lowercase(), self.marks_anywhere(path)?.clone())))
+            .collect()
     }
 
     /// How many folders are kept (tests).
@@ -986,21 +1093,16 @@ fn ask_media(store: &mut Store, folder: &str, entry: &FileEntry, queue: &mut Vec
     let Some(path) = entry.path.to_str() else {
         return;
     };
-    let read = store
-        .media
-        .get(path)
-        .is_some_and(|read| read.modified == entry.modified);
-    if read
-        || store.media_inflight.get(path) == Some(&entry.modified)
-        || gave_up_media(&store.media_failed, path, entry.modified)
-    {
+    let version = version_of(entry);
+    let read = store.media.get(path).is_some_and(|read| read.version == version);
+    if read || store.media_inflight.get(path) == Some(&version) || gave_up_media(&store.media_failed, path, version) {
         return;
     }
-    store.media_inflight.insert(path.to_string(), entry.modified);
+    store.media_inflight.insert(path.to_string(), version);
     queue.push(MediaAsk {
         folder: folder.to_string(),
         path: path.to_string(),
-        modified: entry.modified,
+        version,
     });
 }
 
@@ -1247,6 +1349,8 @@ pub(crate) mod fake {
         pub index: Mutex<Option<Vec<glint_core::marks::MarkedIn>>>,
         /// The folders `marks_in` was asked about.
         pub index_calls: Mutex<Vec<String>>,
+        /// The letter of a drive whose disk stands still.
+        pub asleep: Mutex<Option<char>>,
     }
 
     impl MarksBackend {
@@ -1273,6 +1377,13 @@ pub(crate) mod fake {
             if let Ok(mut map) = self.marks.lock() {
                 map.insert(path.to_lowercase(), marks);
             }
+        }
+
+        /// Gives `path` other marks, and says so as the app does.
+        pub(crate) fn change(&self, path: &str, marks: Marks, cx: &mut App) {
+            self.put(path, marks);
+            let paths = vec![path.to_string()];
+            tags::hub(cx).update(cx, |_, cx| cx.emit(TagsChanged { paths }));
         }
 
         /// The paths of each `read_marks` so far.
@@ -1308,6 +1419,11 @@ pub(crate) mod fake {
                     .map(|p| known.get(&p.to_lowercase()).cloned().unwrap_or_default())
                     .collect())
             })
+        }
+
+        fn are_awake(&self, paths: Vec<String>) -> Fut<Vec<bool>> {
+            let asleep = self.asleep.lock().ok().and_then(|letter| *letter);
+            Box::pin(async move { Ok(paths.iter().map(|path| path.chars().next() != asleep).collect()) })
         }
 
         fn marks_in(&self, folder: String) -> Fut<Option<Vec<glint_core::marks::MarkedIn>>> {

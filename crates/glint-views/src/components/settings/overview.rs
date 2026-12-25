@@ -32,9 +32,12 @@ enum Tone {
 impl SettingsView {
     /// The Overview page's body.
     pub(super) fn overview(&mut self, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let mut lines = vec![self.instant_line(cx), Self::quick_line(cx), self.tools_line(cx)];
+        let mut lines = vec![self.instant_line(cx), self.quick_line(cx), self.tools_line(cx)];
         lines.extend(self.windows_line(cx));
-        let lines = lines.into_iter().map(|line| Self::line(line, t, cx)).collect();
+        let count = lines.len();
+        let lines = lines.into_iter().enumerate();
+        let lines = lines.map(|(at, line)| Self::line(line, widgets::pressed_row(at, count), t, cx));
+        let lines = lines.collect();
         let theme = themes("overview-theme", state::settings(cx).theme, cx);
         col()
             .id("settings-overview")
@@ -81,7 +84,8 @@ impl SettingsView {
             },
         };
         let action = offer.then(|| {
-            widgets::primary_button("overview-index", t!("Index all drives"), Some(IconName::Zap))
+            widgets::primary_button("overview-index", t!("Index all drives"), Some(IconName::ShieldCheck))
+                .tooltip(t!("Windows asks for administrator approval"))
                 .loading(working)
                 .disabled(working)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -129,9 +133,16 @@ impl SettingsView {
         }
     }
 
-    /// Quick search: the key it is on, or that it is off.
-    fn quick_line(cx: &App) -> Line {
-        let (value, tone) = match &state::settings(cx).quick_shortcut {
+    /// Quick search: the key it is on, that another app holds that key (its page says so), or that it is off.
+    fn quick_line(&self, cx: &App) -> Line {
+        let s = state::settings(cx);
+        let (value, tone) = match &s.quick_shortcut {
+            taken @ Some(_) if *taken == self.quick_taken => (t!("Needs your attention"), Tone::Wants),
+            // Closing the window ends Glint then, and the shortcut with it.
+            Some(keys) if !s.startup.keep_in_tray => (
+                t!("On {keys}, while Glint is running", keys = keys.as_str()),
+                Tone::Good,
+            ),
             Some(keys) => (t!("On {keys}, from any app", keys = keys.as_str()), Tone::Good),
             None => (t!("Off"), Tone::Plain),
         };
@@ -163,8 +174,9 @@ impl SettingsView {
         })
     }
 
-    /// One line: its page's sign and name, how that stands, and its button. A press anywhere else on it opens the page.
-    fn line(line: Line, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
+    /// One line, in its row of the card: its page's sign and name, how that stands, and its button. A press anywhere
+    /// else on it opens the page.
+    fn line(line: Line, row_of_card: Div, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
         let page = line.page;
         let dot = match line.tone {
             Tone::Good => Some(t.success),
@@ -199,7 +211,7 @@ impl SettingsView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(action)
         });
-        row_start()
+        row_of_card
             .id(widgets::id(&["settings-tile", page.slot()]))
             .role(Role::Link)
             .aria_label(page.name())
@@ -214,7 +226,11 @@ impl SettingsView {
             .cursor_pointer()
             .hover(move |style| style.bg(over))
             .focus_visible(move |style| style.border_color(ring))
-            .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.show_page(page, window, cx);
+                // The card goes, so the keyboard goes on into the page.
+                window.focus(&this.focus, cx);
+            }))
             .child(sign)
             .child(words)
             .children(action)

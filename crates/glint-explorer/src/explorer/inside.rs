@@ -6,7 +6,7 @@
 //! # How it runs
 //!
 //! [`Explorer::run_find_in`] starts it beside the name search when the search has words to look for
-//! ([`inside_words`]) in a folder on disk ([`can_search_inside`]). A whole drive is searched only when asked
+//! ([`text_asked`]) in a folder on disk ([`can_search_inside`]). A whole drive is searched only when asked
 //! ([`Wider::inside_too`], the results' bar offers it): its run says so with [`Inside::offered`]. A search as it is
 //! typed looks only at names, since it must answer at once.
 //!
@@ -29,12 +29,15 @@
 use super::errors::InsideError;
 use super::find_types::Wider;
 use super::model::{Explorer, Prefs};
-use super::types::{ExplorerEvent, FindRun, Hit, Hits, Inside, InsideFailure, TabId};
-use glint_model::entries::{FileEntry, is_filter_term, is_marks_term, is_path_term, is_prop_term, matcher, terms};
+use super::types::{ExplorerEvent, FindRun, Hit, Hits, Inside, InsideFailure, NotSearched, TabId};
+use glint_model::cut::after_prefix;
+use glint_model::entries::{
+    FileEntry, is_filter_term, is_marks_term, is_path_term, is_prop_term, matcher, terms, typed_without,
+};
 use glint_model::location::Location;
 use glint_model::store::SearchOptions;
 use glint_model::text::{self, RgMatch, Submatch};
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{App, AppContext as _, Context, Task};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -62,6 +65,8 @@ pub struct InsideRequest {
     pub path: String,
     pub options: SearchOptions,
     pub exclusions: Vec<String>,
+    /// Hidden files and folders too (Settings → Show hidden items), less the exclusions.
+    pub hidden: bool,
     /// Skipping nothing: hidden files, what .gitignore files list and the exclusions too.
     pub everything: bool,
     /// Stop after this many matching lines (None: all).
@@ -79,20 +84,38 @@ fn is_word(term: &str) -> bool {
 }
 
 /// The words of a search that are looked for inside files, as one phrase: its terms that are neither filters
-/// (`ext:pdf`), paths (`src\lib`) nor wildcards (`*.rs`). Empty when there is nothing to look for: no such term,
-/// one letter, or a search for folders alone.
+/// (`ext:pdf`), paths (`src\lib`) nor wildcards (`*.rs`).
 pub(super) fn inside_words(query: &str) -> String {
-    let all = terms(query);
-    let folders_only = all.iter().any(|t| {
+    let mut words = terms(query);
+    words.retain(|t| is_word(t));
+    worth_looking_for(query, words.join(" "))
+}
+
+/// What a search looks for inside files: its words, or with `regex` the expression exactly as it was typed, with its
+/// quotes and spaces. `*`, `?`, `\` and `/` are the expression's own then, so only the filters, `path:` and a drive's
+/// path stay out.
+///
+/// Empty, too, for a search by marks or by what photos and songs say: that isn't read of the files found by their
+/// contents, so files that don't fit would be listed. The names alone answer it.
+pub(super) fn text_asked(query: &str, regex: bool) -> String {
+    if terms(query).iter().any(|t| is_marks_term(t) || is_prop_term(t)) {
+        return String::new();
+    }
+    if !regex {
+        return inside_words(query);
+    }
+    let says_where =
+        |t: &str| is_filter_term(t) || after_prefix(t, "path:").is_some() || super::find::names_drive(t, true);
+    worth_looking_for(query, typed_without(query, says_where))
+}
+
+/// `phrase`, what `query` looks for inside files, or nothing when that is one letter or the search is for folders alone.
+fn worth_looking_for(query: &str, phrase: String) -> String {
+    let folders_only = terms(query).iter().any(|t| {
         let t = t.to_ascii_lowercase();
         t == "folder:" || t == "folders:"
     });
-    if folders_only {
-        return String::new();
-    }
-    let words: Vec<&str> = all.iter().map(String::as_str).filter(|t| is_word(t)).collect();
-    let phrase = words.join(" ");
-    if phrase.chars().count() < FEWEST_CHARACTERS {
+    if folders_only || phrase.chars().count() < FEWEST_CHARACTERS {
         return String::new();
     }
     phrase
@@ -106,6 +129,11 @@ pub(super) fn inside_filters(query: &str) -> String {
         .filter(|t| is_filter_term(t))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The search box's switches, which say how the words are matched inside files.
+pub(super) fn switches(cx: &App) -> SearchOptions {
+    crate::persistence::app(cx).map(|app| app.options).unwrap_or_default()
 }
 
 /// Whether what is inside the files of `scope` can be searched: a folder on disk (not This PC, an archive or the
@@ -158,6 +186,7 @@ pub(super) fn hit_of(found: &Match) -> Hit {
     Hit {
         line: found.line_number,
         label: found.label.clone(),
+        first: found.first.clone(),
         parts: text::segments(&rg),
     }
 }
@@ -175,6 +204,9 @@ pub(super) struct InsideJob {
     seen: HashSet<String>,
     /// The files of `seen` that the search's filters refused: their lines in any later batch are left out too.
     refused: HashSet<String>,
+    /// How many lines core was asked for at most, and how many it has sent, with those of `refused`: it stops by that count.
+    limit: Option<usize>,
+    heard: usize,
     /// The start, which asks core to begin. Dropped with the job.
     _starting: Task<()>,
 }
@@ -251,14 +283,13 @@ impl Explorer {
             return;
         };
         let (find_id, scope) = (find.id, find.scope.clone());
-        let words = inside_words(&find.query);
+        let options = switches(cx);
+        let words = text_asked(&find.query, options.matching.regex);
         if words.is_empty() || !can_search_inside(&scope) {
             return;
         }
         self.end_inside_job(cx);
         let prefs = Prefs::read(cx);
-        // The search box's switches.
-        let options = crate::persistence::app(cx).map(|app| app.options).unwrap_or_default();
         self.searching.inside_serial += 1;
         let id = format!("in-{:x}-{}", std::process::id(), self.searching.inside_serial);
         let request = InsideRequest {
@@ -272,6 +303,7 @@ impl Explorer {
             } else {
                 prefs.inside_exclusions.clone()
             },
+            hidden: prefs.list.show_hidden,
             everything: wider.skip_nothing,
             max_results: if wider.unlimited {
                 None
@@ -285,12 +317,15 @@ impl Explorer {
                 find.inside = Inside {
                     words,
                     running: true,
+                    skipped: left_out(&request, &find.skipped),
                     ..Default::default()
                 };
             }
         });
         self.ensure_inside_pump(cx);
         let source = self.source.clone();
+        // None is asked for with 0 as well.
+        let limit = request.max_results.filter(|&max| max > 0);
         let o = options;
         let run_id = id.clone();
         let starting = cx.spawn(async move |this, cx| {
@@ -315,6 +350,8 @@ impl Explorer {
             started: cx.background_executor().now(),
             seen: HashSet::new(),
             refused: HashSet::new(),
+            limit,
+            heard: 0,
             _starting: starting,
         });
         self.rebuild_rows(tab, cx);
@@ -335,15 +372,14 @@ impl Explorer {
             return;
         };
         self.source.inside_cancel();
-        let took = since(job.started, cx);
         let ours = |t: &super::Tab| t.find.as_ref().is_some_and(|f| f.id == job.find && f.inside.running);
         if self.tabs.get(&job.tab).is_some_and(ours) {
             self.update_tab(job.tab, |t| {
                 if let Some(find) = &mut t.find {
                     find.inside.running = false;
-                    find.inside.took = Some(took);
                 }
             });
+            self.keep_what_was_found(job.tab, cx);
             cx.emit(ExplorerEvent::TabChanged(job.tab));
             cx.notify();
         }
@@ -534,9 +570,11 @@ impl Explorer {
         let mut core_took = None;
         let hits = Arc::make_mut(&mut run.inside.hits);
         let mut matches = run.inside.matches;
+        let mut lines = 0;
         for said in heard.said {
             match said {
                 Said::Matches(found) => {
+                    lines += found.len();
                     matches += add_hits(hits, &found, &refused);
                 }
                 Said::Summary { elapsed_ms } => {
@@ -548,6 +586,8 @@ impl Explorer {
         }
         if let Some(job) = self.searching.inside.as_mut() {
             job.refused = refused;
+            job.heard += lines;
+            run.inside.limited = ended.is_some() && job.limit.is_some_and(|limit| job.heard >= limit);
         }
         if !batch.files.is_empty() {
             // The name search may have listed more since.
@@ -570,23 +610,22 @@ impl Explorer {
         if core_took.is_some() {
             run.inside.took = core_took;
         }
-        let limit = Prefs::one(cx, |s| s.max_results).and_then(|max| usize::try_from(max).ok());
         let ends = ended.is_some();
         if let Some(error) = ended {
             run.inside.running = false;
             if run.inside.took.is_none() {
                 run.inside.took = Some(since(started, cx));
             }
-            run.inside.limited = limit.is_some_and(|limit| matches >= limit);
             if error.is_some() {
                 run.inside.error = error;
             }
         }
         self.update_tab(tab, |t| t.find = Some(run));
+        self.rebuild_rows(tab, cx);
         if ends {
             self.searching.inside = None;
+            self.keep_what_was_found(tab, cx);
         }
-        self.rebuild_rows(tab, cx);
         cx.emit(ExplorerEvent::TabChanged(tab));
         cx.notify();
     }
@@ -596,16 +635,15 @@ impl Explorer {
         let Some(job) = self.searching.inside.take_if(|job| job.id == id) else {
             return;
         };
-        let took = since(job.started, cx);
         self.update_tab(job.tab, |t| {
             if let Some(find) = t.find.as_mut().filter(|f| f.id == job.find) {
                 find.inside.running = false;
-                find.inside.took = Some(took);
                 if error.is_some() {
                     find.inside.error = error;
                 }
             }
         });
+        self.keep_what_was_found(job.tab, cx);
         cx.emit(ExplorerEvent::TabChanged(job.tab));
         cx.notify();
     }
@@ -614,6 +652,21 @@ impl Explorer {
 /// How long it has been since `started`, by the executor's clock (a test's own time in tests).
 fn since(started: Instant, cx: &Context<Explorer>) -> Duration {
     cx.background_executor().now().saturating_duration_since(started)
+}
+
+/// What a search inside files leaves out beside what the search by name did, `by_name`. What .gitignore files list is
+/// first, as only the first few are told by name. The documents' reader takes no notice of those files, nor of the
+/// kinds of files that are excluded (`*.pdf`).
+fn left_out(request: &InsideRequest, by_name: &[NotSearched]) -> Arc<[NotSearched]> {
+    let documents = request.options.documents;
+    let gitignored = (!documents && !request.everything).then_some(NotSearched::GitIgnored);
+    let excluded = request.exclusions.iter();
+    let named = excluded.filter(|name| !documents || !name.starts_with("*."));
+    gitignored
+        .into_iter()
+        .chain(named.cloned().map(NotSearched::Named))
+        .filter(|left_out| !by_name.contains(left_out))
+        .collect()
 }
 
 /// Takes the files an earlier content search added out of a run's results (a newer one starts from the names).
@@ -669,6 +722,27 @@ mod tests {
             "12:30 meeting",
             "a colon alone is no filter"
         );
+    }
+
+    #[test]
+    fn a_regular_expression_is_looked_for_as_it_was_typed() {
+        for expression in ["error.*timeout", r"\d{4}", "colou?r", "https?://x"] {
+            assert_eq!(text_asked(expression, true), expression);
+            assert_eq!(text_asked(expression, false), "", "{expression}: about names");
+        }
+        assert_eq!(text_asked(r"ext:rs path:src D:\work fn \w+_test", true), r"fn \w+_test");
+        assert_eq!(text_asked(r#"ext:json "id":  \d+ size:>1kb"#, true), r#""id":  \d+"#);
+        assert_eq!(text_asked("ext:pdf budget", false), "budget");
+        // Bug: this was taken for a path on a drive X:, and nothing was looked for.
+        assert_eq!(text_asked(r"x:\s*\d+", true), r"x:\s*\d+");
+    }
+
+    #[test]
+    fn a_search_by_marks_or_media_looks_for_nothing_inside_files() {
+        for query in ["budget tag:work", "beach taken:2024", "!has:comment budget"] {
+            assert_eq!(text_asked(query, false), "", "{query}");
+            assert_eq!(text_asked(query, true), "", "{query}");
+        }
     }
 
     #[test]
@@ -728,10 +802,12 @@ mod tests {
             text: Some("    the needle is here\n".into()),
             line_number: Some(3),
             hits: vec![(8, 14)],
+            first: Some(8..14),
             label: None,
         };
         let hit = hit_of(&found);
         assert_eq!((hit.line, hit.label), (Some(3), None));
+        assert_eq!(hit.first, Some(8..14), "in the line as it is in the file");
         let parts: Vec<(&str, bool)> = hit.parts.iter().map(|p| (p.text.as_str(), p.hit)).collect();
         assert_eq!(parts, [("the ", false), ("needle", true), (" is here", false)]);
         let labelled = hit_of(&Match {

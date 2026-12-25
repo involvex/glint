@@ -3,6 +3,7 @@
 use crate::components::menus;
 use crate::explorer::{self, Explorer};
 use crate::kit::prelude::*;
+use crate::notices::corner;
 use crate::platform::file_dialog;
 use crate::workspace::Workspace;
 
@@ -11,6 +12,8 @@ use crate::workspace::Workspace;
 enum Fallback {
     /// The active tab's search goes, as it does with the list's own Escape.
     ClearSearch,
+    /// The newest notice in the corner goes, unless it is of work that goes on.
+    CloseNotice,
     /// There is nothing left to back out of: the window is minimized, as with its own button.
     Minimize,
     /// The same in a window that answers a program's dialog, which can't be minimized: the dialog is given up.
@@ -34,6 +37,8 @@ impl Fallback {
             .is_some_and(|tab| tab.find.is_some() || !tab.filter.is_empty());
         if searching {
             Some(Self::ClearSearch)
+        } else if corner::has_one_to_close(window, cx) {
+            Some(Self::CloseNotice)
         } else if file_dialog::is_one(cx) {
             Some(Self::GiveUp)
         } else {
@@ -51,11 +56,17 @@ impl Workspace {
         root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             match Fallback::of(event, window, cx) {
                 Some(Fallback::ClearSearch) => Self::explorer(cx, Explorer::clear_find),
+                Some(Fallback::CloseNotice) => corner::close_newest(window, cx),
                 Some(Fallback::GiveUp) => {
                     this.give_up_dialog(window, cx);
                 }
                 // Safe in a listener, where `ShowWindow` is not: GPUI uses `ShowWindowAsync`, which only posts, so
                 // Windows sends the window nothing before this returns.
+                Some(Fallback::Minimize) if this.take_off(window, cx) || this.close_docked(window, cx) => {}
+                // From the sidebar it goes back to the files first, as from the one that opens under the pointer.
+                Some(Fallback::Minimize) if window.context_stack().iter().any(|part| part.contains("Sidebar")) => {
+                    this.focus_files(window, cx);
+                }
                 Some(Fallback::Minimize) => window.minimize_window(),
                 None => return,
             }
@@ -71,6 +82,7 @@ mod tests {
     use super::Fallback;
     use crate::explorer;
     use crate::kit::prelude::*;
+    use crate::notices::corner;
     use crate::testing;
     use crate::workspace::Workspace;
     use crate::workspace::pane_tests::open_workspace;
@@ -115,6 +127,46 @@ mod tests {
         assert_eq!(fallback(&mut visual, &escape), Some(Fallback::Minimize));
     }
 
+    /// Bug: a notice of something that failed stays until it is closed, which only the mouse could do, and Escape
+    /// minimized the window under it.
+    #[gpui_kit::test]
+    fn escape_closes_the_newest_notice_first(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let (mut visual, _) = open_workspace(cx);
+        for words in ["first", "second"] {
+            visual.update(|window, cx| window.push_notification(Notification::error(words).autohide(false), cx));
+        }
+        for left in [2, 1] {
+            assert_eq!(testing::notices(&mut visual), left);
+            assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::CloseNotice));
+            testing::press(&mut visual, "escape");
+            testing::settle_notifications(&mut visual);
+        }
+        assert_eq!(testing::notices(&mut visual), 0);
+        assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::Minimize));
+    }
+
+    /// Bug: the newest one was that of work that goes on, with its Stop, which came back with the next percent. And of two
+    /// quick presses the second was for the notice that was leaving already.
+    #[gpui_kit::test]
+    fn escape_passes_over_a_notice_of_work_that_goes_on_and_one_that_is_leaving(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let (mut visual, _) = open_workspace(cx);
+        visual.update(|window, cx| {
+            for words in ["first", "second"] {
+                window.push_notification(Notification::error(words).autohide(false), cx);
+            }
+            corner::show_under_way(Notification::info("Extracting…"), window, cx);
+        });
+        for _ in 0..2 {
+            assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::CloseNotice));
+            testing::press(&mut visual, "escape");
+        }
+        testing::settle_notifications(&mut visual);
+        assert_eq!(testing::notices(&mut visual), 1);
+        assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::Minimize));
+    }
+
     /// F3 or Ctrl+F pressed by mistake: Escape goes back to the files, and only the next one is the window's (#44).
     #[gpui_kit::test]
     fn escape_leaves_a_search_box_nothing_was_typed_in_first(cx: &mut TestAppContext) {
@@ -133,6 +185,21 @@ mod tests {
             assert_eq!(keyboard(&mut visual), files, "{key}");
             assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::Minimize));
         }
+    }
+
+    /// A click on a place leaves the keyboard in the sidebar.
+    #[gpui_kit::test]
+    fn escape_goes_from_the_sidebar_to_the_files_first(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let (mut visual, workspace) = open_workspace(cx);
+        visual.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.focus_files(window, cx)));
+        visual.run_until_parked();
+        let files = visual.update(|window, cx| window.focused(cx));
+        testing::click_label(&mut visual, "Recycle Bin");
+        assert_ne!(visual.update(|window, cx| window.focused(cx)), files);
+        testing::press(&mut visual, "escape");
+        assert_eq!(visual.update(|window, cx| window.focused(cx)), files);
+        assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::Minimize));
     }
 
     #[gpui_kit::test]

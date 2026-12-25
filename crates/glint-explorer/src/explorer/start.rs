@@ -12,7 +12,7 @@ use super::saved_sets::open_list;
 use super::sets::TabSet;
 use super::source::Effect;
 use super::tab::Tab;
-use super::types::{ExplorerEvent, LaunchTarget, NavOptions, Pane, TabId, ViewMode};
+use super::types::{ExplorerEvent, LaunchTarget, NavOptions, Notice, Pane, TabId, ViewMode};
 use glint_model::location::{Location, Place};
 use glint_model::paths::into_text;
 use glint_model::store::{Session, StartFolder};
@@ -38,9 +38,9 @@ impl Explorer {
     /// resolves once they are all open.
     ///
     /// Call it once, after [`Explorer::set_memory`] (the saved last folder and session) and with the
-    /// launch module's targets: folders from File Explorer, a double-click or the command line, each in a tab
-    /// of its own. Drives and known folders are read first and don't hold up the first folder, except that
-    /// the known folders (Home) are found before it opens.
+    /// launch module's targets: folders from File Explorer, a double-click or the command line, each in a tab.
+    /// Drives and known folders are read first and don't hold up the first folder, except that the known
+    /// folders (Home) are found before it opens.
     #[must_use = "dropping the task cancels start-up; `.detach()` it to let it run"]
     pub fn init_explorer(&mut self, launch: Vec<LaunchTarget>, cx: &mut Context<Self>) -> Task<()> {
         // Once: a second call has nothing to start.
@@ -103,11 +103,14 @@ impl Explorer {
         let home = self.home_folder();
         let session = self.memory.session().cloned();
         let restored = match session {
-            Some(session) if prefs.restore_tabs => self.restore_session(&session),
+            Some(session) if prefs.restore_tabs && self.restore_session(&session) => {
+                self.remember_closed_tabs(&session.closed, cx);
+                true
+            }
             _ => false,
         };
         let start = if restored {
-            let last = self.place_outside_tabs(launch, true);
+            let last = self.place_outside_tabs(launch, cx);
             self.show_on_start(last);
             Start::Tabs(self.visible_tabs())
         } else if let Some((first, rest)) = launch.split_first() {
@@ -116,7 +119,7 @@ impl Explorer {
             let view = self.tabs.get(&id).map_or(ViewMode::List, |t| t.usual.view());
             self.tabs
                 .insert(id, Tab::blank(id, first.path.clone(), view, first.select.as_deref()));
-            let last = self.place_outside_tabs(rest, false);
+            let last = self.place_outside_tabs(rest, cx);
             self.show_on_start(last);
             Start::Tabs(self.visible_tabs())
         } else {
@@ -163,8 +166,9 @@ impl Explorer {
         true
     }
 
-    /// Opens a tab's folder for the first time; if it's gone, the nearest parent that's there, else Home. The first
-    /// attempt starts at once, so a navigation the caller starts right after wins over it.
+    /// Opens a tab's folder for the first time; if it's gone, the nearest parent that's there, else This PC with the
+    /// folder under Back. A place that won't open gives way to Home. The first attempt starts at once, so a navigation
+    /// the caller starts right after wins over it.
     #[must_use = "dropping the task cancels the navigation; `.detach()` it to let it run"]
     pub(super) fn open_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> Task<()> {
         // Shown as the folder is kept from the first frame on: a grid doesn't begin as an empty list.
@@ -182,7 +186,11 @@ impl Explorer {
         if !self.startup.restored {
             return;
         }
-        if self.memory.set_session(self.session_now()) {
+        let now = Session {
+            closed: self.closed_kept(),
+            ..self.session_now()
+        };
+        if self.memory.set_session(now) {
             cx.emit(ExplorerEvent::MemoryChanged);
         }
         self.keep_pinned(cx);
@@ -197,6 +205,7 @@ impl Explorer {
             active_pane: self.lists.iter().position(|&here| here == list).unwrap_or(0),
             panes: lists.map(|pane| self.saved_list(pane)).collect(),
             mosaic: self.arranged_saved(),
+            closed: Vec::new(),
         }
     }
 
@@ -228,17 +237,27 @@ impl Explorer {
     }
 
     /// Watches the folders on screen, and only those: a tab out of sight is re-read when it's
-    /// shown. A folder changing raises core's "dir-changed", which `reload_folder` answers.
+    /// shown. A folder changing raises core's "dir-changed", which `reload_folder` answers, and the Columns view for
+    /// the folder above a tab's.
     pub(super) fn sync_watches(&mut self) {
+        self.watch_shown(false);
+    }
+
+    /// Someone is back at the window: what is on screen is looked at again. Windows can have stopped telling of a
+    /// folder without a word, and never tells of a USB stick, which isn't watched, or the Recycle Bin.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.watch_shown(true);
+        self.reload_recycle_bins(cx);
+    }
+
+    fn watch_shown(&mut self, again: bool) {
         let _span = crate::perf::span("sync watches");
         let mut folders: Vec<(String, PathBuf)> = Vec::new();
         for id in self.visible_tabs() {
-            let Some(tab) = self.tabs.get(&id) else {
+            let Some(tab) = self.tabs.get(&id).filter(|tab| tab.listing.is_some()) else {
                 continue;
             };
-            if tab.listing.is_some()
-                && let Some(folder) = tab.watched_folder()
-            {
+            for folder in [tab.watched_folder(), tab.watched_above()].into_iter().flatten() {
                 // Two panes on one folder, in any case, share a watcher.
                 let key = into_text(folder).to_lowercase();
                 let folder = folder.to_path_buf();
@@ -250,13 +269,13 @@ impl Explorer {
             }
         }
         let key = folders.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join("|");
-        if key == self.watching {
+        if key == self.watching && !again {
             return;
         }
         // If there was no window to watch for yet, the key stays as it was and the next change asks again.
         if self
             .source
-            .watch(folders.into_iter().map(|(_, folder)| folder).collect())
+            .watch(folders.into_iter().map(|(_, folder)| folder).collect(), again)
         {
             self.watching = key;
         }
@@ -337,8 +356,8 @@ fn silently(id: TabId) -> NavOptions {
     }
 }
 
-/// The rest of `open_tab`: the folder (`first`, already under way), else the nearest parent that's there,
-/// else Home, else This PC.
+/// The rest of `open_tab`: the folder (`first`, already under way), else the nearest parent that's there, else This PC,
+/// saying so. In place of a place that won't open: Home, else This PC.
 async fn open_tab_walk(
     this: &WeakEntity<Explorer>,
     cx: &mut AsyncApp,
@@ -349,7 +368,7 @@ async fn open_tab_walk(
 ) {
     let mut first = first;
     if !location.is_this_pc() {
-        let mut at = location;
+        let mut at = location.clone();
         while !at.is_this_pc() {
             let walk = match first.take() {
                 Some(walking) => walking.finish(this, cx).await,
@@ -364,7 +383,20 @@ async fn open_tab_walk(
             }
             at = at.parent();
         }
-        if navigate_in(this, cx, home, silently(id)).await != Walk::Failed {
+        if location.is_folder_path() {
+            // Nothing of its drive is there. Back leads to it once that is plugged in, as when it goes while Glint runs.
+            this.update(cx, |this, cx| {
+                this.update_tab(id, |tab| {
+                    let left = tab.visit();
+                    tab.leave_for_new(left);
+                });
+                cx.emit(ExplorerEvent::Notice(Notice::NoLongerAvailable {
+                    // The notice names the folder as text.
+                    path: location.text().into_owned(),
+                }));
+            })
+            .ok();
+        } else if navigate_in(this, cx, home, silently(id)).await != Walk::Failed {
             return;
         }
     }

@@ -27,7 +27,7 @@ use super::states::only_the_start;
 use super::toolbar::{corner_tools, in_corner};
 use crate::components::menus::{OpenMenu, Opens};
 use crate::kit::prelude::*;
-use crate::t;
+use crate::{i18n, t};
 use document::Opened;
 use glint_core::fsx::TextPreview as TextRead;
 use glint_model::entries::FileEntry;
@@ -146,7 +146,9 @@ impl MarkdownPreview {
                 this.open_outline(more::below(event), window, cx);
             }));
         let tools = corner_tools("markdown-toolbar", cx).child(outline);
-        self.shown.has_outline().then(|| in_corner(tools))
+        self.shown
+            .has_outline()
+            .then(|| in_corner(tools, self.shown.starts_at_the_right()))
     }
 
     /// The text as the view draws it, once it has been parsed.
@@ -211,6 +213,22 @@ impl Render for MarkdownPreview {
                 tools.into_any_element()
             }
         });
+        let margin = space(5.);
+        let document = div()
+            .id("markdown-document")
+            .role(Role::Document)
+            .aria_label(self.shown.name.clone())
+            .test_support()
+            .size_full()
+            .py(space(4.));
+        let view = self.shown.view().size_full();
+        // The margin at the scrollbar's side is the view's own, so that the bar is beside the lines, and beside the tools
+        // in the corner over them.
+        let (document, view) = if i18n::is_rtl() {
+            (document.pr(margin), view.pl(margin))
+        } else {
+            (document.pl(margin), view.pr(margin))
+        };
         Room::around(col())
             .id("markdown-preview")
             .size_full()
@@ -222,17 +240,7 @@ impl Render for MarkdownPreview {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("markdown-document")
-                            .role(Role::Document)
-                            .aria_label(self.shown.name.clone())
-                            .test_support()
-                            .size_full()
-                            .px(space(5.))
-                            .py(space(4.))
-                            .child(self.shown.view().size_full()),
-                    )
+                    .child(document.child(view))
                     .children(tools),
             )
             .children(self.shown.more.then(|| only_the_start(cx)))

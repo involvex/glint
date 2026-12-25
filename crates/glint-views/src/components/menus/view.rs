@@ -13,7 +13,7 @@ mod fit;
 pub(super) mod side;
 
 use super::filter::{self, Found};
-use super::spec::{Entry, Head, Node, Run};
+use super::spec::{Entry, Glyph, Head, Node, Run};
 use super::windows::WindowsMenus;
 use crate::kit::menu_max_height;
 use crate::kit::prelude::*;
@@ -66,6 +66,16 @@ enum Spot {
     Found(usize),
 }
 
+impl Spot {
+    /// The column it is in: what the filter found is in the first.
+    fn column(self) -> usize {
+        match self {
+            Spot::Row(lv, _) => lv,
+            Spot::Found(_) => 0,
+        }
+    }
+}
+
 /// Whether a key's text is something to type: there is some, and none of it is a control character.
 fn visible_text(text: &str) -> bool {
     !text.is_empty() && !text.chars().any(char::is_control)
@@ -99,7 +109,7 @@ struct MenuRow<'a> {
     lv: usize,
     ix: usize,
     label: &'a SharedString,
-    glyph: Option<IconName>,
+    glyph: Option<&'a Glyph>,
     disabled: bool,
 }
 

@@ -64,6 +64,7 @@ fn choosing(entries: Vec<FileEntry>) -> Inputs {
         selection: Selection {
             chosen: true,
             focused: true,
+            ..Selection::default()
         },
         selected: entries.iter().map(|e| e.path.clone()).collect(),
         chosen_entries: entries,
@@ -164,6 +165,8 @@ fn beside_a_programs_dialog_there_is_only_what_helps_to_choose() {
             inputs.history.can_forward = true;
             inputs.copied_path = Some("D:\\Scans".into());
             inputs.undo = Some(UndoWhat::Delete(1));
+            inputs.selection.can_reselect = Some(2);
+            inputs.redo = Some(UndoWhat::Delete(1));
             inputs.tabs = 2;
             inputs.panes.dual = true;
             let elsewhere = actions(&inputs).len();
@@ -281,6 +284,19 @@ fn invert_selection_is_for_folders_and_searches() {
 }
 
 #[test]
+fn a_group_is_selected_from_the_palette_only_where_there_are_groups() {
+    let grouped = Inputs {
+        selection: Selection {
+            groups: true,
+            ..Selection::default()
+        },
+        ..in_folder()
+    };
+    assert!(matches!(change(&grouped, "select-group"), Change::SelectGroup));
+    assert!(!listed(&in_folder(), "select-group"));
+}
+
+#[test]
 fn extract_all_and_archive_properties_are_for_the_archive_shown() {
     let mut inputs = Inputs {
         path: Location::from_path("C:\\a\\pack.zip"),
@@ -324,6 +340,37 @@ fn extract_all_and_archive_properties_are_for_the_archive_shown() {
     assert!(!listed(&inputs, "extract-all") && listed(&inputs, "archive-properties"));
 }
 
+/// Bug: the view that the tab was in was missing under the map and Time Machine, and it is the one that leads back.
+#[test]
+fn every_view_leads_back_from_what_stands_in_the_files_place() {
+    let mut inputs = in_folder();
+    inputs.view.covered = true;
+    for mode in [ViewMode::List, ViewMode::Grid, ViewMode::Columns] {
+        inputs.view.mode = mode;
+        for id in ["view-list", "view-grid", "view-columns", "tiles-medium"] {
+            assert!(listed(&inputs, id), "{id}, from {mode:?}");
+        }
+        assert!(!listed(&inputs, "zoom-in"), "there are no tiles to see");
+    }
+}
+
+#[test]
+fn the_columns_are_chosen_where_the_list_has_its_own() {
+    let mut inputs = in_folder();
+    assert!(listed(&inputs, "choose-columns"));
+    inputs.view.mode = ViewMode::Grid;
+    assert!(!listed(&inputs, "choose-columns"), "the grid has none");
+    inputs.view.mode = ViewMode::List;
+    inputs.view.covered = true;
+    assert!(!listed(&inputs, "choose-columns"), "the disk usage map has its place");
+    inputs.view.covered = false;
+    inputs.listing.finding = true;
+    assert!(!listed(&inputs, "choose-columns"), "a search has its own");
+    inputs.listing.finding = false;
+    inputs.path = Location::parse(glint_model::paths::RECYCLE_BIN);
+    assert!(!listed(&inputs, "choose-columns"), "and so has the Recycle Bin");
+}
+
 #[test]
 fn the_columns_view_and_the_sorts_are_offered_where_a_list_is() {
     let mut inputs = in_folder();
@@ -340,10 +387,38 @@ fn the_columns_view_and_the_sorts_are_offered_where_a_list_is() {
     for id in ["sort-size", "sort-ascending", "sort-descending"] {
         assert!(find(&typed, id).is_some(), "{id} is found by \"sort\"");
     }
-    // This PC lists nothing to sort or to show another way.
+    // This PC lists nothing to sort, to group or to show another way, unless it is searched.
     inputs.path = Location::default();
-    for id in ["view-columns", "sort-name", "sort-ascending"] {
+    for id in [
+        "view-columns",
+        "sort-name",
+        "sort-ascending",
+        "group-kind",
+        "group-none",
+    ] {
+        inputs.listing.finding = false;
         assert!(!listed(&inputs, id), "{id} in This PC");
+        inputs.listing.finding = true;
+        assert!(listed(&inputs, id), "{id} in a search of This PC");
+    }
+}
+
+#[test]
+fn a_place_that_lists_files_has_what_every_list_has() {
+    for place in [Place::RecycleBin, Place::Recent, Place::Gallery] {
+        let mut inputs = Inputs {
+            path: Location::Place(place),
+            ..choosing(named("a.txt"))
+        };
+        for id in ["select-all", "invert-selection", "view-grid", "sort-name", "group-kind"] {
+            assert!(listed(&inputs, id), "{id} in {place:?}");
+        }
+        // What is done to a file is done to it in Recent too, but not in the Recycle Bin.
+        for id in ["rename", "cut", "copy", "delete", "copy-path", "properties"] {
+            assert_eq!(listed(&inputs, id), place != Place::RecycleBin, "{id} in {place:?}");
+        }
+        inputs.selection.chosen = false;
+        assert!(!listed(&inputs, "properties"), "{place:?} has none itself");
     }
 }
 

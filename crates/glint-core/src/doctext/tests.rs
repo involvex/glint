@@ -1,6 +1,6 @@
 #![expect(clippy::disallowed_methods, reason = "tests check their own paths as text")]
 use super::formats::unescape_url;
-use super::search::text_match;
+use super::search::{counted_by_place, text_match};
 use super::walk::{glob, is_document, walk};
 use super::*;
 use glint_model::cut::Cut;
@@ -27,7 +27,7 @@ fn why_a_document_was_not_read_is_said_in_the_interfaces_language() {
     );
 }
 
-pub(super) fn zip(path: &Path, files: &[(&str, &str)]) {
+pub(crate) fn zip(path: &Path, files: &[(&str, &str)]) {
     let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (name, body) in files {
         z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -151,6 +151,7 @@ fn matches_as_ripgrep_would() {
             regex,
         },
         exclusions: vec![],
+        hidden: false,
         everything: false,
         ocr: false,
     };
@@ -188,13 +189,53 @@ fn matches_as_ripgrep_would() {
             text: Some("find é here\n".into()),
             line_number: Some(7),
             hits: vec![(5, 7)],
+            first: Some(5..7),
             label: Some("p. 2".into())
         }
     );
     assert_eq!(found.text.as_deref().unwrap().cut(5..7), "é");
+    let lines = pairs(&[("p. 1", "a"), ("p. 1", "b"), ("p. 2", "c"), ("p. 2", "")]);
+    let counted = [(1, "p. 1", "a"), (2, "p. 1", "b"), (1, "p. 2", "c"), (2, "p. 2", "")];
+    assert_eq!(counted_by_place(&lines).collect::<Vec<_>>(), counted);
     // A text file's line has no label: the window shows its number.
     let plain = text_match(Path::new(r"C:\d\a.txt"), 3, "", "the needle", &[(4, 10)]);
     assert_eq!((plain.label, plain.line_number), (None, Some(3)));
+    assert_eq!(plain.first, Some(4..10));
+}
+
+#[test]
+fn a_label_says_where_in_its_document_a_line_stands() {
+    let row = |sheet| Place::Row { sheet, row: 40 };
+    for (label, place) in [
+        ("p. 12", Place::Page(12)),
+        ("slide 2", Place::Slide(2)),
+        ("¶ 7", Place::Paragraph(7)),
+        ("chapter 3", Place::Chapter(3)),
+        ("line 5", Place::Line(5)),
+        ("Sales, row 40", row("Sales")),
+        // Sheets with such names.
+        ("Q1, row 2, row 40", row("Q1, row 2")),
+        ("p. 3, row 40", row("p. 3")),
+    ] {
+        assert_eq!(Place::of(label), Some(place));
+        assert_eq!(place.to_string(), label);
+    }
+    assert_eq!(["", "3", "p. x", "page 3", "Sales, row x"].map(Place::of), [None; 5]);
+}
+
+/// A sheet's row is searched as one line, without its empty cells.
+#[test]
+fn a_place_in_the_line_of_a_sheets_row_is_in_one_of_its_cells() {
+    let cells = ["pen", "", "é 10", "red"];
+    let found = |place: std::ops::Range<usize>| cell_in(cells, &place);
+    assert_eq!(found(0..3), Some((0, 0..3)));
+    assert_eq!(found(5..7), Some((2, 0..2)));
+    assert_eq!(found(8..10), Some((2, 3..5)));
+    assert_eq!(found(12..15), Some((3, 0..3)));
+    assert_eq!(found(3..5), None, "what is between two cells is in none");
+    assert_eq!(found(15..16), None);
+    // One that goes on into the next cell ends past its own.
+    assert_eq!(found(1..7), Some((0, 1..7)));
 }
 
 #[test]
@@ -217,6 +258,7 @@ fn long_lines_are_cut_and_exclusions_match_names() {
         path: String::new(),
         matching: MatchOptions::default(),
         exclusions: vec![],
+        hidden: false,
         everything: false,
         ocr: false,
     };
@@ -263,18 +305,19 @@ fn walks_to_documents_only() {
     ] {
         std::fs::write(dir.join(file), b"x").unwrap();
     }
-    let request = |everything| DocSearch {
+    let request = |hidden, everything| DocSearch {
         query: String::new(),
         path: String::new(),
         matching: MatchOptions::default(),
         exclusions: vec!["node_modules".into(), "*.pdf".into(), "skip.xlsx".into()],
+        hidden,
         everything,
         ocr: false,
     };
-    let found = |everything| {
+    let found = |hidden, everything| {
         let run = begin();
         let (tx, rx) = mpsc::sync_channel(64);
-        walk(&[into_text(&dir)], &request(everything), run, &tx);
+        walk(&[into_text(&dir)], &request(hidden, everything), run, &tx);
         drop(tx);
         let mut names: Vec<String> = rx
             .iter()
@@ -284,12 +327,17 @@ fn walks_to_documents_only() {
         names
     };
     assert_eq!(
-        found(false),
+        found(false, false),
         ["a.pdf", "sub/b.DOCX"],
         "*.pdf doesn't hide documents; the folder, the exact name and Office's owner file do"
     );
     assert_eq!(
-        found(true),
+        found(true, false),
+        [".hidden/d.pdf", "a.pdf", "sub/b.DOCX"],
+        "hidden items are shown, and the exclusions still hold"
+    );
+    assert_eq!(
+        found(false, true),
         [
             ".hidden/d.pdf",
             "a.pdf",

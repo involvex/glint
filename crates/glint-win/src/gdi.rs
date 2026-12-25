@@ -1,5 +1,5 @@
-//! Drawing in memory with GDI, for a glyph of an icon font as how much of each pixel it covers, and reading the pixels
-//! of a bitmap.
+//! Drawing in memory with GDI, for a glyph of an icon font as how much of each pixel it covers, reading the pixels of a
+//! bitmap, and the outlines of such glyphs ([`outline`]).
 
 use crate::error::{CallError, Named};
 use glint_num::size_u32;
@@ -10,9 +10,11 @@ use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateCompatibleDC,
     CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, DeleteDC, DrawTextW, FW_NORMAL, GdiFlush, GetDIBits, GetObjectW, GetTextFaceW, HBITMAP,
-    HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::core::{Free, HSTRING, Owned};
+
+pub mod outline;
 
 /// How much of each pixel of a square a glyph covers, from 0 to 255, row by row from the top.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,36 +52,10 @@ pub fn glyph(glyph: u16, size: u16, faces: &[&str]) -> Result<Option<Coverage>, 
     let _surface_in = Selected::new(&dc, &surface.bitmap);
     let height = -(i32::from(size) * 4 / 5);
     for face in faces {
-        let name = HSTRING::from(*face);
-        // SAFETY: plain values, and a NUL-terminated name that outlives the call.
-        let font = unsafe {
-            CreateFontW(
-                height,
-                0,
-                0,
-                0,
-                FW_NORMAL.0.cast_signed(),
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
-                u32::from(DEFAULT_PITCH.0),
-                &name,
-            )
+        let Some(font) = dc.font(face, height) else {
+            continue;
         };
-        if font.is_invalid() {
-            continue;
-        }
-        // SAFETY: a font just made, which nothing else owns or deletes.
-        let font = unsafe { Owned::new(font) };
         let _font_in = Selected::new(&dc, &font);
-        // GDI picks another font for one that isn't there, and only the named font itself will do.
-        if dc.text_face() != *name {
-            continue;
-        }
         dc.draw_white(glyph, size);
         // SAFETY: no arguments. Once it returns, the drawing is in the pixels.
         let _ = unsafe { GdiFlush() };
@@ -111,6 +87,41 @@ impl MemoryDc {
             return Err(CallError::last("CreateCompatibleDC"));
         }
         Ok(Self(dc))
+    }
+
+    /// The font called `face`, `height` pixels high (its em is that high where it is below zero). `None` where this PC
+    /// doesn't have it: GDI picks another one then.
+    fn font(&self, face: &str, height: i32) -> Option<Owned<HFONT>> {
+        let name = HSTRING::from(face);
+        // SAFETY: plain values, and a NUL-terminated name that outlives the call.
+        let font = unsafe {
+            CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                FW_NORMAL.0.cast_signed(),
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY,
+                u32::from(DEFAULT_PITCH.0),
+                &name,
+            )
+        };
+        if font.is_invalid() {
+            return None;
+        }
+        // SAFETY: a font just made, which nothing else owns or deletes.
+        let font = unsafe { Owned::new(font) };
+        let is_it = {
+            let _font_in = Selected::new(self, &font);
+            self.text_face() == *name
+        };
+        is_it.then_some(font)
     }
 
     /// The name of the font selected into the DC.
@@ -265,6 +276,30 @@ impl Bitmap {
         Self(unsafe { Owned::new(bitmap) })
     }
 
+    /// A bitmap of `pixels`, a square, that Windows can draw over something: each color weighed by its alpha. `None`
+    /// for other shapes, or when GDI is out of resources.
+    pub(crate) fn weighed(pixels: &Pixels) -> Option<Self> {
+        let size = u16::try_from(pixels.width)
+            .ok()
+            .filter(|_| pixels.width == pixels.height)?;
+        let mut surface = Surface::new(size).ok()?;
+        let from = pixels.bgra.as_chunks::<4>().0;
+        for (into, &[blue, green, red, alpha]) in surface.pixels_mut().as_chunks_mut::<4>().0.iter_mut().zip(from) {
+            let weigh = |color: u8| {
+                let weighed = (u16::from(color) * u16::from(alpha) + 127) / 255;
+                u8::try_from(weighed).unwrap_or(u8::MAX)
+            };
+            *into = [weigh(blue), weigh(green), weigh(red), alpha];
+        }
+        // SAFETY: the surface gives its bitmap away, so it is this value's alone to delete.
+        Some(unsafe { Self::from_raw(surface.into_bitmap()) })
+    }
+
+    /// The bitmap as windows-rs takes it.
+    pub(crate) fn get(&self) -> HBITMAP {
+        *self.0
+    }
+
     /// Its pixels as 32 bits each. `None` when GDI can't read them all, or a side is zero or longer than `max_side`.
     #[must_use]
     pub fn pixels(&self, max_side: u32) -> Option<Pixels> {
@@ -358,6 +393,23 @@ pub(crate) mod tests {
             size,
             alpha: vec![128; usize::from(size) * usize::from(size)],
         }
+    }
+
+    #[test]
+    fn a_bitmap_to_draw_over_something_has_its_colors_weighed_by_their_alpha() {
+        let mut pixels = Pixels {
+            width: 2,
+            height: 2,
+            bgra: vec![255, 128, 0, 255, 255, 128, 0, 128, 255, 255, 255, 0, 10, 20, 30, 255],
+        };
+        let bitmap = Bitmap::weighed(&pixels).expect("a square");
+        let weighed = bitmap.pixels(2).expect("its pixels");
+        assert_eq!(
+            weighed.bgra,
+            [255, 128, 0, 255, 128, 64, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255]
+        );
+        pixels.height = 1;
+        assert!(Bitmap::weighed(&pixels).is_none(), "not a square");
     }
 
     #[test]

@@ -2,12 +2,13 @@
 
 use super::rows::{Body, KeyText, LeafKind, Row, row_label};
 use super::{Answer, Copied, DataTree, ROW};
+use crate::components::preview::trouble::{Told, cant_show};
 use crate::components::settings::tools::needed;
 use crate::i18n::{self, Separator};
 use crate::kit::prelude::*;
 use crate::kit::rtl_line;
 use crate::{t, theme};
-use glint_model::format::{format_count, plural};
+use glint_model::format::{format_count, format_duration, plural};
 use glint_model::json_tree::PAGE;
 use std::ops::Range;
 
@@ -17,7 +18,12 @@ impl Render for DataTree {
         let mono = theme::mono_font(cx);
         let root = col().id("data-tree").size_full().min_h_0().text_start();
         let bar = self.filter_bar(&t, cx);
+        let trouble = match &self.answer {
+            Answer::Failed(error) => error.trouble(),
+            _ => None,
+        };
         let error = match &self.answer {
+            _ if trouble.is_some() => None,
             Answer::Values {
                 error: Some(error),
                 values,
@@ -30,8 +36,7 @@ impl Render for DataTree {
         let error = error.map(|(text, with_values)| {
             div()
                 .id("json-error")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(text.clone()))
+                .tells(Role::Alert, SharedString::from(text.clone()))
                 .test_support()
                 .max_h(space(40.))
                 .flex_none()
@@ -48,6 +53,15 @@ impl Render for DataTree {
         });
         let body = if let Answer::Waiting(waiting) = &self.answer {
             waiting.clone().into_any_element()
+        } else if let Some(trouble) = trouble {
+            let told = Told::new(&trouble).or_again(cx.listener(|this, _, window, cx| this.query(window, cx)));
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(cant_show(&self.entry, told, cx))
+                .into_any_element()
+        } else if let Some(text) = self.text() {
+            div().flex_1().min_h_0().child(text.clone()).into_any_element()
         } else {
             let many = self.values().len() > 1;
             let rows = self.rows.clone();
@@ -88,11 +102,13 @@ impl Render for DataTree {
                 .into_any_element()
         };
         let card = self.jaq_card(cx);
+        // The text has a line of its own under it, and there are no values to count.
+        let footer = self.text().is_none().then(|| self.footer(&t, cx));
         root.child(bar)
             .children(error)
             .children(card)
             .child(body)
-            .child(self.footer(&t, cx))
+            .children(footer)
     }
 }
 
@@ -256,7 +272,7 @@ impl DataTree {
                 ..
             } => {
                 let how = if self.filter == "." { t!("read") } else { t!("jaq") };
-                values_said(values.len(), *truncated, &how, &elapsed_text(*elapsed)).into()
+                values_said(values.len(), *truncated, &how, *elapsed).into()
             }
             _ if self.running => t!("Running…"),
             _ => SharedString::default(),
@@ -291,6 +307,7 @@ impl DataTree {
             .role(Role::TreeItem)
             .aria_label(row_label(row, many))
             .aria_selected(selected)
+            .when(selected, StatefulInteractiveElement::aria_active_descendant)
             .test_support()
             .h(ROW)
             .w_full()
@@ -407,22 +424,13 @@ fn row_value(row: &Row, t: &theme::Tokens) -> AnyElement {
 
 /// What the footer says of an answer: how many values, whether there were more than it shows, and how it was made
 /// and how fast ("12 values · jaq in 3.4 ms"), set apart as the language sets apart facts on one line.
-pub(super) fn values_said(values: usize, truncated: bool, how: &str, ms: &str) -> String {
+pub(super) fn values_said(values: usize, truncated: bool, how: &str, ms: f64) -> String {
     let values = plural(values, "value");
     let counted = if truncated {
         t!("{values} (stopped there: there were more)", values = values).to_string()
     } else {
         values
     };
-    let took = t!("{how} in {ms} ms", how = how, ms = ms).to_string();
+    let took = t!("{how} in {time}", how = how, time = format_duration(ms)).to_string();
     i18n::join(&[counted, took], Separator::Dot)
-}
-
-/// "1.2" or "34": a duration in ms as the status line says it.
-fn elapsed_text(ms: f64) -> String {
-    if ms < 10. {
-        format!("{ms:.1}")
-    } else {
-        format!("{}", ms.round())
-    }
 }

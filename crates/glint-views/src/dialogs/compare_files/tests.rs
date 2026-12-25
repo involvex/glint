@@ -10,7 +10,7 @@ use super::analysis::{
 use super::backend::{Backend, BytesWindow, CompareError, Fut, Side, is_picture};
 use super::bytes::{BytesPane, First};
 use super::dialog::{CompareDialog, View, open_with};
-use super::pictures::{PictureMode, bmp_of, decode, pixel_diff};
+use super::pictures::{PictureMode, PicturesPane, bmp_of, decode, is_sequence, pixel_diff, same_pixels};
 use super::text::{TextModel, TextPane};
 use crate::kit::prelude::*;
 use crate::testing::pictures::{gif, gzip, of_every_kind, webp};
@@ -18,8 +18,10 @@ use crate::testing::{self, Scratch, has, role_of, settle, window};
 use glint_core::filediff::{self, CompareOptions, IgnoreWhitespace, TextCompare, TextEngine};
 use glint_model::cut::Cut;
 use glint_model::find::Words;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-use gpui_kit::{RenderImage, SvgRenderer, TestAppContext, VisualTestContext, point};
+use gpui_kit::base::ScrollbarMode;
+use gpui_kit::component::Theme;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
+use gpui_kit::{MouseButton, RenderImage, SvgRenderer, TestAppContext, VisualTestContext, point};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -257,15 +259,16 @@ fn a_side_is_named_by_its_file() {
     assert_eq!(Side::new("C:\\a\\تقرير.txt").name(), "تقرير.txt");
     assert!(is_picture("C:\\a\\photo.PNG"));
     assert!(!is_picture("C:\\a\\notes.txt"));
-    // What only Windows' codecs read is compared by its bytes, and so is what Photoshop writes.
-    for (name, read_here) in [
+    // What Photoshop writes is compared by its bytes, and so is an EPS drawing.
+    for (name, as_a_picture) in [
         ("scan.tif", true),
         ("logo.svgz", true),
-        ("shot.heic", false),
-        ("raw.nef", false),
+        ("shot.heic", true),
+        ("raw.nef", true),
         ("art.psd", false),
+        ("logo.eps", false),
     ] {
-        assert_eq!(is_picture(&format!("C:\\a\\{name}")), read_here, "{name}");
+        assert_eq!(is_picture(&format!("C:\\a\\{name}")), as_a_picture, "{name}");
     }
 }
 
@@ -600,6 +603,33 @@ fn a_click_on_the_minimap_goes_to_the_nearest_change(cx: &mut TestAppContext) {
     assert_eq!(pane.read_with(&visual, |p, _| p.current_change()), Some(0));
 }
 
+/// In Arabic they are at the left, and the lines, which read from the left there too, begin beside them.
+#[gpui_kit::test]
+fn the_minimap_is_beside_the_scrollbar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let a = "a line\n".repeat(400);
+    let b = format!("one more\n{a}");
+    let fake = Fake::with(&[("C:\\w\\a.txt", &a), ("C:\\w\\b.txt", &b)]);
+    let _dialog = open_texts(&mut visual, &fake);
+    visual.update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    let mut both = |is_rtl| {
+        testing::mirror(&mut visual, is_rtl);
+        testing::frames(&mut visual);
+        ["compare-table", "compare-minimap"].map(|id| testing::bounds_of(&mut visual, id))
+    };
+    let [table, minimap] = both(false);
+    assert_eq!(table.right(), minimap.left());
+    let [table, minimap] = both(true);
+    assert_eq!(minimap.right(), table.left());
+    let first = ("compare-half", 0_usize);
+    assert!(testing::has_id(&mut visual, first));
+    let bar = testing::on_scrollbar(table, table.size.height / 2.);
+    testing::press_at(&mut visual, bar, 1);
+    assert!(!testing::has_id(&mut visual, first), "it scrolled");
+    testing::set_rtl(false);
+}
+
 #[gpui_kit::test]
 fn escape_closes_the_comparison(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -666,6 +696,24 @@ fn the_context_view_folds_what_is_the_same_and_a_click_unfolds_it(cx: &mut TestA
     visual.update(|window, cx| window.click("compare-filter-0", cx));
     visual.update(TestWindowExt::render_frame);
     assert_eq!(pane.read_with(&visual, |p, _| p.shown().len()), 40);
+    // Bug: the keyboard came to no fold. Tab does, and Enter opens it.
+    visual.update(|window, cx| window.click("compare-filter-1", cx));
+    visual.update(TestWindowExt::render_frame);
+    let before = pane.read_with(&visual, |p, _| p.shown().len());
+    let fold = "2 unchanged lines — click to expand, Button";
+    for _ in 0..40 {
+        if testing::heard(&mut visual) == fold {
+            break;
+        }
+        testing::press(&mut visual, "tab");
+    }
+    assert_eq!(testing::heard(&mut visual), fold);
+    testing::press(&mut visual, "enter");
+    visual.update(|window, cx| window.key_up("enter", cx));
+    visual.run_until_parked();
+    assert_eq!(pane.read_with(&visual, |p, _| p.shown().len()), before - 1 + 2);
+    // The row that had the keyboard is gone, and the keyboard is still in the dialog.
+    assert_eq!(testing::heard(&mut visual), "Compare a.txt and b.txt, Group");
 }
 
 #[gpui_kit::test]
@@ -976,6 +1024,15 @@ fn swap_exchanges_the_sides_and_the_view_buttons_switch_views(cx: &mut TestAppCo
     settle(&mut visual, "the swapped rows", |cx| has(cx, "Compare b.txt and a.txt"));
     assert_eq!(dialog.read_with(&visual, |d, _| d.sides().0.path), "C:\\w\\b.txt");
     settle(&mut visual, "the rows", |cx| has(cx, "2: 2 | 2: two"));
+    // Bug: Enter did nothing on a button. It presses the one with the keyboard.
+    for _ in 0..40 {
+        if testing::heard(&mut visual) == "Swap the sides, Button" {
+            break;
+        }
+        testing::press(&mut visual, "tab");
+    }
+    testing::press(&mut visual, "enter");
+    assert_eq!(dialog.read_with(&visual, |d, _| d.sides().0.path), "C:\\w\\a.txt");
     // Bytes, then back to text.
     visual.update(|window, cx| {
         window.render_frame(cx);
@@ -1257,6 +1314,62 @@ fn two_pictures_open_in_the_pictures_view_and_the_pixel_diff_counts_what_differs
     );
 }
 
+/// The pictures view on two pictures of 8 x 4 pixels, `first` and `second` their colors.
+fn two_pictures(cx: &mut VisualTestContext, dir: &Path, first: [u8; 4], second: [u8; 4]) -> Entity<PicturesPane> {
+    let sides = [("first.bmp", first), ("second.bmp", second)].map(|(name, bgra)| write_bmp(dir, name, 8, 4, bgra));
+    let dialog = open_fake(cx, &Fake::with(&[]), Side::new(&sides[0]), Side::new(&sides[1]));
+    let pane = dialog
+        .read_with(cx, |d, _| d.pictures_pane().cloned())
+        .expect("the pictures view");
+    settle(cx, "both pictures", |cx| {
+        pane.read_with(cx, |p, _| p.dimensions() == [Some((8, 4)); 2])
+    });
+    pane
+}
+
+/// Drags over `id` with the left button, from a quarter of its width to three quarters.
+fn drag_across(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let area = testing::by_id(cx, id).bounds();
+    let at = |part: f32| point(area.left() + area.size.width * part, area.center().y);
+    cx.simulate_mouse_down(at(0.25), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(0.75), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(0.75), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_drag_moves_the_swipes_line_and_side_by_side_the_pictures(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let dir = Scratch::new("compare-pictures");
+    let mut visual = window(cx);
+    let pane = two_pictures(&mut visual, &dir, [10, 20, 30, 255], [200, 20, 30, 255]);
+    testing::click(&mut visual, "compare-picture-mode-1");
+    drag_across(&mut visual, "compare-picture-blend");
+    assert!(has(&mut visual, "Where the swipe is: 75%"));
+    assert_eq!(pane.read_with(&visual, |p, _| p.pan), Point::default());
+    testing::click(&mut visual, "compare-picture-mode-0");
+    drag_across(&mut visual, ("compare-picture", 0usize));
+    assert!(pane.read_with(&visual, |p, _| p.pan.x) > px(0.));
+}
+
+#[gpui_kit::test]
+fn pixels_within_the_tolerance_are_not_called_identical(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let dir = Scratch::new("compare-pictures");
+    let mut visual = window(cx);
+    two_pictures(&mut visual, &dir, [10, 20, 30, 255], [13, 20, 30, 255]);
+    testing::click(&mut visual, "compare-picture-mode-3");
+    settle(&mut visual, "the diff", |cx| {
+        has(cx, "No difference found above the tolerance")
+    });
+    assert!(!has(&mut visual, "Identical pixels"));
+    testing::click(&mut visual, ("compare-tolerance", 0usize));
+    settle(&mut visual, "the share that differs", |cx| {
+        !has(cx, "No difference found above the tolerance")
+    });
+    assert!(!has(&mut visual, "Identical pixels"));
+}
+
 /// A difference picture worked out again (another mode and back, or another tolerance) lets the one it replaces go
 /// of the GPU's atlas.
 #[gpui_kit::test]
@@ -1306,6 +1419,66 @@ fn a_replaced_difference_picture_leaves_the_atlas(cx: &mut TestAppContext) {
         !visual.update(|window, _| window.has_image_atlas_entry(&first)),
         "the replaced picture is still in the atlas"
     );
+}
+
+/// The percentage is of the picture's own pixels, as in the preview: a big picture that fits is less than 100%, and a
+/// press goes to actual size and back.
+#[gpui_kit::test]
+fn the_pictures_percentage_is_of_their_own_pixels_and_a_press_shows_actual_size(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let dir = Scratch::new("compare-pictures-actual");
+    let mut visual = window(cx);
+    let paths = ["big-a.bmp", "big-b.bmp"].map(|name| write_bmp(&dir, name, 4000, 1000, [10, 20, 30, 255]));
+    let dialog = open_fake(
+        &mut visual,
+        &Fake::with(&[]),
+        Side::new(&paths[0]),
+        Side::new(&paths[1]),
+    );
+    let pane = dialog
+        .read_with(&visual, |d, _| d.pictures_pane().cloned())
+        .expect("the pictures view");
+    settle(&mut visual, "both pictures", |cx| {
+        pane.read_with(cx, |p, _| p.dimensions() == [Some((4000, 1000)); 2])
+    });
+    // The percentage drawn, and what a press on it says it does.
+    let now = |visual: &mut VisualTestContext, press: bool| {
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            if press {
+                window.click("compare-zoom-reset", cx);
+            }
+            window.render_frame(cx);
+        });
+        let percent = pane.read_with(visual, |p, _| p.zoom * p.fitted().expect("it is measured") * 100.);
+        let actual = has(visual, "Actual size");
+        assert_ne!(actual, has(visual, "Reset zoom and pan"));
+        (percent, actual)
+    };
+    let (fits, offers) = now(&mut visual, false);
+    assert!(fits < 90. && offers, "{fits}");
+    let (percent, offers) = now(&mut visual, true);
+    assert!((percent - 100.).abs() < 0.01 && !offers, "{percent}");
+    // Each is drawn with as many of the screen's pixels as it has, about the middle of its frame.
+    visual.update(|window, _| {
+        let drawn = window.find_all("compare-picture-drawn");
+        assert_eq!(drawn.len(), 2);
+        for (n, drawn) in drawn.iter().enumerate() {
+            let (drawn, frame) = (drawn.bounds(), window.find(("compare-picture", n)).bounds());
+            let across = f32::from(drawn.size.width) * window.scale_factor();
+            assert!((across - 4000.).abs() <= 1., "{across} pixels across");
+            assert!(
+                (drawn.center().x - frame.center().x).abs() < px(2.),
+                "{drawn:?} in {frame:?}"
+            );
+        }
+    });
+    assert_eq!(now(&mut visual, true), (fits, true));
+    // Swiped, each has the whole width: twice the size, as the width is what holds these back.
+    visual.update(|window, cx| window.click("compare-picture-mode-1", cx));
+    visual.update(TestWindowExt::render_frame);
+    let swiped = pane.read_with(&visual, |p, _| p.fitted().expect("it is measured") * 100.);
+    assert!((swiped - 2. * fits).abs() < 0.01, "{fits} and {swiped}");
 }
 
 /// Zoomed in, a scroll with no vertical part (a tilt wheel, a touchpad moved sideways) zooms neither in nor out.
@@ -1376,6 +1549,24 @@ fn decoded(name: &str, bytes: &[u8]) -> Option<Arc<RenderImage>> {
     receiver.recv_timeout(Duration::from_secs(60)).expect("the decode ends")
 }
 
+/// Bug: two AVIF files that move had "Identical pixels" when their first pictures were alike.
+#[test]
+fn a_picture_that_moves_is_told_by_the_start_of_its_file() {
+    let dir = Scratch::new("sequence");
+    let put = |name: &str, bytes: &[u8]| {
+        std::fs::write(dir.join(name), bytes).unwrap();
+        is_sequence(&dir.join(name).to_string_lossy())
+    };
+    assert!(put("moves.avif", b"\0\0\0\x20ftypavis\0\0\0\0"));
+    for (name, still) in [
+        ("still.avif", b"\0\0\0\x20ftypavif".as_slice()),
+        ("cut.avif", b"\0\0"),
+        ("a.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+    ] {
+        assert!(!put(name, still), "{name}");
+    }
+}
+
 /// Every type that the comparison takes for a picture by its name is one that it reads.
 #[test]
 fn a_picture_of_every_kind_taken_for_one_by_its_name_is_decoded() {
@@ -1392,6 +1583,31 @@ fn a_picture_of_every_kind_taken_for_one_by_its_name_is_decoded() {
         "a packed drawing is unpacked"
     );
     assert!(decoded("broken.svgz", &[0x1F, 0x8B, 8, 0]).is_none());
+}
+
+/// Bug: two photos of an iPhone or a camera's RAW files were compared as bytes.
+#[test]
+fn a_photo_for_windows_codecs_is_decoded_by_them() {
+    let kinds: HashMap<_, _> = of_every_kind(6, 4).into_iter().collect();
+    // A camera's RAW file begins as a TIFF does, and Windows reads this one by what is in it.
+    let raw = decoded("photo.nef", &kinds["tif"]).expect("Windows reads it");
+    let here = decoded("photo.tif", &kinds["tif"]).expect("GPUI reads it");
+    assert!(same_pixels(&raw, &here));
+    let misnamed = decoded("photo.heic", &kinds["png"]).expect("a PNG by its first bytes");
+    assert_eq!(misnamed.size(0).map(|side| side.0), size(6, 4));
+    assert!(decoded("broken.heic", b"no photo").is_none());
+}
+
+#[test]
+fn animations_that_differ_after_their_first_frame_are_not_the_same() {
+    // A second frame of one white pixel.
+    let white = [0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0];
+    let black = decoded("black.gif", &gif((4, 4), (1, 1), 2, &[])).expect("two black frames decode");
+    let other = decoded("white.gif", &gif((4, 4), (1, 1), 1, &white)).expect("a black and a white frame decode");
+    assert_eq!((black.frame_count(), other.frame_count()), (2, 2));
+    assert_eq!(black.as_bytes(0), other.as_bytes(0));
+    assert!(same_pixels(&black, &black));
+    assert!(!same_pixels(&black, &other));
 }
 
 #[test]

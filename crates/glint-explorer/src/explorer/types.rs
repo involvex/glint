@@ -2,13 +2,16 @@
 //!
 //! Nothing here touches GPUI or the disk, so it is all easy to test.
 
+use super::find_types::{FindEngine, Wider};
+use glint_core::index::Elsewhere;
 use glint_model::entries::{FileEntry, InArchive};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{is_root, is_shadow_path, shadow_name};
 use std::fmt;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Why a search failed ([`FindRun::error`]), for the views that word it.
 pub use super::errors::FindError;
@@ -86,27 +89,19 @@ pub struct KnownFolder {
 /// A drive (or WSL distribution) and what kind of volume it is, as core's `list_drives` reports them.
 pub use glint_core::fsx::{Drive, DriveKind};
 
-/// What a drive with no label is called, in English.
-fn default_label(kind: DriveKind) -> &'static str {
-    match kind {
-        DriveKind::Fixed => "Local Disk",
-        DriveKind::Removable => "USB Drive",
-        DriveKind::Network => "Network Drive",
-        DriveKind::Cdrom => "DVD Drive",
-        DriveKind::Ram => "RAM Disk",
-        DriveKind::Wsl => "Linux",
-        DriveKind::Unknown => "Drive",
-    }
-}
-
-/// "Local Disk (C:)", like Explorer, or "Ubuntu (WSL)" for WSL2 distributions. English: the view translates the default
-/// labels.
+/// "Local Disk (C:)", like Explorer, or "Ubuntu (WSL)" for WSL2 distributions. What a drive with no label is called is
+/// in the interface's language.
 #[must_use]
 pub fn drive_name(drive: &Drive) -> String {
-    let label = if drive.label.is_empty() {
-        default_label(drive.kind)
-    } else {
-        drive.label.as_str()
+    let label = match drive.kind {
+        _ if !drive.label.is_empty() => drive.label.clone().into(),
+        DriveKind::Fixed => crate::t!("Local Disk"),
+        DriveKind::Removable => crate::t!("USB Drive"),
+        DriveKind::Network => crate::t!("Network Drive"),
+        DriveKind::Cdrom => crate::t!("DVD Drive"),
+        DriveKind::Ram => crate::t!("RAM Disk"),
+        DriveKind::Wsl => crate::t!("Linux"),
+        DriveKind::Unknown => crate::t!("Drive"),
     };
     if drive.kind == DriveKind::Wsl {
         format!("{label} (WSL)")
@@ -123,7 +118,8 @@ pub fn drive_at<'a>(drives: &'a [Drive], location: &Location) -> Option<&'a Driv
 }
 
 /// "This PC", "Recycle Bin", a drive's name, or the folder's. The fixed names ("This PC", "Recycle Bin", "Recent",
-/// "Gallery") are in the interface's language; a folder's own name is as it is.
+/// "Gallery") are in the interface's language; a folder's own name is as it is, and a plugin's page is called what its
+/// `plugin.json` calls it.
 #[must_use]
 pub fn tab_name(location: &Location, drives: &[Drive]) -> String {
     match location {
@@ -131,6 +127,7 @@ pub fn tab_name(location: &Location, drives: &[Drive]) -> String {
         Location::Place(Place::RecycleBin) => return crate::t!("Recycle Bin").to_string(),
         Location::Place(Place::Recent) => return crate::t!("Recent").to_string(),
         Location::Place(Place::Gallery) => return crate::t!("Gallery").to_string(),
+        Location::Place(Place::Plugin(place)) => return place.label().to_string(),
         Location::Disk(_) | Location::Archive { .. } => {}
     }
     // The rules for shadow copies are text, and a root no drive has is named by its path.
@@ -196,8 +193,8 @@ pub enum Engine {
     Index,
     /// The Recycle Bin, Recent or the Gallery.
     Place,
-    /// This PC: no listing, the drives are shown.
-    ThisPc,
+    /// This PC or a plugin's page: no listing.
+    Page,
 }
 
 /// A folder Windows doesn't let this account open: its tab says why, and what can be done about it.
@@ -255,6 +252,8 @@ pub struct Caveats {
     pub limited: bool,
     /// Nothing matched as typed: these are close matches.
     pub fuzzy: bool,
+    /// Hidden items weren't searched, as they weren't shown when it began.
+    pub no_hidden: bool,
 }
 
 /// A name search's run, in a tab: while it exists the tab shows its `entries` instead of the folder's listing, and
@@ -270,11 +269,15 @@ pub struct FindRun {
     /// It is a search with nothing to match, so it streams, sorts, groups and renames as results do.
     pub flat: bool,
     /// Who answers; None until known.
-    pub engine: Option<super::find_types::FindEngine>,
+    pub engine: Option<FindEngine>,
     /// Folder searched (with its subfolders); This PC searches every drive.
     pub scope: Location,
+    /// How much more widely than Settings say it was asked to search.
+    pub wider: Wider,
     /// The matches found so far, in the order they arrived.
     pub entries: Arc<[FileEntry]>,
+    /// Matches that were deleted or moved away since, for Undo to bring back (`gone.rs`).
+    pub lost: Arc<[FileEntry]>,
     /// The same folder was searched again, and no name was found yet: `entries` are the older search's, but for the
     /// files this one has found by their contents ([`Inside::only`]).
     pub kept: bool,
@@ -292,7 +295,18 @@ pub struct FindRun {
     pub inside: Inside,
 }
 
-/// What a search by name didn't look in ([`FindRun::skipped`]).
+impl FindRun {
+    /// What the same search is asked with again: where it ran, and as widely.
+    #[must_use]
+    pub fn again(&self) -> Wider {
+        Wider {
+            scope: Some(self.scope.clone()),
+            ..self.wider.clone()
+        }
+    }
+}
+
+/// What a search didn't look in ([`FindRun::skipped`], [`Inside::skipped`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotSearched {
     /// What a name or a wildcard of Settings → Search matches (`node_modules`, `*.tmp`), as it is typed there.
@@ -313,10 +327,12 @@ pub enum InsideFailure {
 /// One line that matched inside a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
-    /// The line's number, from 1 (a document's passage has none).
+    /// The line's number, from 1: in the file, or among the lines at the place that `label` names.
     pub line: Option<u64>,
     /// A document's match: where it is ("p. 3", "slide 2").
     pub label: Option<String>,
+    /// What matched first in it, as a place in the file's own line, in bytes.
+    pub first: Option<Range<usize>>,
     /// The line, trimmed for one row, in plain and matching parts.
     pub parts: Vec<glint_model::text::Segment>,
 }
@@ -347,13 +363,34 @@ pub struct Inside {
     /// Why the search inside files failed, if it did.
     pub error: Option<InsideFailure>,
     /// How long the search inside files took, once it has ended (ripgrep's own count when it gave one, else the
-    /// executor's clock). `None` while it runs, and when no search inside files was started.
+    /// executor's clock). `None` while it runs, when it was stopped before that, or another one took its place, and when
+    /// none was started.
     pub took: Option<Duration>,
+    /// What the files' contents weren't searched in, beside what the search by name left out too ([`FindRun::skipped`]).
+    pub skipped: Arc<[NotSearched]>,
     /// The contents weren't searched because the place is big (a whole drive): the results' bar offers to.
     pub offered: bool,
 }
 
 impl Inside {
+    /// Whether the lines of files were looked through, or are being. Not when that failed, nor when it was stopped before
+    /// anything was found.
+    #[must_use]
+    pub fn looked(&self) -> bool {
+        let started = self.running || !self.hits.is_empty() || self.took.is_some();
+        started && !self.words.is_empty() && self.error.is_none()
+    }
+
+    /// What the lines looked through were not of ([`Inside::skipped`]). Nothing where no lines were looked through.
+    #[must_use]
+    pub fn left_out(&self) -> Arc<[NotSearched]> {
+        if self.looked() {
+            self.skipped.clone()
+        } else {
+            Arc::default()
+        }
+    }
+
     /// How many files have matching lines.
     #[must_use]
     pub fn files(&self) -> usize {
@@ -366,6 +403,9 @@ impl Inside {
 pub struct NavOptions {
     /// Paths to select once the folder is open.
     pub select: Option<Vec<PathBuf>>,
+    /// When the operation began that made what is to be selected. Whoever turned to another item in the folder since stays
+    /// there, and what was made is only pointed out.
+    pub since: Option<Instant>,
     /// Don't record in Back/Forward history.
     pub no_history: bool,
     /// Keep the current list on screen while loading, as a refresh does.
@@ -433,6 +473,16 @@ pub enum Notice {
     NoLongerAvailable {
         /// The folder that is gone.
         path: String,
+    },
+    /// `“{name}” is now “{now}”`, with Go there ([`Explorer::go_after`](super::Explorer::go_after)): where the folder of
+    /// one of the notices above is, once that is known. It takes that notice's place.
+    Elsewhere {
+        /// The folder that wasn't there.
+        path: String,
+        /// The tab that it was opened or shown in.
+        tab: TabId,
+        /// The item that went, it or a folder it was in, and where it is.
+        elsewhere: Elsewhere,
     },
     /// `Windows keeps “{name}” closed`, with Get access where it helps.
     Closed {
@@ -531,12 +581,17 @@ pub enum ExplorerEvent {
         /// True when the same folder was read again in place.
         same: bool,
     },
+    /// Views that list folders by themselves are to list them again: Glint did something to files, or F5 was pressed.
+    /// Windows tells of what changed too, but later, and on a USB stick not at all.
+    ListAgain,
     /// A tab's rows (sorted, filtered, grouped) were rebuilt: a new listing, a new sort, a setting.
     RowsChanged(TabId),
     /// A tab's selection, focus or anchor changed.
     SelectionChanged(TabId),
     /// A tab's sort, group, columns, view mode or tile size changed.
     ViewChanged(TabId),
+    /// The plugin's page in a tab is to begin anew (F5).
+    PageRefreshed(TabId),
     /// Quick Look is to open, or to close ([`Explorer::quick_look`](super::Explorer::quick_look)).
     QuickLookChanged,
     /// A folder read ahead has its listing ([`Explorer::peeks`](super::Explorer::peeks)): its row, tile or card

@@ -38,6 +38,7 @@ use crate::{
 
 use super::{
     MissingImage, SelectionFormat, TextViewStyle,
+    format::align::OpenElements,
     image_content::ImageContent,
     utils::{
         data_url_image, first_strong_rtl, has_rtl_text, list_item_prefix, ordered_list_ordinal,
@@ -487,8 +488,55 @@ impl BlockNode {
         }
     }
 
+    /// Glint: the block where the HTML elements around it set it, if one does.
+    pub(super) fn aligned(mut self, align: Option<TextAlign>) -> Self {
+        if let Some(align) = align {
+            self.set_in(align);
+        }
+        self
+    }
+
+    /// Glint: sets the text in the block where an HTML element around it says, but for what an element
+    /// further inside has set already, and for a table's columns that the author aligned.
+    pub(super) fn set_in(&mut self, align: TextAlign) {
+        match self {
+            Self::Paragraph(paragraph)
+            | Self::Heading {
+                children: paragraph,
+                ..
+            } => {
+                paragraph.align.get_or_insert(align);
+            }
+            Self::Root { children, .. }
+            | Self::Blockquote { children, .. }
+            | Self::Surface { children, .. }
+            | Self::List { children, .. }
+            | Self::ListItem { children, .. } => {
+                for child in children {
+                    child.set_in(align);
+                }
+            }
+            Self::Table(table) => {
+                for row in &mut table.children {
+                    for (ix, cell) in row.children.iter_mut().enumerate() {
+                        let column = table.column_aligns.get(ix).copied().unwrap_or_default();
+                        if column == ColumnumnAlign::None {
+                            cell.children.align.get_or_insert(align);
+                        }
+                    }
+                }
+            }
+            Self::CodeBlock(_)
+            | Self::Custom { .. }
+            | Self::Break { .. }
+            | Self::HorizontalRule { .. }
+            | Self::Definition { .. }
+            | Self::Unknown => {}
+        }
+    }
+
     /// Whether this block shows nothing: a link definition, a comment, a `<br>`.
-    fn draws_nothing(&self) -> bool {
+    pub(super) fn draws_nothing(&self) -> bool {
         match self {
             Self::Definition { .. } | Self::Break { .. } | Self::Unknown => true,
             Self::Root { children, .. } => children.iter().all(Self::draws_nothing),
@@ -1670,6 +1718,9 @@ pub struct Paragraph {
     ///
     /// The key is the identifier, the value is the url.
     pub(super) link_refs: HashMap<SharedString, SharedString>,
+    /// Glint: where the HTML element that the paragraph is in sets it. Without one that says so, it is
+    /// set by the direction it reads in.
+    pub(super) align: Option<TextAlign>,
 
     pub(crate) state: Arc<Mutex<InlineState>>,
     /// What the plain (text-only) render path derives from `children`, kept
@@ -1724,6 +1775,7 @@ impl PartialEq for Paragraph {
         self.span == other.span
             && self.children == other.children
             && self.link_refs == other.link_refs
+            && self.align == other.align
     }
 }
 
@@ -1733,6 +1785,7 @@ impl Paragraph {
             span: None,
             children: vec![InlineNode::new(&text)],
             link_refs: HashMap::new(),
+            align: None,
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         }
@@ -2374,6 +2427,17 @@ impl From<mdast::AlignKind> for ColumnumnAlign {
     }
 }
 
+/// Glint: a cell that an HTML element aligns is one of a column that is aligned so.
+impl From<TextAlign> for ColumnumnAlign {
+    fn from(value: TextAlign) -> Self {
+        match value {
+            TextAlign::Left => ColumnumnAlign::Left,
+            TextAlign::Center => ColumnumnAlign::Center,
+            TextAlign::Right => ColumnumnAlign::Right,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TableRow {
     pub children: Vec<TableCell>,
@@ -2393,6 +2457,7 @@ impl Paragraph {
                 span: None,
                 children: vec![],
                 link_refs: Default::default(),
+                align: None,
                 state: Arc::new(Mutex::new(InlineState::default())),
                 render_cache: ParagraphRenderCache::default(),
             },
@@ -2450,14 +2515,6 @@ impl Paragraph {
                 .children
                 .iter()
                 .all(|node| node.text.is_empty() && node.image.is_none())
-    }
-
-    /// Return length of children text.
-    pub(crate) fn text_len(&self) -> usize {
-        self.children
-            .iter()
-            .map(|node| node.text.len())
-            .sum::<usize>()
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -2812,6 +2869,9 @@ pub(crate) struct NodeContext {
     /// The byte offset of the node in the original markdown text.
     /// Used for incremental updates.
     pub(crate) offset: usize,
+    /// Glint: once a text is parsed, the definitions before its last block,
+    /// with which appended text is parsed. A link by reference is given its
+    /// address when it is parsed, so drawing needs none of them.
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
@@ -2841,6 +2901,9 @@ pub(crate) struct NodeContext {
     /// Blocks that read the other way (an Arabic paragraph in an English
     /// window) take their own direction, as HTML's `dir="auto"` does.
     pub(crate) base_rtl: Option<bool>,
+    /// Glint: the HTML elements that are open where the text to parse begins, and after that those
+    /// before its last block, with which appended text is parsed.
+    pub(crate) open_elements: OpenElements,
 }
 
 impl NodeContext {
@@ -2869,7 +2932,9 @@ impl NodeContext {
     }
 
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
-        self.link_refs.insert(identifier, link);
+        // Glint: the first definition of a name counts, also when more text
+        // is appended.
+        self.link_refs.entry(identifier).or_insert(link);
     }
 
     /// The fade ranges of the text leaf `key`, in its rendered byte space.
@@ -3038,9 +3103,7 @@ impl Paragraph {
 
     /// The direction of the first strong letter in the paragraph's text.
     fn first_strong_rtl(&self) -> Option<bool> {
-        self.children
-            .iter()
-            .find_map(|child| first_strong_rtl(&child.text))
+        first_strong_rtl(self.children.iter().flat_map(|child| child.text.chars()))
     }
 
     /// The paragraph as an element, aligned to its own start edge.
@@ -3062,6 +3125,9 @@ impl Paragraph {
     /// alignment from its own direction. A table column the author aligned
     /// keeps that alignment.
     ///
+    /// Glint: where an HTML element sets the paragraph, it is there whichever
+    /// way it reads.
+    ///
     /// A paragraph that reads the way its surroundings do is left to the
     /// alignment it inherits, so an English document in an English window is
     /// laid out as it always was. One that reads the other way (Arabic in an
@@ -3078,6 +3144,15 @@ impl Paragraph {
         cx: &mut App,
     ) -> AnyElement {
         let inner = self.render_unaligned(fade_key, node_cx, window, cx);
+        if let Some(align) = self.align {
+            let block = div().w_full().min_w_0();
+            let block = match align {
+                TextAlign::Left => block.text_left(),
+                TextAlign::Center => block.text_center(),
+                TextAlign::Right => block.text_right(),
+            };
+            return block.child(inner).into_any_element();
+        }
         let Some(base) = node_cx.base_rtl.filter(|_| auto) else {
             return inner;
         };
@@ -3127,12 +3202,17 @@ impl Paragraph {
         let backgrounds = node_cx.range_backgrounds(fade_key);
 
         if self.should_render_inline_flow() {
+            let own = node_cx.block_rtl(self.first_strong_rtl());
             return InlineFlow::new(
                 self.element_id(fade_key),
                 self.inline_flow_items(fade_key, fades, backgrounds, node_cx, cx),
                 node_cx.link_click_handler.clone(),
             )
             .editor_key(self.leaf_key())
+            // Where an element or a table's column sets the paragraph doesn't say which way it reads.
+            .when(self.align.is_some() || own.is_some(), |flow| {
+                flow.mirrored(own == Some(true))
+            })
             .into_any_element();
         }
 
@@ -3356,11 +3436,22 @@ impl Paragraph {
             return true;
         }
         self.children.iter().any(|child| child.custom.is_some())
-            || (has_image && has_text)
+            || (has_image && (has_text || self.has_pictures_in_a_row()))
             || self
                 .children
                 .iter()
                 .any(|child| child.marks.iter().any(|(_, mark)| mark.code))
+    }
+
+    /// Glint: whether the paragraph's pictures are set in rows, as text is: where an element sets them,
+    /// where there are several, and where one takes a part of the row's width.
+    fn has_pictures_in_a_row(&self) -> bool {
+        let mut images = self.children.iter().filter_map(|child| child.image.as_ref());
+        self.align.is_some()
+            || images
+                .next()
+                .is_some_and(|image| matches!(image.width, Some(DefiniteLength::Fraction(_))))
+            || images.next().is_some()
     }
 
     fn inline_flow_items(
@@ -3379,6 +3470,8 @@ impl Paragraph {
         // Where `text` starts in the paragraph's whole rendered text, which
         // is the byte space the fade and background ranges use.
         let mut consumed = 0;
+        // Glint: a paragraph with text is read as a whole, with the words of its pictures.
+        let only_pictures = self.is_only_pictures();
 
         for inline_node in &self.children {
             if let Some(node) = &inline_node.custom {
@@ -3462,6 +3555,7 @@ impl Paragraph {
                     source: node_cx.image_content(image),
                     link: image.link.clone(),
                     title: image.title(),
+                    words: image.words().filter(|_| only_pictures).cloned(),
                     width: image.width,
                     height: image.height,
                 });
@@ -4558,7 +4652,12 @@ impl BlockNode {
             let mut cells = Vec::with_capacity(col_count * 2);
             for (ix, column) in columns.iter().enumerate() {
                 let is_last_col = ix + 1 == col_count;
-                let align = table.column_align(ix);
+                // Glint: an element around a cell's text comes before the column.
+                let align = row
+                    .children
+                    .get(ix)
+                    .and_then(|cell| cell.children.align)
+                    .map_or_else(|| table.column_align(ix), Into::into);
                 let content = row.children.get(ix).map(|cell| {
                     let fade_key = table
                         .span
@@ -4600,11 +4699,8 @@ impl BlockNode {
                             .min_w(px(column.min))
                             .max_w(px(column.max))
                             .overflow_hidden()
-                            // Align the content box, not its text: GPUI
-                            // paints `text_align` with an offset that
-                            // `TextLayout` hit-testing leaves out, so
-                            // aligned text could not be selected where it
-                            // shows.
+                            // The content box is aligned, not the rows of a text
+                            // that wraps in it.
                             .when(align == ColumnumnAlign::Center, |this| {
                                 this.flex().flex_col().items_center()
                             })

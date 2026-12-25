@@ -1,12 +1,16 @@
 use super::model::HOUR;
 use super::model::{
-    DEFAULT_WINDOW_MS, Effects, Source, Tab, bar_percent, filter_entries, filter_live, relative_folder, windows,
+    DEFAULT_WINDOW_MS, Effects, Source, Tab, bar_percent, filter_entries, filter_live, horizon_to, relative_folder,
+    windows,
 };
 use super::{make, open_with, title_for};
 use crate::dialogs::action_run::CoreError;
 use crate::kit::prelude::*;
 use crate::testing::{self, has, role_of, settle, window};
+use crate::{state, theme};
 use glint_core::timeline::{Change, HotSubfolder, LiveFsEvent, TimelineEntry, TimelineReport};
+use glint_model::format::{format_date, now_ms};
+use glint_model::store::FontSize;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::rc::Rc;
@@ -72,6 +76,7 @@ fn report() -> TimelineReport {
         ],
         total_bytes_changed: 6244,
         total_files_changed: 3,
+        last_change: Some(1_700_000_300_000),
         files_scanned: 250,
         stopped_early: false,
         from_index: false,
@@ -150,13 +155,17 @@ fn click(visual: &mut VisualTestContext, id: impl Into<ElementId> + Clone) {
 
 #[test]
 fn the_six_time_windows() {
+    use glint_model::i18n::{Language, speaking};
     let _guard = testing::lock();
     let all = windows();
-    let shorts: Vec<_> = all.iter().map(|w| w.0).collect();
+    let shorts: Vec<_> = all.iter().map(|w| w.0.clone()).collect();
     assert_eq!(shorts, ["15m", "1h", "6h", "24h", "7d", "30d"]);
     assert_eq!(all[1].2, DEFAULT_WINDOW_MS);
     assert_eq!(all[5].2, 30 * 24 * 60 * 60 * 1000);
     assert_eq!(all[2].1, "Last 6 hours");
+    // They stayed "15m" and "24h" in every language.
+    let german = speaking(Language::De, windows).map(|(short, ..)| short);
+    assert_eq!(german, ["15 Min.", "1 Std.", "6 Std.", "24 Std.", "7 Tage", "30 Tage"]);
 }
 
 /// The note over a list cut short counts the files in the forms the interface's language has for a count, such as
@@ -225,7 +234,7 @@ fn scans_the_last_hour_in_the_background_then_lists_the_files(cx: &mut TestAppCo
 
     assert_eq!(role_of(&mut visual, "Recent changes in “Work”"), Some(Role::Group));
     assert_eq!(
-        role_of(&mut visual, "3 files touched (6.1 KB), Looked at 250 files in 12.3 ms"),
+        role_of(&mut visual, "3 files touched (6.1 KB), Looked at 250 files in 12 ms"),
         Some(Role::Group)
     );
     assert_eq!(role_of(&mut visual, "Changed files (3)"), Some(Role::RadioButton));
@@ -236,7 +245,8 @@ fn scans_the_last_hour_in_the_background_then_lists_the_files(cx: &mut TestAppCo
         assert_eq!(window.find_by_label("Last hour").checked(), Some(true));
         assert_eq!(window.find_by_label("Last 15 minutes").checked(), Some(false));
     });
-    assert_eq!(role_of(&mut visual, "Only changes in src"), Some(Role::Button));
+    let folder = "Only changes in src, 6.0 KB, 2 files";
+    assert_eq!(role_of(&mut visual, folder), Some(Role::Button));
     // Rows are named with their size, folder and date; the root's own files show ".".
     let main = "main.rs, 4.0 KB, src, ";
     let found = visual.update(|window, cx| {
@@ -316,7 +326,9 @@ fn a_new_scan_stops_the_one_under_way(cx: &mut TestAppContext) {
 fn typing_filters_the_files_and_the_footer_counts_them(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut visual = window(cx);
-    let (source, log) = fake(Ok(report()));
+    let mut cut_short = report();
+    cut_short.total_files_changed = 1200;
+    let (source, log) = fake(Ok(cut_short));
     let view = visual.update(|window, cx| {
         let view = make(window, cx, r"C:\Work".into(), source, effects(&log));
         super::super::show(window, cx, title_for(r"C:\Work"), px(860.), view.clone());
@@ -334,6 +346,19 @@ fn typing_filters_the_files_and_the_footer_counts_them(cx: &mut TestAppContext) 
     // The live tab filters by the same box, and the footer counts changes.
     click(&mut visual, "timeline-tab-1");
     assert!(has(&mut visual, "0 changes"));
+    assert!(
+        has(&mut visual, "Nothing matches"),
+        "there are changes, which the box hides"
+    );
+    click(&mut visual, "timeline-tab-0");
+    visual.update(|window, cx| window.input("zzz", cx));
+    visual.run_until_parked();
+    assert!(has(&mut visual, "Nothing matches"));
+    assert!(
+        has(&mut visual, "The newest 3 of 1,200 files touched"),
+        "the others weren't searched"
+    );
+    click(&mut visual, "timeline-tab-1");
     assert_eq!(view.read_with(&visual, |dialog, _| dialog.tab()), Tab::Live);
 }
 
@@ -407,7 +432,7 @@ fn the_summary_shows_an_answer_from_the_index(cx: &mut TestAppContext) {
     assert_eq!(
         role_of(
             &mut visual,
-            "3 files touched (6.1 KB), Looked at 250 files in 12.3 ms · from the index"
+            "3 files touched (6.1 KB), Looked at 250 files in 12 ms · from the index"
         ),
         Some(Role::Group)
     );
@@ -452,7 +477,7 @@ fn the_summary_shows_an_answer_cut_short(cx: &mut TestAppContext) {
         role_of(
             &mut visual,
             concat!(
-                "3 files touched (6.1 KB), Looked at 250 files in 12.3 ms · from the index",
+                "3 files touched (6.1 KB), Looked at 250 files in 12 ms · from the index",
                 " · stopped there: the folder has more"
             )
         ),
@@ -471,25 +496,66 @@ fn errors_are_said_in_words(cx: &mut TestAppContext) {
     assert_eq!(role_of(&mut visual, "Folder does not exist"), Some(Role::Status));
 }
 
-#[gpui_kit::test]
-fn an_empty_window_suggests_a_wider_one(cx: &mut TestAppContext) {
+#[test]
+fn the_shortest_window_that_goes_back_to_a_change() {
     let _guard = testing::lock();
-    let mut visual = window(cx);
-    let mut empty = report();
-    empty.entries.clear();
-    empty.hot_folders.clear();
-    empty.total_files_changed = 0;
-    empty.total_bytes_changed = 0;
-    let (source, log) = fake(Ok(empty));
-    open_dialog(&mut visual, "C:\\Work", source, effects(&log));
-    settle(&mut visual, "the empty line", |cx| {
+    let name = |ago| horizon_to(1_700_000_000_000 - ago, 1_700_000_000_000).map(|(name, _)| name.to_string());
+    assert_eq!(name(HOUR - 1).as_deref(), Some("Last hour"));
+    assert_eq!(name(HOUR).as_deref(), Some("Last 6 hours"));
+    assert_eq!(name(29 * 24 * HOUR).as_deref(), Some("Last 30 days"));
+    assert_eq!(name(31 * 24 * HOUR), None);
+}
+
+/// Opens the dialog on a folder in which nothing changed in the last hour, and before that at `last_change`.
+fn open_on_nothing(visual: &mut VisualTestContext, last_change: Option<i64>) -> Arc<Log> {
+    let nothing = TimelineReport {
+        entries: Vec::new(),
+        hot_folders: Vec::new(),
+        total_bytes_changed: 0,
+        total_files_changed: 0,
+        last_change,
+        ..report()
+    };
+    let (source, log) = fake(Ok(nothing));
+    open_dialog(visual, "C:\\Work", source, effects(&log));
+    settle(visual, "the empty line", |cx| {
         has(cx, "No files modified in this time window")
     });
+    log
+}
+
+/// Where nothing changed in the time chosen, one needn't try the longer ones in turn.
+#[gpui_kit::test]
+fn an_empty_window_says_when_the_last_change_was_and_looks_back_to_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    let at = now_ms() - 20 * HOUR;
+    let log = open_on_nothing(&mut visual, Some(at));
     assert_eq!(
         role_of(&mut visual, "No files modified in this time window"),
         Some(Role::Status)
     );
-    assert!(has(&mut visual, "0 files"));
+    let when = format_date(at, Some(now_ms()), glint_model::i18n::Language::En);
+    assert!(has(&mut visual, &format!("Last change: {when}")));
+    // The line above doesn't count the nothing once more.
+    let above = testing::by_id(&mut visual, "timeline-summary");
+    assert_eq!(above.label(), Some("Looked at 250 files in 12 ms"));
+    click(&mut visual, "timeline-look-back");
+    assert_eq!(log.last_window.load(Ordering::SeqCst), 24 * HOUR);
+    assert_eq!(log.scans.load(Ordering::SeqCst), 2);
+}
+
+/// Before the longest time offered there is nothing to press, and of a time nobody knows nothing is said.
+#[gpui_kit::test]
+fn a_change_long_ago_has_its_date_and_an_unknown_one_no_line(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = window(cx);
+    open_on_nothing(&mut visual, Some(1_700_000_000_000));
+    assert!(testing::has_id(&mut visual, "timeline-last-change"));
+    assert!(!testing::has_id(&mut visual, "timeline-look-back"));
+    let mut visual = window(cx);
+    open_on_nothing(&mut visual, None);
+    assert!(!testing::has_id(&mut visual, "timeline-last-change"));
 }
 
 #[gpui_kit::test]
@@ -522,6 +588,109 @@ fn escape_closes_it_and_closing_stops_a_scan_still_running(cx: &mut TestAppConte
         1,
         "a scan under way is stopped when the dialog goes"
     );
+}
+
+/// Bug: a line with fewer folders in it had wider ones, and a longer bar for fewer bytes.
+#[gpui_kit::test]
+fn the_busiest_folders_are_all_of_one_width(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let hot = |n: u64| HotSubfolder {
+        path: format!(r"C:\Work\{n}"),
+        name: n.to_string(),
+        bytes_changed: 1000 - n,
+        files_changed: 1,
+    };
+    let mut visual = window(cx);
+    for folders in 1..=7 {
+        let (source, log) = fake(Ok(TimelineReport {
+            hot_folders: (0..folders).map(hot).collect(),
+            ..report()
+        }));
+        open_dialog(&mut visual, r"C:\Work", source, effects(&log));
+        settle(&mut visual, "the list", |cx| has(cx, "3 files"));
+        let medium = FontSize::Medium;
+        for (width, letters, most) in [
+            (1000., medium, 3),
+            (640., medium, 2),
+            (520., medium, 2),
+            (520., FontSize::ExtraLarge, 1),
+        ] {
+            visual.update(|window, cx| {
+                state::update(cx, |settings| settings.font_size = letters);
+                window.set_rem_size(theme::rem_size(cx));
+            });
+            visual.simulate_resize(size(px(width), px(700.)));
+            testing::frames(&mut visual);
+            let shown = usize::try_from(folders.min(6)).expect("a few");
+            let places: Vec<_> = (0..shown)
+                .map(|n| testing::by_id(&mut visual, ("timeline-hot", n)).bounds())
+                .collect();
+            let first = places[0];
+            for place in &places {
+                let off = (place.size.width - first.size.width).abs();
+                assert!(off <= px(1.), "{folders} folders in {width} px: {places:?}");
+            }
+            let beside = places.iter().filter(|place| place.top() == first.top()).count();
+            assert!(beside <= most, "{folders} folders in {width} px: {places:?}");
+        }
+        visual.update(WindowExt::close_dialog);
+        visual.run_until_parked();
+    }
+}
+
+/// Bug: the folder that the list is narrowed to was named in a chip wider than the dialog, whose end was cut off.
+#[gpui_kit::test]
+fn the_chip_of_a_folder_with_a_long_name_stays_in_the_dialog(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let name = "long ".repeat(30).trim_end().to_owned();
+    let folder = HotSubfolder {
+        path: format!(r"C:\Work\{name}"),
+        name,
+        bytes_changed: 1000,
+        files_changed: 1,
+    };
+    for rtl in [false, true] {
+        let mut visual = window(cx);
+        testing::set_rtl(rtl);
+        visual.simulate_resize(size(px(640.), px(700.)));
+        let (source, log) = fake(Ok(TimelineReport {
+            hot_folders: vec![folder.clone()],
+            ..report()
+        }));
+        open_dialog(&mut visual, r"C:\Work", source, effects(&log));
+        settle(&mut visual, "the list", |cx| has(cx, "3 files"));
+        testing::click(&mut visual, ("timeline-hot", 0_usize));
+        let chip = testing::by_id(&mut visual, "timeline-clear-folder").bounds();
+        let line = testing::by_id(&mut visual, "timeline-summary").bounds();
+        assert!(
+            chip.left() >= line.left() && chip.right() <= line.right(),
+            "{chip:?} in {line:?}"
+        );
+        assert!(chip.size.width > px(100.), "{chip:?} still names it");
+    }
+    testing::set_rtl(false);
+}
+
+/// Bug: the button centered its words, so a busy folder's name stood somewhere in the middle of its bar.
+#[gpui_kit::test]
+fn a_busy_folders_name_begins_where_its_bar_does(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        let mut visual = window(cx);
+        testing::set_rtl(rtl);
+        let (source, log) = fake(Ok(report()));
+        open_dialog(&mut visual, r"C:\Work", source, effects(&log));
+        settle(&mut visual, "the list", |cx| has(cx, "3 files"));
+        let card = testing::by_id(&mut visual, ("timeline-hot", 1_usize)).bounds();
+        let name = testing::by_id(&mut visual, ("timeline-hot-name", 1_usize)).bounds();
+        let before = if rtl {
+            card.right() - name.right()
+        } else {
+            name.left() - card.left()
+        };
+        assert!(before < px(16.), "{before:?} before the name, mirrored: {rtl}");
+    }
+    testing::set_rtl(false);
 }
 
 #[gpui_kit::test]

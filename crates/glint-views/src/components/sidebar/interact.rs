@@ -1,11 +1,15 @@
-//! What the sidebar does for a row: activate it, its menus, ejecting a drive, and files dropped on it.
+//! What the sidebar does for a row: activate it, its menus, and files dropped on it.
 
 use super::order::Movable;
 use super::rows::{Line, Row, label_search, tag_search};
 use super::tag_dialogs::{open_rename_tag, open_take_off_tag};
 use super::{Sidebar, SidebarEvent, SidebarRequest, drop, hidden, pins, row_name};
+use crate::actions;
+use crate::components::file_list::lego;
+use crate::components::held_files::SPRING_DELAY;
 use crate::components::menus::{Entry, Node, SidebarSeat};
 use crate::components::preview;
+use crate::components::slim::{self, Slim};
 use crate::components::tab_strip::menu as tab_menu;
 use crate::explorer::{DropAction, Explorer, NavOptions};
 use crate::kit::prelude::*;
@@ -15,7 +19,7 @@ use crate::{core_bridge, drops, t};
 use glint_model::location::Location;
 use glint_model::paths::RECYCLE_BIN;
 use glint_model::sidebar::{SidebarPart, SidebarSection};
-use glint_model::store::SavedSearch;
+use glint_model::store::{PinKind, SavedSearch};
 use std::path::{Path, PathBuf};
 
 /// Names the notice that says why finding what has a tag failed: one per tag, so a second failure replaces it.
@@ -40,7 +44,11 @@ enum SidebarChoice {
     Edit,
     /// Puts the preview pane at the sidebar's foot, or back beside the files.
     MovePreview,
+    /// Pins what is pinned in File Explorer.
+    ExplorersPins,
     AddConnection,
+    /// Takes a saved search out of the sidebar.
+    RemoveSearch(SavedSearch),
 }
 
 impl TagAction {
@@ -53,12 +61,13 @@ impl TagAction {
 }
 
 impl Sidebar {
-    /// What a click, Enter or Space on a row does.
+    /// What Enter or Space on a row does, and a click on any but a folder of the tree ([`Sidebar::press`]).
     pub(super) fn activate(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix).cloned() else {
             return;
         };
         match row {
+            Row::Place(file) if file.is_file() => self.open_file(&file.location, cx),
             Row::Place(_) | Row::Folder(_) | Row::Heading { link: Some(_), .. } => {
                 if let Some(target) = row.target().cloned() {
                     self.explorer
@@ -66,10 +75,7 @@ impl Sidebar {
                 }
             }
             Row::Group(group) => self.explorer.update(cx, |e, cx| e.open_pinned(&group.id, cx)),
-            Row::Search(s) => cx.emit(SidebarEvent::RunSavedSearch(SavedSearch {
-                query: s.query,
-                folder: s.folder,
-            })),
+            Row::Search(s) => cx.emit(SidebarEvent::RunSavedSearch(s.saved())),
             Row::Label(label) => cx.emit(SidebarEvent::RunSavedSearch(label_search(&label.name))),
             Row::Tag(tag) => cx.emit(SidebarEvent::RunSavedSearch(tag_search(&tag.name))),
             Row::AddConnection => cx.emit(SidebarEvent::AddConnection),
@@ -85,12 +91,34 @@ impl Sidebar {
         }
     }
 
+    /// What a click on a row does. A folder of the tree opens in the tree with it, or closes: the tab stays on the folder
+    /// it shows while someone looks through the tree, and a middle-click opens one of its own. In a window that answers a
+    /// program's dialog, which has one tab, a click goes to the folder.
+    fn press(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.rows.get(ix) {
+            Some(Row::Folder(folder)) if self.offer.is_none() => {
+                if folder.has != Some(false) {
+                    let folder = folder.location.clone();
+                    self.fold(&folder, window, cx);
+                }
+            }
+            _ => self.activate(ix, cx),
+        }
+    }
+
     /// A click: the keyboard moves there, and the row does its thing.
     pub(super) fn click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = Some(ix);
         window.focus(&self.focus, cx);
-        self.activate(ix, cx);
+        self.press(ix, window, cx);
         cx.notify();
+    }
+
+    /// A press opens `folder` in the tree, or closes it.
+    pub(super) fn fold(&mut self, folder: &Location, window: &mut Window, cx: &mut Context<Self>) {
+        // The row's tooltip would cover the folders that come in under it.
+        window.dismiss_tooltips();
+        self.toggle_folder(folder, None, cx);
     }
 
     /// Hop mode (Alt+J): row `ix` is a target on show, and a hint on it is a click on it.
@@ -102,62 +130,56 @@ impl Sidebar {
                 cx.entity_id().as_u64(),
                 name,
                 move |window, cx| {
-                    me.update(cx, |this, cx| this.click(ix, window, cx)).ok();
+                    me.update(cx, |this, cx| {
+                        // The keyboard would open a sidebar that is a strip now, and hold it open.
+                        if this.slim.get().is_some_and(Slim::is_strip) {
+                            this.press(ix, window, cx);
+                        } else {
+                            this.click(ix, window, cx);
+                        }
+                    })
+                    .ok();
                 },
             )
         })
     }
 
-    /// Middle-click on a folder: a new tab for it, as in a browser.
-    pub(super) fn open_in_new_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(target) = self
-            .rows
-            .get(ix)
-            .filter(|r| matches!(r, Row::Place(_) | Row::Folder(_)))
-            .and_then(Row::target)
-            .cloned()
-        {
-            self.explorer.update(cx, |e, cx| e.open_in_new_tab(target, cx));
+    /// Middle-click or Ctrl+Enter on a place, a folder or the title of This PC: a new tab for it, as in a browser. The one
+    /// for a folder of the tree is shown, as a click on that doesn't open it. A file has none.
+    pub(super) fn open_in_new_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        if let Some(target) = row.target().cloned() {
+            // The new tab's row pushes this one from under the pointer, and its tooltip was on the way.
+            window.dismiss_tooltips();
+            let in_tree = matches!(row, Row::Folder(_));
+            self.explorer.update(cx, |e, cx| {
+                if in_tree {
+                    e.show_in_new_tab(target, cx);
+                } else {
+                    e.open_in_new_tab(target, cx);
+                }
+            });
         }
     }
 
     /// Takes a saved search out of the sidebar. `window` says so when that wasn't done.
     pub(super) fn remove_search(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Row::Search(s)) = self.rows.get(ix) {
-            let search = SavedSearch {
-                query: s.query.clone(),
-                folder: s.folder.clone(),
-            };
-            kept::make(Change::RemoveSavedSearch, window, cx, |app| {
-                app.toggle_saved_search(search);
-            });
+            Self::forget_search(s.saved(), window, cx);
         }
     }
 
-    /// Ejects a drive (a USB drive made safe to remove, a disc) through the explorer, says how it went, and reads
-    /// the drives again.
-    pub(super) fn eject(&mut self, path: &str, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let ejecting = self.explorer.update(cx, |e, cx| e.eject(path, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = ejecting.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => {
-                    window.push_notification(Notification::success(t!("Safely ejected {name}", name = name)), cx);
-                    this.explorer.update(cx, |e, cx| e.refresh_drives(cx).detach());
-                }
-                Err(reason) => window.push_notification(
-                    Notification::error(reason.to_string()).title(t!("Couldn't eject {name}", name = name)),
-                    cx,
-                ),
-            })
-            .ok();
-        })
-        .detach();
+    fn forget_search(search: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
+        kept::make(Change::RemoveSavedSearch, window, cx, |app| {
+            app.toggle_saved_search(search);
+        });
     }
 
-    /// Opens row `ix`'s menu at `position`: a tag's, and a section title's (which a label has too, as the keyboard
-    /// doesn't land on the labels' title) are the sidebar's own, and for a place or a tree folder the shared folder menu
-    /// is asked for. While the sidebar is edited, what nobody put there has no menu: a press hides it or shows it.
+    /// Opens row `ix`'s menu at `position`: a tag's, a saved search's, and a section title's (which a label has too, as the
+    /// keyboard doesn't land on the labels' title) are the sidebar's own, and for a place or a tree folder the shared folder
+    /// menu is asked for. While the sidebar is edited, what nobody put there has no menu: a press hides it or shows it.
     fn open_menu(&mut self, ix: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else {
             return;
@@ -172,6 +194,10 @@ impl Sidebar {
                 let group = group.clone();
                 self.open_group_menu(&group, position, window, cx);
             }
+            Row::Place(file) if file.is_file() => {
+                let (file, name) = (file.location.clone(), row_name(row));
+                self.open_file_menu(file, name, self.beside(ix), position, window, cx);
+            }
             Row::Label(_) => {
                 if let Some(title) = self.rows[..ix].iter().rposition(Row::is_title) {
                     self.open_title_menu(title, position, window, cx);
@@ -181,7 +207,7 @@ impl Sidebar {
                 if let Some(path) = place.target().cloned() {
                     let pin = |beside| match beside {
                         Some(Movable::Pin(place)) => Some(place),
-                        Some(Movable::Section(_)) | None => None,
+                        Some(Movable::Section(_) | Movable::File(_)) | None => None,
                     };
                     let (above, below) = self.beside(ix);
                     let part = place.part();
@@ -194,6 +220,11 @@ impl Sidebar {
                     };
                     cx.emit(SidebarRequest::ContextMenu { path, seat, position });
                 }
+            }
+            Row::Search(s) => {
+                let (label, remove) = (s.query.clone().into(), SidebarChoice::RemoveSearch(s.saved()));
+                let remove = Entry::pick(t!("Remove from the sidebar"), IconName::X, remove).node();
+                self.show_own_menu(vec![remove], label, position, window, cx);
             }
             Row::AddConnection => self.open_empty_menu(position, window, cx),
             _ => {}
@@ -227,6 +258,10 @@ impl Sidebar {
         .collect();
         if !self.editing {
             nodes.extend([Node::Separator, Self::edit_row()]);
+            // Where pins are is where they are looked for.
+            if let Movable::Section(SidebarSection::QuickAccess | SidebarSection::Pinned) = section {
+                nodes.push(Self::explorers_pins_row());
+            }
         }
         self.show_own_menu(nodes, label.into(), at, window, cx);
     }
@@ -242,13 +277,25 @@ impl Sidebar {
         } else {
             (t!("Move the preview to the sidebar"), IconName::PanelLeft)
         };
-        let rows = vec![
-            Self::edit_row(),
-            Entry::pick(words, glyph, SidebarChoice::MovePreview).node(),
+        let mut rows = vec![Self::edit_row()];
+        if preview::can_move(cx) {
+            rows.push(Entry::pick(words, glyph, SidebarChoice::MovePreview).node());
+        }
+        rows.extend([
             Node::Separator,
+            Self::explorers_pins_row(),
             Entry::pick(t!("Add a connection"), IconName::Plus, SidebarChoice::AddConnection).node(),
-        ];
+        ]);
         self.show_own_menu(rows, t!("Places"), at, window, cx);
+    }
+
+    fn explorers_pins_row() -> Node {
+        Entry::pick(
+            t!("Add File Explorer's pins"),
+            IconName::Pin,
+            SidebarChoice::ExplorersPins,
+        )
+        .node()
     }
 
     fn edit_row() -> Node {
@@ -265,20 +312,29 @@ impl Sidebar {
     ) {
         self.workspace_menu = None;
         self.row_menu = tab_menu::Popup::show(nodes, label, at, window, cx, |this, chose, window, cx| {
-            this.row_menu = None;
-            // The keyboard comes back to the row it was on.
-            window.focus(&this.focus, cx);
+            let menu = this.row_menu.take();
+            this.menu_closed(menu, window, cx);
             match chose {
                 Some(SidebarChoice::Move(section, target)) => section.take_place_of(&target, window, cx),
                 Some(SidebarChoice::Hide(part)) => hidden::hide(part, window, cx),
                 Some(SidebarChoice::Edit) => this.edit(window, cx),
-                Some(SidebarChoice::MovePreview) => preview::move_pane(cx),
+                Some(SidebarChoice::MovePreview) => window.dispatch_action(actions::MovePreview.boxed_clone(), cx),
+                Some(SidebarChoice::ExplorersPins) => this.add_explorers_pins(window, cx),
                 Some(SidebarChoice::AddConnection) => cx.emit(SidebarEvent::AddConnection),
+                Some(SidebarChoice::RemoveSearch(search)) => Self::forget_search(search, window, cx),
                 None => {}
             }
             cx.notify();
         });
         cx.notify();
+    }
+
+    /// `menu` of the sidebar's has closed: the keyboard comes back to the row it was on, unless a press beside the menu gave
+    /// it to something else.
+    pub(super) fn menu_closed(&self, menu: Option<tab_menu::Popup>, window: &mut Window, cx: &mut Context<Self>) {
+        if menu.is_some_and(|menu| menu.has_keyboard(window, cx)) {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /// Opens the menu of the tag `name` at `at`: *Rename everywhere…* and *Take off every file…*.
@@ -289,9 +345,8 @@ impl Sidebar {
         ];
         self.workspace_menu = None;
         self.row_menu = tab_menu::Popup::show(nodes, t!("Tag"), at, window, cx, |this, chose, window, cx| {
-            this.row_menu = None;
-            // The keyboard comes back to the row it was on.
-            window.focus(&this.focus, cx);
+            let menu = this.row_menu.take();
+            this.menu_closed(menu, window, cx);
             if let Some(action) = chose {
                 this.tag_chose(action, window, cx);
             }
@@ -307,9 +362,15 @@ impl Sidebar {
         let finding = (self.sources.tagged)(tag.clone());
         // The dialog opens at once and says it is finding what has the tag (long where the index doesn't cover a
         // drive); what is found fills it in, or closes it with a notice when nothing is or the search failed.
-        let (rename_view, take_off_view) = match action {
-            TagAction::Rename(tag) => (Some(open_rename_tag(tag, window, cx).downgrade()), None),
-            TagAction::TakeOff(tag) => (None, Some(open_take_off_tag(tag, window, cx).downgrade())),
+        let (dialog, rename_view, take_off_view) = match action {
+            TagAction::Rename(tag) => {
+                let view = open_rename_tag(tag, window, cx);
+                (view.entity_id(), Some(view.downgrade()), None)
+            }
+            TagAction::TakeOff(tag) => {
+                let view = open_take_off_tag(tag, window, cx);
+                (view.entity_id(), None, Some(view.downgrade()))
+            }
         };
         cx.spawn_in(window, async move |this, cx| {
             let found = core_bridge::call(finding).await;
@@ -334,7 +395,7 @@ impl Sidebar {
                         .title(t!("Couldn't find what has the tag “{tag}”", tag = isolate(tag.clone())))
                         .id1::<TagSearchFailed>(tag),
                 };
-                window.close_dialog(cx);
+                crate::dialogs::close(dialog, window, cx);
                 window.push_notification(notice, cx);
             })
             .ok();
@@ -385,12 +446,30 @@ impl Sidebar {
 
     /// A drag of files moved over row `ix`: when the pointer is on it, says what a drop here would do (or that it would
     /// do nothing), and lights the row when it would take them.
-    pub(super) fn drag_over(&mut self, ix: usize, event: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
+    pub(super) fn drag_over(
+        &mut self,
+        ix: usize,
+        event: &DragMoveEvent<ExternalPaths>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = event.event.position;
+        self.over.moved_to(at, cx);
+        let Some(key) = self.rows.get(ix).map(Row::key) else {
+            return;
+        };
+        let is_under = slim::is_at(self.slim.get(), event.bounds, at, cx);
+        let is_here = self.over.is_on(&key, at, is_under);
+        if is_here {
+            self.over.stand_on(&key, at);
+        } else if is_under && self.over.asks_later() {
+            drops::again_once_seen(window, cx);
+        }
+        self.hold_over(ix, is_here, cx);
         let Some(row) = self.rows.get(ix) else {
             return;
         };
-        let key = row.key();
-        if !event.bounds.contains(&event.event.position) {
+        if !is_here {
             if self.drop_hover.as_deref() == Some(&key) {
                 self.drop_hover = None;
                 cx.notify();
@@ -401,37 +480,104 @@ impl Sidebar {
         let files = drops::dragged(event);
         let pins = matches!(drop::target_of(row), Some(drop::Target::Pins(_)));
         let row = row.clone();
-        let folders = pins && self.has_folders(files, cx);
-        let accepted = drop::under(&row, &name, files, folders);
-        let hover = accepted.is_some().then_some(key);
-        if let Some(under) = accepted {
-            drops::answer(cx, Answer::Accept(under));
-        }
+        let accepted = if let Some(file) = row.file() {
+            let opens = self.opens_in(&file.location, files, cx);
+            if let Some(opens) = &opens {
+                lego::accept(name, opens, cx);
+            }
+            opens.is_some()
+        } else {
+            let pins = pins && self.has_pins(files, cx);
+            let accepted = drop::under(&row, &name, files, pins);
+            if let Some(under) = &accepted {
+                drops::answer(cx, Answer::Accept(under.clone()));
+            }
+            accepted.is_some()
+        };
+        let hover = accepted.then_some(key);
         if self.drop_hover != hover {
             self.drop_hover = hover;
             cx.notify();
         }
     }
 
-    /// Whether there is a folder among the `files` being dragged. It is found out once a drag, off the UI thread, and
-    /// until then there is none.
-    fn has_folders(&mut self, files: &[PathBuf], cx: &mut Context<Self>) -> bool {
-        if let Some((of, folders)) = &self.dragged_folders
+    /// The files dragged are over row `ix`, or aren't: when they rest there for [`SPRING_DELAY`], its closed folder opens
+    /// in the tree, so that they can go further in. Also where it doesn't take them, as they are in it already.
+    fn hold_over(&mut self, ix: usize, is_here: bool, cx: &mut Context<Self>) {
+        let settled = if is_here {
+            self.is_held_over(ix)
+        } else {
+            self.held_over.as_ref().is_none_or(|(held, ..)| *held != ix)
+        };
+        if settled {
+            return;
+        }
+        let row = self
+            .rows
+            .get(ix)
+            .filter(|row| is_here && !row.is_open() && !row.is_leaf());
+        let folder = row.and_then(Row::tree_path).cloned();
+        if folder.is_some() || self.held_over.is_some() {
+            cx.notify();
+        }
+        self.held_over = folder.map(|folder| {
+            let opens = folder.clone();
+            let opening = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SPRING_DELAY).await;
+                this.update(cx, |this, cx| {
+                    let is_under = this.is_held_over(ix);
+                    this.held_over = None;
+                    // The drag may have ended elsewhere while it waited.
+                    if is_under && cx.has_active_drag() {
+                        this.toggle_folder(&opens, Some(true), cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            (ix, folder, opening)
+        });
+    }
+
+    /// Whether row `ix` is the closed folder that files are held over. Folders that are read meanwhile put rows in above
+    /// it, and then another one is in its place.
+    pub(super) fn is_held_over(&self, ix: usize) -> bool {
+        let row = self.rows.get(ix).and_then(Row::tree_path);
+        self.held_over
+            .as_ref()
+            .is_some_and(|(held, folder, _)| *held == ix && row == Some(folder))
+    }
+
+    /// Whether there is something among the `files` being dragged that can be pinned: what is on a disk, unless they are
+    /// too many. What each is is found out once a drag, off the UI thread, and until then there is none.
+    fn has_pins(&mut self, files: &[PathBuf], cx: &mut Context<Self>) -> bool {
+        if files.len() > pins::MOST_AT_ONCE {
+            return false;
+        }
+        if let Some((of, pins)) = &self.dragged_pins
             && of == files
         {
-            return !folders.is_empty();
+            return !pins.is_empty();
         }
         let files = files.to_vec();
-        self.dragged_folders = Some((files.clone(), Vec::new()));
+        self.dragged_pins = Some((files.clone(), Vec::new()));
         let looking = cx.background_spawn(async move {
-            let folders = files.iter().filter(|path| path.is_dir()).cloned().collect();
-            (files, folders)
+            let there = |path: &PathBuf| {
+                let kind = if path.metadata().ok()?.is_dir() {
+                    PinKind::Folder
+                } else {
+                    PinKind::File
+                };
+                Some((Location::from_path(path), kind))
+            };
+            let pins = files.iter().filter_map(there).collect();
+            (files, pins)
         });
         cx.spawn(async move |this, cx| {
-            let found: (Vec<PathBuf>, Vec<PathBuf>) = looking.await;
+            let found: (Vec<PathBuf>, Vec<(Location, PinKind)>) = looking.await;
             this.update(cx, |this, _| {
-                if this.dragged_folders.as_ref().is_some_and(|(of, _)| *of == found.0) {
-                    this.dragged_folders = Some(found);
+                if this.dragged_pins.as_ref().is_some_and(|(of, _)| *of == found.0) {
+                    this.dragged_pins = Some(found);
                 }
             })
             .ok();
@@ -440,30 +586,40 @@ impl Sidebar {
         false
     }
 
-    /// Pins the folders among the `files` that were dropped in `section`, or puts them there: the ones that aren't
-    /// there yet.
+    /// Pins the `files` that were dropped in `section`, or puts them there: the ones that aren't there yet.
     fn pin_dropped(&mut self, files: &[PathBuf], section: SidebarSection, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, folders)) = self.dragged_folders.take().filter(|(of, _)| of == files) else {
+        let Some((_, pins)) = self.dragged_pins.take().filter(|(of, _)| of == files) else {
             return;
         };
-        for folder in folders {
-            let place = Location::from_path(&folder);
+        for (place, kind) in pins {
             // A share dropped on Pinned is in Network.
             let there = match section {
                 SidebarSection::QuickAccess => section,
                 _ => SidebarSection::home_of_pin(&place),
             };
             if pins::section_of(&place, cx) != Some(there) {
-                pins::put_in(&place, there, None, window, cx);
+                pins::put_in(&place, kind, there, None, window, cx);
             }
         }
     }
 
-    /// Files dropped on row `ix`: copied, moved or linked into the folder by the explorer (the Recycle Bin recycles
-    /// them, and a section's title pins the folders).
+    /// Files dropped where row `ix` is: copied, moved or linked into the folder by the explorer (the Recycle Bin recycles
+    /// them, a section's title pins them, and a pinned program opens them). They go to the row they were `Over`.
     pub(super) fn drop_on(&mut self, ix: usize, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_hover = None;
+        self.held_over = None;
         cx.notify();
+        let at = window.mouse_position();
+        self.over.moved_to(at, cx);
+        let over = std::mem::take(&mut self.over);
+        let Some(ix) = (0..self.rows.len()).find(|&row| over.is_on(&self.rows[row].key(), at, row == ix)) else {
+            return;
+        };
+        if let Some(file) = self.rows.get(ix).and_then(Row::file) {
+            let program = file.location.clone();
+            self.open_dropped(&program, files.paths(), window, cx);
+            return;
+        }
         let Some(target) = self.rows.get(ix).and_then(drop::target_of) else {
             return;
         };

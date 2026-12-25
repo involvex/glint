@@ -2,8 +2,23 @@
 //! for, and the buttons over the corner of a text.
 
 use crate::kit::prelude::*;
-use crate::{i18n, t, theme};
-use gpui_kit::{ElementId, Keystroke};
+use crate::stage::{NOTCH, Notches};
+use crate::{t, theme};
+use gpui_kit::{ElementId, Keystroke, PinchEvent, ScrollDelta};
+
+/// How much larger a notch of the wheel makes what is zoomed.
+const WHEEL: f32 = 1.2;
+
+/// How many times as large the wheel makes what it is turned over with Ctrl: by as much as it was turned, which is less
+/// than a notch at a time on a touchpad and on a fine wheel.
+pub(super) fn wheel_zoom(delta: &ScrollDelta) -> f32 {
+    WHEEL.powf(Notches::of_wheel(delta) / NOTCH)
+}
+
+/// How many times as large two fingers on a touchpad make it, going apart or together.
+pub(super) fn pinch_zoom(event: &PinchEvent) -> f32 {
+    (1. + event.delta).max(0.1)
+}
 
 /// What a key or a button asks of the zoom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,13 +75,14 @@ pub(super) fn corner_tools(id: &'static str, cx: &App) -> impl IntoElement + Par
         .rounded(theme::size::RADIUS)
         .border_1()
         .border_color(t.border)
-        .bg(t.card)
+        .bg(t.card.alpha(1.))
 }
 
-/// Places `tools` over the corner of their parent that its first line ends in.
-pub(super) fn in_corner(tools: impl IntoElement) -> Div {
+/// Places `tools` over the corner of their parent that its first line ends in: the left one where `rtl`, for a line that
+/// starts at the right.
+pub(super) fn in_corner(tools: impl IntoElement, rtl: bool) -> Div {
     let corner = div().absolute().top(space(2.)).child(tools);
-    if i18n::is_rtl() {
+    if rtl {
         corner.left(space(3.))
     } else {
         corner.right(space(3.))

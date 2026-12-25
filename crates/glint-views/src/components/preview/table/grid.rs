@@ -1,12 +1,16 @@
 //! A table's rows and columns as the kit's `DataTable` asks for them: which rows are shown, in which order, how tall
 //! they and how wide the columns are, and what a cell looks like.
 
-use super::rows;
+use super::{draw, rows};
+use crate::components::letters::{letters, name_rems};
+use crate::components::preview::SheetRow;
 use crate::kit::prelude::*;
 use crate::kit::{self, one_line};
 use crate::theme::{Tailwind, Tone};
 use crate::{t, theme};
-use glint_core::data_lens::{ColumnKind, TablePreview};
+use glint_core::data_lens::{ColumnKind, TablePreview, cut};
+use glint_core::doctext::cell_in;
+use glint_model::format::plural_sentence;
 use glint_model::num::nearest_f32;
 use glint_model::text;
 use gpui_kit::component::table::ColumnSort;
@@ -18,8 +22,14 @@ const MOST_LINES: usize = 10;
 /// The height of a line in a cell.
 const LINE: Rems = rems(1.2);
 
-/// The most characters that a column begins with room for.
-const MOST_LETTERS: usize = 40;
+/// The most characters of a cell or a name that a column is given room for.
+const MOST_LETTERS: usize = 160;
+
+/// The widest a column begins, in rems. Only what the others leave of the view makes it wider ([`filled`]).
+const WIDEST: f32 = 16.;
+
+/// The strip that the scrollbar lies over: behind the last column, or in Arabic before the numbers of the rows.
+const STRIP: Pixels = px(12.);
 
 /// How tall the rows shown are.
 struct Heights {
@@ -43,15 +53,25 @@ pub(super) struct Grid {
     heights: Option<Heights>,
     /// What the filter box says.
     query: String,
+    /// How wide each column would have to be to show the widest of its cells.
+    wants: Vec<Pixels>,
     widths: Vec<Pixels>,
+    /// How wide the view was when the columns filled it last.
+    view: Option<Pixels>,
+    /// Whether somebody has made a column wider or narrower: they all stay as they are then.
+    is_sized: bool,
 }
 
 impl Grid {
     /// All the rows of `table`, in the file's order.
     pub(super) fn new(table: TablePreview, rem: Pixels) -> Self {
         let (lines, letters) = extents_of(&table);
+        let wants = widths_of(&table, &letters, rem);
         let mut grid = Self {
-            widths: widths_of(&table, &letters, rem),
+            widths: begun(&wants, rem),
+            wants,
+            view: None,
+            is_sized: false,
             lines,
             table,
             sort: None,
@@ -72,7 +92,9 @@ impl Grid {
         match widths {
             Some(widths) if names(&table) == names(&self.table) => self.widths = widths,
             _ => {
-                self.widths = widths_of(&table, &letters, rem);
+                self.wants = widths_of(&table, &letters, rem);
+                self.widths = begun(&self.wants, rem);
+                (self.view, self.is_sized) = (None, false);
                 self.sort = None;
             }
         }
@@ -83,6 +105,24 @@ impl Grid {
 
     pub(super) fn table(&self) -> &TablePreview {
         &self.table
+    }
+
+    /// Fills a view that is `wide` with the columns. Says whether that changes how wide any of them is.
+    pub(super) fn fill(&mut self, wide: Pixels, cx: &App) -> bool {
+        if self.is_sized || self.view == Some(wide) {
+            return false;
+        }
+        self.view = Some(wide);
+        let begun = begun(&self.wants, theme::rem_size(cx));
+        let widths = filled(begun, &self.wants, wide - self.row_header_width(cx) - STRIP);
+        let changes = widths != self.widths;
+        self.widths = widths;
+        changes
+    }
+
+    /// Somebody made a column wider or narrower, so none is changed any more.
+    pub(super) fn sized(&mut self) {
+        self.is_sized = true;
     }
 
     /// The rows shown, in order, as indices into the table's.
@@ -108,18 +148,43 @@ impl Grid {
         self.heights = None;
     }
 
-    /// The number of a row shown in the table, from 1.
+    /// The number of a row shown in its file.
     fn number(&self, row: usize) -> String {
         self.shown
             .get(row)
-            .map_or_else(String::new, |row| (row + 1).to_string())
+            .map_or_else(String::new, |&row| self.number_of(row).to_string())
     }
 
-    /// A cell of a row shown, as the table has it.
+    /// The number of the table's `row`.
+    fn number_of(&self, row: usize) -> usize {
+        self.table.first as usize + row
+    }
+
+    /// Where `found` is: in this row of the table, or in the names of its columns when there is none, and in this column,
+    /// where that can be told. None when its row wasn't read.
+    pub(super) fn place_of(&self, found: &SheetRow) -> Option<(Option<usize>, Option<usize>)> {
+        let Some(row) = found.row.checked_sub(self.table.first) else {
+            // The names are the row above the first one.
+            let is_in_names = self.table.named && found.row + 1 == self.table.first;
+            let names = self.table.columns.iter().map(|column| column.name.as_str());
+            return is_in_names.then(|| (None, column_of(&Vec::from_iter(names), found)));
+        };
+        let row = row as usize;
+        let cells = self.table.rows.get(row)?.iter().map(String::as_str);
+        Some((Some(row), column_of(&Vec::from_iter(cells), found)))
+    }
+
+    /// A cell of a row shown, as the table has it: what is copied. [`cut`] makes what is drawn of it.
     pub(super) fn cell(&self, row: usize, column: usize) -> &str {
         let cells = self.shown.get(row).and_then(|&row| self.table.rows.get(row));
         cells.and_then(|cells| cells.get(column)).map_or("", String::as_str)
     }
+}
+
+/// The column in which `found` is, whose row has these `cells`. None when something else is written there by now.
+fn column_of(cells: &[&str], found: &SheetRow) -> Option<usize> {
+    let (column, place) = cell_in(cells.iter().copied(), found.first.as_ref()?)?;
+    (cells[column].get(place) == Some(found.words.as_str())).then_some(column)
 }
 
 /// How many lines tall each row is, up to [`MOST_LINES`], and how many letters wide the widest line of each column is,
@@ -138,41 +203,39 @@ fn extents_of(table: &TablePreview) -> (Vec<usize>, Vec<usize>) {
     (tall, wide)
 }
 
-/// How wide each column begins: as wide as its widest line, which is so many `letters`, and as its name with the icons
-/// before and after it, between 3 and 16 rems. Nothing is measured for it, since a table is laid out before it has a
-/// window.
+/// How wide each column has to be for its widest line, which is so many `letters`, and for its name with the icons before
+/// and after it, and at least 3 rems. Nothing is measured for it, since a table is laid out before it has a window.
 fn widths_of(table: &TablePreview, letters: &[usize], rem: Pixels) -> Vec<Pixels> {
     let columns = table.columns.iter().zip(letters).map(|(column, &letters)| {
         // A letter of the cells' font is 0.42 rem wide.
         let cell = nearest_f32(letters) * 0.42 + 1.75;
         let name = name_rems(&column.name, MOST_LETTERS) + 3.5;
-        rem * cell.max(name).clamp(3., 16.)
+        rem * cell.max(name).max(3.)
     });
     columns.collect()
 }
 
-/// Whether `c` is as wide as two letters in a font that has all letters as wide: a Chinese, Japanese or Korean
-/// character.
-fn is_wide(c: char) -> bool {
-    matches!(c,
-        '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'
-        | '\u{FE30}'..='\u{FE6F}' | '\u{FF00}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}'
-        | '\u{20000}'..='\u{3FFFD}')
+/// How wide the columns begin that would have to be as wide as `wants`.
+fn begun(wants: &[Pixels], rem: Pixels) -> Vec<Pixels> {
+    wants.iter().map(|&wants| wants.min(rem * WIDEST)).collect()
 }
 
-/// How many letters wide the first `most` characters of `text` are, in a font that has them all as wide.
-fn letters(text: &str, most: usize) -> usize {
-    text.chars().take(most).map(|c| if is_wide(c) { 2 } else { 1 }).sum()
-}
-
-/// About how many rems wide the first `most` characters of a column's name are. Names are in the window's font,
-/// larger and heavier than the cells: a Chinese, Japanese or Korean character is as wide as that is high, a letter a
-/// good half of it.
-fn name_rems(name: &str, most: usize) -> f32 {
-    name.chars()
-        .take(most)
-        .map(|c| if is_wide(c) { 0.9 } else { 0.55 })
-        .sum()
+/// The `widths` with what they leave of the `room` shared out: each column that cuts its cells gets as much of it as the
+/// others, and none more than it `wants`.
+fn filled(mut widths: Vec<Pixels>, wants: &[Pixels], room: Pixels) -> Vec<Pixels> {
+    let mut left = room - widths.iter().copied().sum::<Pixels>();
+    loop {
+        let short = Vec::from_iter((0..widths.len()).filter(|&ix| widths[ix] < wants[ix]));
+        let share = (left / nearest_f32(short.len().max(1))).floor();
+        if short.is_empty() || share < px(1.) {
+            return widths;
+        }
+        for ix in short {
+            let more = (wants[ix] - widths[ix]).min(share);
+            widths[ix] += more;
+            left -= more;
+        }
+    }
 }
 
 /// How wide `text` is on one line.
@@ -243,7 +306,7 @@ impl TableDelegate for Grid {
         let widest = lines.max_by_key(|line| letters(line, usize::MAX));
         let cell = widest.map_or(Pixels::ZERO, |line| {
             width_of(
-                &line,
+                &cut(&line),
                 font(theme::mono_font(cx)),
                 theme::size::XS.to_pixels(rem),
                 window,
@@ -291,9 +354,10 @@ impl TableDelegate for Grid {
             .child(one_line("name", isolate(name)))
     }
 
-    /// Room for the number of the last row that is read.
+    /// Room for the number of the last row that is read, and for four digits at least.
     fn row_header_width(&self, cx: &App) -> Pixels {
-        theme::rem_size(cx) * 2.75
+        let digits = self.number_of(self.table.rows.len()).to_string().len();
+        theme::rem_size(cx) * (nearest_f32(digits.max(4)) * 0.42 + 1.07)
     }
 
     fn render_row_header(
@@ -343,16 +407,26 @@ impl TableDelegate for Grid {
             .text_size(theme::size::XS)
             .line_height(LINE)
             .when_some(tone, |cell, tone| cell.text_color(tone.bar_text(is_dark)))
-            .child(kit::first_lines("text", self.cell(row, ix).into(), MOST_LINES))
+            .child(kit::first_lines("text", cut(self.cell(row, ix)).into(), MOST_LINES))
     }
 
     fn cell_label(&self, row: usize, ix: usize, _: &App) -> Option<SharedString> {
-        Some(self.cell(row, ix).to_owned().into())
+        Some(cut(self.cell(row, ix)).into())
     }
 
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let why = if self.table.rows.is_empty() {
             t!("No rows")
+        } else if draw::is_cut(&self.table) {
+            // For translators: nothing in the first {n} rows of a table matches the filter. It has more rows, which are
+            // not read, so it may be in one of those.
+            plural_sentence(
+                self.table.rows.len(),
+                "The first row doesn't match.",
+                "None of the first {n} rows match.",
+                &[],
+            )
+            .into()
         } else {
             t!("No rows match.")
         };

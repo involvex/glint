@@ -3,17 +3,20 @@
 //! between two frames. On the way everything is drawn as at any other time, in the colors of that moment: no view
 //! knows of it.
 
+use super::ground::Ground;
+use super::palette::Dress;
+use super::region::Region;
 use super::{Tokens, motion};
-use gpui_kit::component::Theme;
+use glint_model::wallpaper::Percent;
 use gpui_kit::{App, Global, Hsla, Rgba, Task, Window, ease_in_out, hsla};
 use std::time::Instant;
 
 /// All the colors the windows are drawn in.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Colors {
-    pub(super) tokens: Tokens,
-    /// What the window itself is filled with, under everything ([`super::window_fill`]).
-    pub(super) fill: Hsla,
+    pub(super) dress: Dress,
+    /// What the window itself is filled with, under everything ([`super::window_ground`]).
+    pub(super) fill: Ground,
     /// What the kit's own bars are filled with: the chrome color, or nothing while something shows through the chrome.
     pub(super) bars: Hsla,
     /// What a dialog dims the window with: enough to set the dialog off, not so much the files vanish.
@@ -21,7 +24,7 @@ pub(super) struct Colors {
 }
 
 /// The colors on screen, and where they are going.
-struct Shown {
+pub(super) struct Shown {
     colors: Colors,
     turn: Option<Turn>,
     /// Has them there in time when no window has a frame. The one before stops when others are to be shown.
@@ -29,6 +32,17 @@ struct Shown {
 }
 
 impl Global for Shown {}
+
+impl Shown {
+    /// `colors`, which go nowhere.
+    pub(super) fn still(colors: Colors) -> Self {
+        Self {
+            colors,
+            turn: None,
+            _in_time: Task::ready(()),
+        }
+    }
+}
 
 struct Turn {
     from: Colors,
@@ -61,11 +75,7 @@ pub(super) fn show(to: Colors, gently: bool, cx: &mut App) {
     let gently = gently && !cx.reduce_motion() && !cx.windows().is_empty();
     let from = cx.try_global::<Shown>().map(|shown| &shown.colors);
     let Some(from) = from.filter(|from| gently && from.differs(&to)).cloned() else {
-        cx.set_global(Shown {
-            colors: to,
-            turn: None,
-            _in_time: Task::ready(()),
-        });
+        cx.set_global(Shown::still(to));
         return;
     };
     let since = cx.background_executor().now();
@@ -125,64 +135,95 @@ fn step(cx: &mut App) -> bool {
     if t >= 1. {
         shown.turn = None;
     }
-    let turned = colors.tokens.dark != shown.colors.tokens.dark;
+    let turned = colors.dress.sheet.dark != shown.colors.dress.sheet.dark;
     shown.colors = colors.clone();
     if turned {
         super::dress(cx);
     } else {
-        // This draws every window again.
-        Theme::update(cx, |theme| super::map_colors(theme, &colors));
+        super::wear(cx, &colors, |_| ());
     }
     t >= 1.
 }
 
 impl Colors {
-    /// `tokens` and what goes with them, over a `material` of Windows' or a `picture` behind the window.
-    pub(super) fn new(tokens: Tokens, material: bool, picture: bool) -> Self {
-        let clear = hsla(0., 0., 0., 0.);
+    /// `dress` and what goes with it. Behind the window can be a `picture`, or a material of Windows', of which `desktop` is
+    /// seen through the window's color.
+    pub(super) fn new(dress: Dress, desktop: Option<Percent>, picture: bool) -> Self {
+        let window = dress.window;
+        let is_covered = desktop.is_none() && !picture;
         Self {
-            fill: match (material, tokens.dark) {
-                (false, _) => tokens.chrome,
-                (true, true) => hsla(240. / 360., 0.2, 0.03, 0.42),
-                (true, false) => clear,
-            },
-            bars: if material || picture { clear } else { tokens.chrome },
-            dim: hsla(240. / 360., 0.2, 0.03, if tokens.dark { 0.55 } else { 0.28 }),
-            tokens,
+            fill: desktop.map_or(window, |desktop| window.opacity(1. - desktop.share())),
+            bars: dress.sheet.chrome.opacity(if is_covered { 1. } else { 0. }),
+            dim: hsla(240. / 360., 0.2, 0.03, if dress.sheet.dark { 0.55 } else { 0.28 }),
+            dress,
         }
     }
 
-    /// Whether `to` are other colors, and not the same ones covering more or less of a picture, which follows the hand
-    /// that sets it.
+    /// Whether `to` are other colors, and not the same ones covering more or less of a picture or of Windows' material, which
+    /// follows the hand that sets it.
     fn differs(&self, to: &Self) -> bool {
-        let of = |colors: &Self| (colors.tokens.dark, colors.tokens.primary, colors.fill, colors.bars);
-        of(self) != of(to)
+        let of = |colors: &Self| {
+            let t = &colors.dress.sheet;
+            let grounds = (t.background, t.popover, t.foreground, t.folder);
+            let fill = colors.fill.map(|color| Hsla { a: 1., ..color });
+            (t.dark, t.primary, fill, colors.bars, grounds)
+        };
+        of(self) != of(to) || self.dress.parts != to.dress.parts
     }
 
-    /// The ones at `t` (0 to 1) of the way to `to`. What there is only one of for the dark and one for the light, a
-    /// picture say, changes half way.
+    /// The ones at `t` (0 to 1) of the way to `to`.
     fn between(&self, to: &Self, t: f32) -> Self {
-        let (from, there) = (&self.tokens, &to.tokens);
-        macro_rules! tokens {
-            ($($name:ident)+) => {
-                Tokens {
-                    dark: if t < 0.5 { from.dark } else { there.dark },
-                    darkness: from.darkness + (there.darkness - from.darkness) * t,
-                    $($name: between(from.$name, there.$name, t),)+
-                }
-            };
-        }
+        let parts = Region::OWN.map(|region| {
+            // A part that has its own colors at one end only comes out of those under it, or goes to them.
+            let has_own = self.dress.has(region) || to.dress.has(region);
+            has_own.then(|| tokens_between(self.dress.of(region), to.dress.of(region), t))
+        });
         Self {
-            tokens: tokens! {
-                background foreground chrome sheet glass current card raised popover popover_foreground primary
-                primary_foreground muted muted_foreground accent pressed selected selected_hover selected_inactive
-                stroke glint_from glint_to destructive destructive_foreground border input ring field field_focus
-                success warning tk_keyword tk_string tk_number tk_function tk_tag tk_attr
+            dress: Dress {
+                sheet: tokens_between(&self.dress.sheet, &to.dress.sheet, t),
+                parts,
+                window: grounds_between(self.dress.window, to.dress.window, t),
             },
-            fill: between(self.fill, to.fill, t),
+            fill: grounds_between(self.fill, to.fill, t),
             bars: between(self.bars, to.bars, t),
             dim: between(self.dim, to.dim, t),
         }
+    }
+}
+
+/// The tokens at `t` (0 to 1) of the way from `from` to `to`. What there is only one of for the dark and one for the light, a
+/// picture say, changes half way.
+fn tokens_between(from: &Tokens, to: &Tokens, t: f32) -> Tokens {
+    macro_rules! tokens {
+        ($($name:ident)+) => {
+            Tokens {
+                dark: if t < 0.5 { from.dark } else { to.dark },
+                darkness: from.darkness + (to.darkness - from.darkness) * t,
+                ground: grounds_between(from.ground, to.ground, t),
+                $($name: between(from.$name, to.$name, t),)+
+            }
+        };
+    }
+    tokens! {
+        background foreground chrome sheet glass current card raised popover popover_foreground primary
+        primary_foreground muted muted_foreground accent pressed selected selected_hover selected_inactive
+        stroke glint_from glint_to destructive destructive_foreground border input ring field field_focus
+        success warning folder folder_fill tk_keyword tk_string tk_number tk_function tk_tag tk_attr
+    }
+}
+
+/// The fill at `t` (0 to 1) of the way from `a` to `b`. One color has no way it goes, and takes the other's.
+fn grounds_between(a: Ground, b: Ground, t: f32) -> Ground {
+    let angle = match (a.is_plain(), b.is_plain()) {
+        (true, _) => b.angle,
+        (_, true) => a.angle,
+        _ if t < 0.5 => a.angle,
+        _ => b.angle,
+    };
+    Ground {
+        from: between(a.from, b.from, t),
+        to: between(a.to, b.to, t),
+        angle,
     }
 }
 
@@ -213,7 +254,8 @@ mod tests {
     use super::*;
     use crate::testing;
     use glint_model::store::{Backdrop, Settings};
-    use glint_model::wallpaper::Percent;
+    use glint_model::style::Glow;
+    use gpui_kit::component::Theme;
     use gpui_kit::{Context, IntoElement, Render, TestAppContext, VisualTestContext, div};
     use std::time::Duration;
 
@@ -223,6 +265,29 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    #[test]
+    fn a_window_lets_through_as_much_of_windows_material_as_its_theme_says() {
+        let filled = |tokens: Tokens, desktop: Option<Percent>| {
+            let colors = Colors::new(Dress::plain(tokens), desktop, false);
+            colors.fill.middle()
+        };
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            for (desktop, left) in [(Glow::DESKTOP, 82.), (Percent::new(0), 100.), (Percent::new(100), 0.)] {
+                assert_eq!((filled(tokens.clone(), Some(desktop)).a * 100.).round(), left);
+            }
+            let chrome = tokens.chrome;
+            assert_eq!(filled(tokens, None), chrome, "there is no material to see");
+        }
+    }
+
+    #[test]
+    fn how_much_of_windows_material_is_seen_is_no_other_color() {
+        let seen = |desktop: Option<u8>| Colors::new(Dress::plain(Tokens::dark()), desktop.map(Percent::new), false);
+        assert!(!seen(Some(18)).differs(&seen(Some(80))), "it follows the slider");
+        assert!(!seen(Some(80)).differs(&seen(Some(100))));
+        assert!(seen(None).differs(&seen(Some(80))), "the material comes in a moment");
     }
 
     /// The light looks with `change` made to them.

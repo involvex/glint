@@ -1,13 +1,17 @@
-//! The cells of the plain columns (name aside): a date, a size, a hit's text, a group's header.
+//! The cells of the plain columns (name aside): a date, a size, a hit's text, a header's count.
 
 use super::{
-    AnyElement, FluentBuilder as _, FontWeight, GroupHeader, HighlightStyle, InteractiveElement as _, IntoElement as _,
-    Logical as _, MediaCells, ParentElement as _, Pixels, ROW_HEIGHT, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Tokens, div, format_full_date,
-    format_size, i18n, isolate, nearest_f32, plural, relative, rems, row_start, space, t, theme, tooltip_under,
+    Added, AnyElement, App, FluentBuilder as _, FontWeight, HighlightStyle, IconName, InteractiveElement as _,
+    IntoElement as _, Logical, MediaCells, ParentElement as _, Pixels, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Tokens, Value, div,
+    format_date_shared, format_full_date, format_size, i18n, icon, isolate, label_and_value, nearest_f32, plural,
+    relative, rems, row_start, space, t, theme, tooltip_if_cut, tooltip_under,
 };
+use crate::components::preview::{FoundAt, Passage, SheetRow};
+use crate::explorer::Hit;
 use crate::i18n::Separator;
-use crate::kit::label_and_value;
+use crate::plugins::draw::{is_at_its_end, on_a_line};
+use glint_core::doctext::Place;
 use glint_model::num::usize_from_u64;
 
 /// The date's title: the full date and time ("Deleted …" in the Recycle Bin).
@@ -19,10 +23,27 @@ pub(super) fn full_date_title(modified: i64, recycled: bool) -> SharedString {
     }
 }
 
-/// A hit line's number or label, its text, and what a screen reader says of it. A "more" line (`more` above zero)
-/// has the count of the matching lines that aren't shown instead.
+/// Where in its file `hit` is: its line's number, or its place in a document in the interface's language.
+pub(super) fn place_of(hit: &Hit) -> SharedString {
+    let Some(label) = &hit.label else {
+        return hit.line.map(|line| line.to_string()).unwrap_or_default().into();
+    };
+    match Place::of(label) {
+        Some(Place::Page(number)) => t!("Page {n}", n = number),
+        Some(Place::Slide(number)) => t!("Slide {number}", number = number),
+        Some(Place::Chapter(number)) => t!("Chapter {n}", n = number),
+        Some(Place::Line(number)) => t!("Line {n}", n = number),
+        // For translators: A row of a workbook, by the name of its sheet and its number there: "Sales, row 40".
+        Some(Place::Row { sheet, row }) => t!("{sheet}, row {n}", sheet = sheet, n = row),
+        // "¶ 12" in every language.
+        Some(Place::Paragraph(_)) | None => label.clone().into(),
+    }
+}
+
+/// A hit line's place, its text, and what a screen reader says of it. A "more" line (`more` above zero) has the count of
+/// the matching lines that aren't shown instead.
 pub(super) fn hit_parts(
-    hit: &crate::explorer::Hit,
+    hit: &Hit,
     more: u32,
     mono: &SharedString,
     t: &Tokens,
@@ -38,15 +59,10 @@ pub(super) fn hit_parts(
             words,
         );
     }
-    let place: SharedString = hit
-        .label
-        .clone()
-        .or_else(|| hit.line.map(|n| n.to_string()))
-        .unwrap_or_default()
-        .into();
+    let place = place_of(hit);
     let plain: String = hit.parts.iter().map(|part| part.text.as_str()).collect();
     let said = match (&hit.label, hit.line) {
-        (Some(label), _) => label_and_value(label, &plain),
+        (Some(_), _) => label_and_value(&place, &plain),
         (None, Some(n)) => t!("Line {n}: {text}", n = n, text = plain),
         (None, None) => plain.into(),
     };
@@ -65,9 +81,35 @@ pub(super) fn hit_parts(
     )
 }
 
+/// Where `hit` is, for a preview to go there: a line of a text, one on a page of a PDF or a row of a workbook. None in
+/// any other document, whose lines only the search counts.
+pub(super) fn found_at(hit: &Hit) -> Option<FoundAt> {
+    let (line, first) = (hit.line?, hit.first.clone());
+    let Some(label) = &hit.label else {
+        return Some(FoundAt::Line { line, first });
+    };
+    let words = hit.parts.iter().find(|part| part.hit)?.text.clone();
+    Some(match Place::of(label)? {
+        Place::Page(page) => FoundAt::Page(Passage {
+            page,
+            line,
+            first: first?,
+            words,
+        }),
+        Place::Row { sheet, row } => FoundAt::Row(SheetRow {
+            sheet: sheet.to_owned(),
+            row,
+            // A very long row has several lines, and only the first of them begins where the row does.
+            first: first.filter(|_| line == 1),
+            words,
+        }),
+        _ => return None,
+    })
+}
+
 /// A line that matched a search, with the matches marked. The matches' places are byte offsets into the text
 /// that is drawn; a line that starts right to left is isolated first, which moves them past the mark.
-pub(super) fn hit_text(hit: &crate::explorer::Hit, t: &Tokens) -> StyledText {
+pub(super) fn hit_text(hit: &Hit, t: &Tokens) -> StyledText {
     let mut joined = String::new();
     let mut ranges: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     for part in &hit.parts {
@@ -104,40 +146,10 @@ pub(super) fn more_lines(more: u32) -> SharedString {
 }
 
 /// How many items a header counts, and their size when it has one: "3 items · 2.0 KB", "1 item".
-pub(super) fn header_count(count: usize, size: Option<u64>) -> String {
+pub(in crate::components::file_list) fn header_count(count: usize, size: Option<u64>) -> String {
     let mut parts = vec![plural(count, "item")];
     parts.extend(size.map(format_size));
     i18n::join(&parts, Separator::Dot)
-}
-
-/// A group's header line: its name, how many items it has and their size.
-pub(super) fn group_header(header: &GroupHeader, index: usize, t: &Tokens) -> AnyElement {
-    let counted = header_count(header.count, (header.size > 0).then_some(header.size));
-    // Named groups, so a screen reader hears which kind the rows after one belong to.
-    row_start()
-        .id(("file-group", index))
-        .role(Role::Group)
-        .aria_label(header.label.clone())
-        .aria_description(counted.clone())
-        .w_full()
-        .h(ROW_HEIGHT)
-        .flex_none()
-        .items_end()
-        .gap(space(2.))
-        .px(space(3.))
-        .pb(space(1.))
-        .border_b_1()
-        .border_color(t.border.opacity(0.7))
-        .text_size(theme::size::XS)
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.foreground)
-                .child(isolate(header.label.clone())),
-        )
-        .child(div().text_color(t.muted_foreground).child(counted))
-        .test_support()
-        .into_any_element()
 }
 
 /// A plain column cell: a clipped line of small muted text; numbers that compare by their ends sit at the end.
@@ -180,7 +192,7 @@ pub(super) fn taken_cell(i: usize, width: Pixels, media: &MediaCells, t: &Tokens
     }
 }
 
-/// A plain text a file says (its artist, its album), with the text itself as its tooltip for when it is cut.
+/// A plain text (a file's type, its artist, its album), with the text itself as its tooltip where it is cut.
 pub(super) fn said_cell(id: (&'static str, usize), width: Pixels, text: String, t: &Tokens) -> AnyElement {
     let cell = div()
         .id(id)
@@ -193,9 +205,58 @@ pub(super) fn said_cell(id: (&'static str, usize), width: Pixels, text: String, 
     if text.is_empty() {
         return cell.test_support().into_any_element();
     }
-    let title: SharedString = text.clone().into();
-    cell.child(isolate(text))
-        .tooltip(move |window, cx| tooltip_under(title.clone(), window, cx))
+    let text = isolate(text);
+    let line = StyledText::new(text.clone());
+    cell.tooltip(tooltip_if_cut(text, &line))
+        .child(line)
+        .test_support()
+        .into_any_element()
+}
+
+/// What a plugin's column has for an item, as a table on a plugin's page draws it: a sign for yes and for no, a pill for
+/// what stands out, and numbers at the end. A date is written as the list writes its own, and the tooltip has it in full.
+pub(super) fn added_cell(
+    i: usize,
+    width: Pixels,
+    (added, value): (&Added, &Value),
+    now: i64,
+    t: &Tokens,
+    cx: &App,
+) -> AnyElement {
+    let is_end = is_at_its_end(added.kind);
+    let cell = row_start()
+        .id((added.of.text(), i))
+        .w(width)
+        .flex_none()
+        .overflow_hidden()
+        .when(is_end, Logical::pack_end)
+        .text_size(theme::size::XS)
+        .text_color(t.muted_foreground);
+    let line = |words: SharedString| {
+        let line = div().id(("file-list-added", i)).min_w_0().truncate();
+        line.child(isolate(words)).test_support().into_any_element()
+    };
+    let (shown, tip) = match value {
+        Value::Nothing => return cell.into_any_element(),
+        Value::YesNo(true) => {
+            let sign = icon(IconName::Check).size_3p5().text_color(t.foreground);
+            (sign.into_any_element(), None)
+        }
+        Value::YesNo(false) => (icon(IconName::Minus).size_3p5().into_any_element(), None),
+        Value::Date(ms) => {
+            let date = format_date_shared(*ms, now, i18n::language());
+            (line(date.into()), Some(format_full_date(*ms).into()))
+        }
+        Value::Chip(..) | Value::File { .. } | Value::Code(_) => (on_a_line(value, t, cx), Some(value.words().into())),
+        _ => {
+            let words = SharedString::from(value.words());
+            (line(words.clone()), Some(words))
+        }
+    };
+    cell.child(shown)
+        .when_some(tip, |cell, tip: SharedString| {
+            cell.tooltip(move |window, cx| tooltip_under(tip.clone(), window, cx))
+        })
         .test_support()
         .into_any_element()
 }
@@ -231,7 +292,11 @@ pub(super) fn date_cell(
             )
         })
         .child(div().min_w_0().truncate().child(text))
-        .tooltip(move |window, cx| tooltip_under(full_date_title(title.0, title.1), window, cx))
+        // An archive that keeps no dates has none to say, nor has a server for what it shares.
+        .when(title.0 != 0, |cell| {
+            cell.tooltip(move |window, cx| tooltip_under(full_date_title(title.0, title.1), window, cx))
+        })
+        .test_support()
         .into_any_element()
 }
 

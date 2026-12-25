@@ -7,11 +7,12 @@ use crate::explorer;
 use crate::explorer::NavOptions;
 use crate::explorer::fake::{FakeDisk, file};
 use crate::testing::{self, Scratch};
+use glint_core::time_machine::Staged;
 use glint_model::location::Location;
+use glint_model::store::FontSize;
 use glint_model::time_machine::{EntryDelta, MomentKind};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext, point};
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -114,7 +115,11 @@ impl Fake {
                     .clone()
                     .unwrap_or_else(|| format!("C:\\Temp\\staged-{}", item.name));
                 staged.lock().unwrap().push(staged_path.clone());
-                Box::pin(async move { Ok(PathBuf::from(staged_path)) })
+                let staged = Staged {
+                    path: staged_path.into(),
+                    size: 16,
+                };
+                Box::pin(async move { Ok(staged) })
             }),
         }
     }
@@ -230,6 +235,24 @@ fn scrubber_loads_moments_switches_filters_and_emits_restore_and_compare(cx: &mu
     assert!(!visual.update(|_, cx| shows(cx, tab)));
     assert!(visual.update(|_, cx| !shared(cx).read(cx).tabs.contains_key(&tab)));
     assert!(visual.update(|_, cx| !shared(cx).read(cx).caches.contains_key(&tab)));
+}
+
+#[gpui_kit::test]
+fn the_list_follows_the_marked_row(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut source = Fake::new(vec![moment("vss", 2_000_000_000_000, MomentSource::VssShadow)]).source();
+    source.inspect = Arc::new(|_, m| {
+        let entries = (0..60).map(|n| entry_of(&m, &format!("{n:02}.txt"), EntryDelta::Deleted));
+        let entries = Ok(entries.collect());
+        Box::pin(async { entries })
+    });
+    let (_view, mut visual, tab, _) = open(cx, source);
+    assert!(!testing::has_id(&mut visual, ("tm-row", 50usize)), "not all fit");
+    for _ in 0..51 {
+        testing::press(&mut visual, "down");
+    }
+    assert_eq!(tab_state(&mut visual, tab).row, Some(50));
+    assert!(testing::by_id(&mut visual, ("tm-row", 50usize)).visible());
 }
 
 #[gpui_kit::test]
@@ -586,9 +609,14 @@ fn space_stages_the_row_and_opens_quick_look_over_time_machine_and_escape_comes_
     visual.update(|window, cx| window.press("up", cx));
     assert_eq!(tab_state(&mut visual, tab).row, Some(0));
 
-    visual.update(|window, cx| window.press("space", cx));
+    // Held, the key repeats while the version is copied out.
+    visual.update(|window, cx| (0..3).for_each(|nth| window.key_down("space", nth > 0, cx)));
     visual.run_until_parked();
-    assert_eq!(staged.lock().unwrap().len(), 1, "the historical version was staged");
+    assert_eq!(
+        staged.lock().unwrap().len(),
+        1,
+        "the historical version was staged, once"
+    );
     assert!(
         visual.update(WindowExt::has_active_dialog),
         "Quick Look is over Time Machine"
@@ -602,6 +630,13 @@ fn space_stages_the_row_and_opens_quick_look_over_time_machine_and_escape_comes_
         visual.update(|_, cx| shows(cx, tab)),
         "Time Machine is still there under it"
     );
+    // What Quick Look does to a file has no meaning for a file as it was.
+    for key in ["delete", "alt-1", "ctrl-z"] {
+        visual.update(|window, cx| window.press(key, cx));
+        visual.run_until_parked();
+    }
+    assert!(visual.update(|window, _| window.try_find_by_label("Quick Look: lost.txt").is_some()));
+    assert!(file_path.exists());
 
     visual.update(|window, cx| window.press("escape", cx));
     visual.run_until_parked();
@@ -636,6 +671,25 @@ fn a_file_the_journal_only_remembers_cannot_be_looked_at() {
     e.dir = true;
     assert!(!look::can_look(&e));
     let _ = point(px(0.), px(0.));
+}
+
+/// Bug: with a larger text the date had no room beside the size and broke into two lines, in a row too low for them.
+#[gpui_kit::test]
+fn a_row_grows_with_the_text(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Fake::new(vec![moment("m-new", 2_000_000_000_000, MomentSource::VssShadow)]);
+    let (_view, mut visual, _tab, _events) = open(cx, fake.source());
+    for (size, rem) in [(FontSize::Medium, 16.), (FontSize::ExtraLarge, 20.)] {
+        visual.update(|window, cx| {
+            state::update(cx, |settings| settings.font_size = size);
+            window.set_rem_size(theme::rem_size(cx));
+            window.refresh();
+        });
+        visual.run_until_parked();
+        visual.update(TestWindowExt::render_frame);
+        let row = testing::by_id(&mut visual, ("tm-row", 0_usize)).bounds();
+        assert_eq!(row.size.height, px(rem * 2.25));
+    }
 }
 
 #[gpui_kit::test]

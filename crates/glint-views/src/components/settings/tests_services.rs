@@ -1,17 +1,19 @@
 //! Tests of the sections that talk to the PC through the backend: instant search, tools and File Explorer's
 //! switches.
 
-use super::backend::{IndexState, Volume};
+use super::backend::{IndexState, Origin, Volume};
 use super::instant::{describe_volume, state_hint};
 use super::tests::*;
 use super::*;
 use crate::components::status_bar::index::{self, Index, IndexError, IndexModel};
 use crate::core_bridge::CallError;
-use crate::testing;
+use crate::{plugins, testing};
 use glint_core::index::VolumeState;
+use glint_core::tools::ENGINE;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 #[gpui_kit::test]
 fn instant_search_turns_on_says_so_and_turns_off(cx: &mut TestAppContext) {
@@ -209,6 +211,29 @@ fn a_tool_installs_from_its_row_and_is_ready_after(cx: &mut TestAppContext) {
     });
 }
 
+/// The plugins hear of it when what runs them goes, and when it comes.
+#[gpui_kit::test]
+fn what_runs_plugins_goes_and_comes_in_its_row(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    lock(&fake.tools).push(tool(ENGINE.id, ENGINE.name, Some(Origin::Downloaded)));
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    let count = r#"{"main": "main.js", "commands": [{"label": "Count", "call": "count"}]}"#;
+    let there = plugins::fake::fake(&[("count", count)]);
+    visual.update(|_, cx| there.install(cx));
+    let lacks_engine =
+        |visual: &mut VisualTestContext| visual.update(|_, cx| plugins::known(cx).read(cx).lacks_engine());
+    go_to(&mut visual, "tools");
+    assert!(!lacks_engine(&mut visual));
+    there.has_engine.store(false, Ordering::Relaxed);
+    let tools = visual.update(|_, cx| view.read(cx).tools.clone());
+    visual.update(|window, cx| tools.update(cx, |tools, cx| tools.remove(ENGINE.id.into(), window, cx)));
+    settle(&mut visual, lacks_engine);
+    there.has_engine.store(true, Ordering::Relaxed);
+    visual.update(|window, cx| tools.update(cx, |tools, cx| tools.install(ENGINE.id.into(), window, cx)));
+    settle(&mut visual, |visual| !lacks_engine(visual));
+}
+
 #[gpui_kit::test]
 fn file_explorer_switches_change_together(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -228,10 +253,26 @@ fn file_explorer_switches_change_together(cx: &mut TestAppContext) {
         fake.calls()
             .contains(&"set_explorer_integration true true Some(false)".to_string())
     });
+    // The menu's row says that the others go off with it, and they do. No switch moves away from under the pointer.
+    let flags = |visual: &mut VisualTestContext| view.read_with(visual, |view, cx| view.integration.read(cx).flags());
+    settle(&mut visual, |visual| flags(visual) == (true, true, true, false));
+    assert_hint_says(&mut visual, "settings-row-file-explorer-menu", "go off with it");
+    let by_default = testing::by_id(&mut visual, "settings-switch-file-explorer-default").bounds();
+    click(&mut visual, "settings-switch-file-explorer-menu");
+    settle(&mut visual, |visual| flags(visual) == (true, false, false, false));
+    let now = testing::by_id(&mut visual, "settings-switch-file-explorer-default").bounds();
+    assert_eq!(now, by_default);
+}
+
+/// Checks that a screen reader hears `words` in the hint of the switch in `row`.
+fn assert_hint_says(visual: &mut VisualTestContext, row: &'static str, words: &str) {
+    let row = testing::by_id(visual, row);
+    let hint = row.description().unwrap_or_default();
+    assert!(hint.contains(words), "{hint}");
 }
 
 /// One switch has Glint wherever File Explorer would be, and there from sign-in on. Turned off, File Explorer is back, and
-/// Glint stays in the tray and on File Explorer's menu.
+/// Glint stays in the tray and on File Explorer's menu. The switch stays under the pointer.
 #[gpui_kit::test]
 fn one_switch_makes_glint_the_main_explorer_and_gives_the_place_back(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -243,6 +284,8 @@ fn one_switch_makes_glint_the_main_explorer_and_gives_the_place_back(cx: &mut Te
     };
     assert!(!is_main(&mut visual));
     reveal(&mut visual, &view, "settings-switch-main-explorer");
+    assert_hint_says(&mut visual, "settings-row-main-explorer", "leaves Glint in the tray");
+    let place = testing::by_id(&mut visual, "settings-switch-main-explorer").bounds();
     click(&mut visual, "settings-switch-main-explorer");
     settle(&mut visual, |_| {
         fake.calls()
@@ -260,6 +303,8 @@ fn one_switch_makes_glint_the_main_explorer_and_gives_the_place_back(cx: &mut Te
     let now = settings(&mut visual);
     assert!(!now.file_dialogs.on);
     assert!(now.startup.keep_in_tray, "it stays in the tray");
+    let now = testing::by_id(&mut visual, "settings-switch-main-explorer").bounds();
+    assert_eq!(now, place);
 }
 
 #[gpui_kit::test]
@@ -311,7 +356,8 @@ fn the_drives_lines_count_in_the_languages_forms_and_are_set_apart_by_its_separa
         ..Volume::default()
     };
     let (said, two) = speaking(Language::Ar, || (describe_volume(&ready("C:", 2)), plural(2, "item")));
-    assert!(said.contains(&two), "{said}");
+    // The line is read from the right though it begins with the drive, whose letter keeps its colon after it.
+    assert_eq!(said, format!("\u{200F}C:\u{200E} {two}"));
     let (hint, lines) = speaking(Language::Pseudo, || {
         let volumes = [ready("C:", 1), ready("D:", 3)];
         let lines: Vec<String> = volumes.iter().map(|v| describe_volume(v).to_string()).collect();

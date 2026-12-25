@@ -10,14 +10,14 @@
 
 use super::event::MenuEvent;
 use crate::actions::{self, BINDINGS};
+use crate::components::file_grid::label_read;
 use crate::i18n;
 use crate::kit::prelude::*;
-use glint_model::file_types::Kind;
 use glint_model::location::Location;
 use glint_model::mosaic::Arrangement;
 use std::any::Any;
 use std::fmt::Debug;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// One thing in a menu.
@@ -29,7 +29,7 @@ pub enum Node {
     /// place, with a Back row.
     Menu {
         label: SharedString,
-        icon: Option<IconName>,
+        icon: Option<Glyph>,
         disabled: bool,
         items: Vec<Node>,
     },
@@ -51,13 +51,28 @@ pub enum Node {
 impl Node {
     /// A submenu.
     #[must_use]
-    pub fn menu(label: SharedString, icon: IconName, items: Vec<Option<Node>>) -> Node {
+    pub fn menu(label: SharedString, icon: impl Into<Glyph>, items: Vec<Option<Node>>) -> Node {
         Node::Menu {
             label,
-            icon: Some(icon),
+            icon: Some(icon.into()),
             disabled: false,
             items: items.into_iter().flatten().collect(),
         }
+    }
+}
+
+/// What stands before the name of a submenu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    /// One of Glint's icons.
+    Icon(IconName),
+    /// The icon of the plugin with this id, which the rows are of.
+    Plugin(SharedString),
+}
+
+impl From<IconName> for Glyph {
+    fn from(icon: IconName) -> Self {
+        Self::Icon(icon)
     }
 }
 
@@ -82,28 +97,26 @@ impl Head {
     pub fn line(&self) -> SharedString {
         i18n::join(&self.facts, i18n::Separator::Dot).into()
     }
+
+    /// The head with its folder, the one at `path`, in the color that the rows draw it in.
+    #[must_use]
+    pub(super) fn labeled(mut self, path: &Path, cx: &App) -> Self {
+        if let HeadPicture::Folder(label) = &mut self.picture {
+            *label = label_read(path, cx);
+        }
+        self
+    }
 }
 
 /// The picture in a menu's head.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum HeadPicture {
-    /// A file of this kind (`art::kind`).
-    Kind(&'static Kind),
-    /// A folder.
-    Folder,
+    /// The file that is called as the head's title says.
+    File,
+    /// A folder, in the color of its label if it has one.
+    Folder(Option<Hsla>),
     /// Several items.
     Several,
-}
-
-impl PartialEq for HeadPicture {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            // A kind is one of the table's entries: the same entry is the same kind.
-            (HeadPicture::Kind(a), HeadPicture::Kind(b)) => std::ptr::eq(*a, *b),
-            (HeadPicture::Folder, HeadPicture::Folder) | (HeadPicture::Several, HeadPicture::Several) => true,
-            _ => false,
-        }
-    }
 }
 
 /// One thing worth pointing out in a menu's head: "In use by Word", "From github.com".
@@ -241,7 +254,7 @@ impl Entry {
         self
     }
 
-    /// Shows `text` as the key (for a row whose key isn't one of [`Command`]'s: "Ctrl+N").
+    /// Shows `text` as the key (for a row whose key isn't one of [`Command`]'s: "F7").
     #[must_use]
     pub fn hinted(mut self, text: &'static str) -> Entry {
         self.hint = Some(text.into());
@@ -412,11 +425,14 @@ pub enum Command {
     CopyPath,
     Delete,
     Undo,
+    Redo,
     SelectAll,
+    Reselect,
     Refresh,
     NewFolder,
     Properties,
     CompareFiles,
+    SendToFolder,
     ListView,
     GridView,
     ColumnsView,
@@ -442,11 +458,14 @@ impl Command {
             Command::CopyPath => Box::new(actions::CopyPath),
             Command::Delete => Box::new(actions::Delete),
             Command::Undo => Box::new(actions::Undo),
+            Command::Redo => Box::new(actions::Redo),
             Command::SelectAll => Box::new(actions::SelectAll),
+            Command::Reselect => Box::new(actions::Reselect),
             Command::Refresh => Box::new(actions::Refresh),
             Command::NewFolder => Box::new(actions::NewFolder),
             Command::Properties => Box::new(actions::Properties),
             Command::CompareFiles => Box::new(actions::CompareFiles),
+            Command::SendToFolder => Box::new(actions::SendToFolder),
             Command::ListView => Box::new(actions::ListView),
             Command::GridView => Box::new(actions::GridView),
             Command::ColumnsView => Box::new(actions::ColumnsView),
@@ -520,6 +539,11 @@ pub enum Task {
     CopyText { text: String, paths: usize },
     /// Pins a folder to the sidebar, or unpins it.
     TogglePin(Location),
+    /// Pins what is selected to the sidebar, folders and files, or unpins all of it.
+    PinItems {
+        items: Vec<(Location, glint_model::store::PinKind)>,
+        pin: bool,
+    },
     /// Asks what a pinned place is called in the sidebar ("Rename in sidebar…"), and keeps it.
     NamePin(Location),
     /// Puts a pinned place where another one is in the sidebar ("Move up in sidebar", "Move down in sidebar").
@@ -533,6 +557,8 @@ pub enum Task {
     HideInSidebar(glint_model::sidebar::SidebarPart),
     /// Reads the drives again: This PC's Refresh.
     RefreshDrives,
+    /// Makes a USB drive or a disc safe to take out.
+    Eject { drive: Location, name: SharedString },
     /// Windows' "Continue": asks for access to a folder that is closed.
     GetAccess(Option<crate::explorer::TabId>),
     /// "Show more options": Windows' own menu for these paths, at the point the menu opened.
@@ -699,6 +725,7 @@ mod tests {
         assert_eq!(Command::NewFolder.hint().as_deref(), Some("Ctrl+Shift+N"));
         assert_eq!(Command::Refresh.hint().as_deref(), Some("F5"));
         assert_eq!(Command::Undo.hint().as_deref(), Some("Ctrl+Z"));
+        assert_eq!(Command::Redo.hint().as_deref(), Some("Ctrl+Y"));
         assert_eq!(Command::SelectAll.hint().as_deref(), Some("Ctrl+A"));
         assert_eq!(Command::CompareFiles.hint().as_deref(), Some("Ctrl+M"));
     }

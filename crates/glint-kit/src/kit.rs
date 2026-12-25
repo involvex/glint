@@ -10,24 +10,32 @@
 
 use crate::{i18n, theme};
 use glint_model::num::nearest_f64;
-use glint_model::text::{self, is_line_break, is_rtl_letter};
+use glint_model::text::{self, is_direction_control, is_line_break, is_rtl_letter};
+use gpui_kit::accesskit::{Live, Role};
 use gpui_kit::component::{h_flex, v_flex};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 mod edit_menu;
+mod follows;
+mod ground;
+pub mod joined;
+pub mod parts;
 mod presence;
 
+pub use follows::{FollowsKeyboard, follows_keyboard};
+pub use ground::{OnGround, on_ground};
 #[cfg(any(test, feature = "test-support"))]
 pub use presence::leaving;
 pub use presence::{
     Arrival, FoldArrow, Leaves, Uncovered, afterimages, arrives, fold_arrow, leaves, settling, uncovered,
 };
 
-/// Gives the kit's controls what they take from Glint, in the interface's language: the menu of a text box, and what the
-/// button is called that closes a dialog or a notice. It comes after `gpui_kit::init`.
+/// Gives the kit's controls what they take from Glint, in the interface's language: the menu of a text box, what the
+/// button is called that closes a dialog or a notice, and the lines signs are drawn with. It comes after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
+    gpui_kit::component::set_icon_resolver(cx, crate::art::path_for);
     gpui_kit::component::input::set_context_menu(edit_menu::of, cx);
     gpui_kit::component::set_close_name(|| crate::t!("Close"), cx);
 }
@@ -52,20 +60,21 @@ pub fn fitted(
 
 /// Everything a view imports.
 pub mod prelude {
-    pub use super::{Arrival, afterimages, arrives, fitted, fold_arrow, leaves, settling, uncovered};
+    pub use super::{Arrival, afterimages, arrives, fitted, fold_arrow, follows_keyboard, leaves, settling, uncovered};
     pub use super::{
         Button, ButtonCustomVariant, ButtonVariants, Checkbox, Column, DataTable, DialogFooter, Disableable, Icon,
         IconName, Input, InputEvent, InputState, Kbd, Notification, ScrollableElement, Selectable, Sizable, Spinner,
         Switch, TableDelegate, TableState, TitleBar, WindowExt,
     };
     pub use super::{
-        CapacityTone, Logical, Page, Picture, Z_FLYOUT, Z_HINTS, Z_PEEK, align_row, back_icon, bring_into_view,
-        capacity_bar, clears_on_escape, col, drive_icon, escape_clears, focus_ring, forward_icon, free_of, icon,
-        is_nearly_full, isolate, keeps_wheel, kind_icon, known_icon, loading_sweep, menu_max_height, release_images,
-        release_returned, row, row_start, space, tooltip,
+        CapacityTone, LineAt, Logical, Page, Picture, ReadOut, Z_FLYOUT, Z_HINTS, Z_PEEK, align_row, back_icon,
+        bring_into_view, capacity_bar, clears_on_escape, col, drive_icon, edge_line, escape_clears, focus_ring,
+        forward_icon, free_of, icon, is_nearly_full, isolate, keeps_wheel, kind_icon, known_icon, loading_sweep,
+        menu_max_height, release_images, release_returned, row, row_start, rows_in_sight, space, tooltip,
     };
     pub use super::{Confirm, IndexPath, Select, SelectEvent, SelectState};
     pub use super::{h_resizable, resizable_panel, v_resizable};
+    pub use crate::theme::glass::Floats as _;
     pub use gpui_kit::prelude::*;
     pub use gpui_kit::*;
     // With gpui-kit's test-support, `gpui_kit::*` brings GPUI's own `test` macro, which would shadow Rust's
@@ -80,7 +89,18 @@ pub use gpui_kit::assets::IconName;
 /// A one-line tooltip for any element with an id: `.tooltip(move |window, cx| kit::tooltip(text.clone(), window, cx))`.
 /// Buttons take `.tooltip(text)` directly.
 pub fn tooltip(text: SharedString, window: &mut Window, cx: &mut App) -> gpui_kit::AnyView {
-    gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+    gpui_kit::component::tooltip::Tooltip::new(breaks_at_folders(text)).build(window, cx)
+}
+
+/// `text` with a place behind each backslash where a row can end. A path has no other, so a long one was cut in the
+/// middle of a folder's name. Visual text only, as with [`isolate`].
+#[must_use]
+pub fn breaks_at_folders(text: SharedString) -> SharedString {
+    if text.contains('\\') {
+        text.replace('\\', "\\\u{200B}").into()
+    } else {
+        text
+    }
 }
 
 /// `text` on one line, with a blank between lines of its own. Where it doesn't fit, it ends in "…". A tooltip has all of
@@ -183,6 +203,18 @@ pub fn menu_height_cap(height: Pixels) -> Pixels {
         .max((height * 0.8).min(px(480.)))
         .min(px(600.))
         .max(px(160.).min(height))
+}
+
+/// How many rows tall a list of `rows` is where there is room for `most`. One that goes on ends in the middle of a row, which
+/// says so.
+#[must_use]
+pub fn rows_in_sight(rows: usize, most: f32) -> f32 {
+    let rows = glint_model::num::nearest_f32(rows);
+    if rows <= most {
+        rows
+    } else {
+        ((most - 0.5).floor() + 0.5).max(1.)
+    }
 }
 
 /// A known folder's icon, as the sidebar, This PC and the address bar draw it.
@@ -353,19 +385,22 @@ pub use gpui_kit::component::IndexPath;
 pub use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 pub use gpui_kit::component::checkbox::Checkbox;
 pub use gpui_kit::component::dialog::DialogFooter;
-/// The full name of the grammar an [`Editor`] highlights a language with, if it has one.
+/// The full name of the grammar an [`Editor`] highlights a language with, if it has one, and what that makes of some code
+/// in a theme.
 #[cfg(any(test, feature = "test-support"))]
-pub use gpui_kit::component::highlighter::grammar_name;
+pub use gpui_kit::component::highlighter::{HighlightTheme, grammar_name, highlight_code};
+/// A text box's own Redo, for a box inside something that has keys of its own for Redo.
+pub use gpui_kit::component::input::Redo as RedoTyping;
 /// A read-only (or editable) code view with syntax highlighting (syntect's grammars), virtualized: the text
 /// and code previews. And a multi-line text box.
 pub use gpui_kit::component::input::{Editor, EditorState, Textarea, TextareaState};
-pub use gpui_kit::component::input::{Input, InputEvent, InputState};
+pub use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, Paste};
 /// What marks ranges of an [`Editor`]'s text, such as the matches of a search, and what tells where a text's lines begin.
 pub use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt};
 pub use gpui_kit::component::kbd::Kbd;
 #[cfg(any(test, feature = "test-support"))]
 pub use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-pub use gpui_kit::component::notification::Notification;
+pub use gpui_kit::component::notification::{Notification, NotificationType};
 /// A scrolling element's scrollbar: `.overflow_y_scrollbar()` makes an element scroll with one, and
 /// `.vertical_scrollbar(&handle)` lays one over an element whose list scrolls by `handle`. Never over the element that
 /// scrolls, as its bar would go away with what it scrolls (#77). And never the base `Scrollbar` as a plain child: a
@@ -399,8 +434,9 @@ pub fn keeps_wheel<H: gpui_kit::base::ScrollbarHandle + Clone>(handle: &H) -> im
                     let turn = event.delta.pixel_delta(window.line_height());
                     let hidden = (handle.content_size().height - handle.viewport_bounds().size.height).max(px(0.));
                     let at = handle.offset().y;
-                    let moves = turn.y.abs() >= turn.x.abs()
-                        && ((turn.y > px(0.) && at < px(0.)) || (turn.y < px(0.) && at > -hidden));
+                    // Half a pixel is no way to go. `Pixels` tell 0 from -0, and a list that is all in sight has either.
+                    let left = if turn.y > px(0.) { -at } else { hidden + at };
+                    let moves = turn.y.abs() >= turn.x.abs() && left > px(0.5);
                     kept.set(moves);
                     if moves {
                         gpui_kit::base::claim_scroll(list, cx);
@@ -618,6 +654,24 @@ pub trait Logical: Styled + Sized {
 
 impl<T: Styled + Sized> Logical for T {}
 
+/// What a screen reader reads out by itself, wherever the keyboard is.
+pub trait ReadOut: StatefulInteractiveElement {
+    /// Read out as it comes and as its name changes, while `is_so`. The row that the arrows are on is one, where the
+    /// keyboard stays in the box beside it.
+    #[must_use]
+    fn read_out(self, is_so: bool) -> Self {
+        if is_so { self.aria_live(Live::Polite) } else { self }
+    }
+
+    /// Says `words`, as a `role`. What went wrong ([`Role::Alert`]) is read out.
+    #[must_use]
+    fn tells(self, role: Role, words: impl Into<SharedString>) -> Self {
+        self.role(role).aria_label(words).read_out(role == Role::Alert)
+    }
+}
+
+impl<T: StatefulInteractiveElement> ReadOut for T {}
+
 /// Right-to-left isolate: RLI … PDI around `text` when its first letter is right to left, so DirectWrite
 /// orders it as its own right-to-left paragraph whatever surrounds it (an Arabic file name in an English
 /// row). Text that starts with a left-to-right letter, or has none, comes back unchanged. Visual text only:
@@ -678,9 +732,22 @@ pub fn ltr_unit(text: impl Into<SharedString>) -> SharedString {
     }
 }
 
-/// `text` without the direction controls [`isolate`], [`rtl_line`] and [`ltr_unit`] put in, for an accessibility
-/// label made of drawn text. A screen reader reads text in its logical order, which needs none of them, and NVDA
-/// passes invisible direction characters on to a braille display, each in a cell of its own (nvaccess/nvda#10634).
+/// `code` as it is drawn: with blanks for its tabs, and each line from the left, whatever letters it begins with. An
+/// embedding keeps it so, as in [`ltr_unit`]. Visual text only, as with [`isolate`].
+#[must_use]
+pub fn as_code(code: &str) -> SharedString {
+    let code = text::without_tabs(code);
+    if !code.chars().any(is_rtl_letter) {
+        return code.into_owned().into();
+    }
+    let lines: Vec<String> = code.split('\n').map(|line| format!("\u{202A}{line}\u{202C}")).collect();
+    lines.join("\n").into()
+}
+
+/// `text` without the direction controls [`isolate`], [`rtl_line`] and [`ltr_unit`] put in and the marks of an Arabic
+/// line ([`glint_model::i18n::from_its_side`], [`glint_model::i18n::put`]), for an accessibility label made of drawn
+/// text. A screen reader reads text in its logical order, which needs none of them, and NVDA passes invisible direction
+/// characters on to a braille display, each in a cell of its own (nvaccess/nvda#10634).
 #[must_use]
 pub fn spoken(text: impl Into<SharedString>) -> SharedString {
     let text = text.into();
@@ -700,11 +767,6 @@ pub fn spoken(text: impl Into<SharedString>) -> SharedString {
 pub fn label_and_value(label: &str, value: &str) -> SharedString {
     // For translators: an accessible name made of a label and its value, as "Size: 2 KB" or "SHA-256: 3a7f…".
     spoken(crate::t!("{label}: {value}", label = label, value = value))
-}
-
-/// Whether `ch` is one of the embeddings, overrides and isolates that set the direction of the text it encloses.
-fn is_direction_control(ch: char) -> bool {
-    matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Which way Page Up or Page Down moves what scrolls.
@@ -806,6 +868,33 @@ pub fn take_focus_back(view: &FocusHandle, input: &impl gpui_kit::Focusable, win
             view.focus(window, cx);
         }
     });
+}
+
+/// Which edge the line is at that marks something ([`edge_line`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineAt {
+    /// Where reading starts: of a row.
+    Start,
+    /// Under it: of a tile, and of a tab in a row.
+    Foot,
+    /// Over it: of a tab that is a part of what is under it.
+    Head,
+}
+
+/// The line that marks what is selected or shown, where the person has lines mark it ([`theme::Mark::line`]): the last
+/// child of what it marks, at its edge. It takes no room.
+#[must_use]
+pub fn edge_line(color: gpui_kit::Hsla, at: LineAt) -> Div {
+    let line = div().absolute().rounded(theme::size::RADIUS_PILL).bg(color);
+    match at {
+        LineAt::Start => {
+            let short = || gpui_kit::relative(0.2);
+            let line = line.top(short()).bottom(short()).w(px(3.));
+            if i18n::is_rtl() { line.right_0() } else { line.left_0() }
+        }
+        LineAt::Foot => line.bottom_0().left(space(2.5)).right(space(2.5)).h(px(3.)),
+        LineAt::Head => line.top_0().left(space(2.5)).right(space(2.5)).h(px(2.)),
+    }
 }
 
 /// The ring of a large element that takes the keyboard (pages, a picture), while `focus` has it: its last child, over the

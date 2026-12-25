@@ -48,7 +48,7 @@ pub enum RenameStep {
 /// Where Delete sends items ([`Explorer::delete_paths`](super::Explorer::delete_paths)).
 pub use glint_core::shell::Deleting;
 
-/// Whether Windows asks before it moves items to the Recycle Bin ([`FileOp::Delete`]).
+/// Whether Windows asks before it deletes items ([`FileOp::Delete`]).
 pub use glint_core::shell::Confirmation;
 
 /// What to do with an item to restore whose name is taken ([`FileOp::Restore`]).
@@ -65,6 +65,8 @@ pub enum DropAction {
     Move,
     /// Links them in.
     Link,
+    /// Copies them in once the program that they are dragged out of has made them: they have no path yet.
+    Fetch,
 }
 
 /// How files are on the clipboard ([`Explorer::copy_to_clipboard`](super::Explorer::copy_to_clipboard)).
@@ -97,7 +99,7 @@ pub enum FileOp {
         paths: Vec<PathBuf>,
         /// To the Recycle Bin or for good.
         how: Deleting,
-        /// Whether Windows asks before it moves them to the Recycle Bin.
+        /// Whether Windows asks first.
         confirm: Confirmation,
     },
     /// Gives one item a new name in its own folder.
@@ -107,7 +109,7 @@ pub enum FileOp {
         /// The new name, without a folder.
         name: OsString,
     },
-    /// Undoing a move: each item back into its folder as its name.
+    /// Undoing a move: each item back into its folder, made again if it's gone, as its name.
     MoveBack {
         /// The items to put back, each with the folder and name it goes to.
         items: Vec<MoveItem>,
@@ -125,11 +127,38 @@ pub enum FileOp {
         /// Paths of the Recycle Bin entries (`$R` paths) to delete for good.
         paths: Vec<PathBuf>,
     },
-    /// Sync in compare panes: each item copied into its folder as its name.
+    /// Each item copied into its folder as its name.
     CopyInto {
         /// The items to copy, each with the folder and name its copy gets.
         items: Vec<MoveItem>,
+        /// What asks for it.
+        by: CopyingInto,
     },
+}
+
+/// What copies items into folders of their own ([`FileOp::CopyInto`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyingInto {
+    /// Sync in compare panes. What comes out of a previous version takes the place of what has its name.
+    Sync,
+    /// A paste into each of the selected folders.
+    Paste,
+}
+
+impl FileOp {
+    /// The items it is asked to do something with.
+    pub(super) fn asked(&self) -> Vec<&Path> {
+        match self {
+            FileOp::Copy { sources: paths, .. }
+            | FileOp::Move { sources: paths, .. }
+            | FileOp::Delete { paths, .. }
+            | FileOp::Purge { paths } => paths.iter().map(PathBuf::as_path).collect(),
+            FileOp::Rename { path, .. } => vec![path],
+            FileOp::MoveBack { items } | FileOp::Restore { items, .. } | FileOp::CopyInto { items, .. } => {
+                items.iter().map(|item| item.path.as_path()).collect()
+            }
+        }
+    }
 }
 
 /// What became of one item asked for (`Performed.items`).
@@ -143,15 +172,30 @@ pub struct ItemResult {
 }
 
 /// What a file operation came to (`Performed`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Performed {
-    /// False when the person cancelled in one of Windows' dialogs; what was done before stays done.
+    /// False when the person cancelled in one of Windows' dialogs or skipped an item there, as one that is in use;
+    /// what was done stays done.
     pub completed: bool,
     /// What became of each item asked for, and of what went to the Recycle Bin with one (the files of a web page) or
-    /// for one (what had the name of an item restored).
+    /// for one (what had the name of an item restored). For a folder that was copied or moved into one of its name, it is
+    /// what went in, one by one. Windows says nothing of an item that was in use.
     pub items: Vec<ItemResult>,
     /// The items copied or moved whose marks didn't come along. They stay where they were.
     pub uncarried: Vec<glint_core::marks::carry::Uncarried>,
+}
+
+/// An item that an operation left somewhere: where it was, and where it is now.
+pub(super) type Went<'a> = (&'a Path, &'a Path);
+
+impl Performed {
+    /// The items that are neither gone for good nor skipped.
+    pub(super) fn went(&self) -> Vec<Went<'_>> {
+        self.items
+            .iter()
+            .filter_map(|item| Some((item.from.as_path(), item.to.as_deref()?)))
+            .collect()
+    }
 }
 
 /// Files copied or cut, here or in File Explorer, as the clipboard holds them.
@@ -174,8 +218,11 @@ pub enum Working {
     Deleting(usize),
     /// `Restoring {what}…`
     Restoring(usize),
-    /// `Undoing the move of 3 items…`, worded from what the step was.
-    Undoing(UndoWhat),
+    /// `Undoing the move of 3 items…`, worded from what the step was; `Undoing…` while it waits for its turn, as those
+    /// before it decide which step that is.
+    Undoing(Option<UndoWhat>),
+    /// `Redoing…`
+    Redoing,
 }
 
 /// The slow-work toast comes and goes. The workspace shows a loading notice with the words of
@@ -210,6 +257,8 @@ pub enum OtherPane {
     Closed,
     /// `Open a folder in the other pane first`
     NoFolder,
+    /// `Already in the other pane's folder: open another one there first`
+    Same,
 }
 
 /// What failed, for the title of the error notice that says why.
@@ -269,18 +318,49 @@ pub enum Failing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpNotice {
     /// Success, 8 s, id "undo", with an Undo button that calls `Explorer::undo(Some(undo))`:
-    /// `Copied {what} to “{dest name}”`. A drop that has no undo (`undo: None`) says the same without a button.
+    /// `Copied {what} to “{dest name}”`.
     Copied {
         /// How many items were copied.
         count: usize,
         /// The folder they were copied into.
         dest: PathBuf,
-        /// The step that takes the copy back, or `None` when it can't be undone.
-        undo: Option<UndoId>,
+        /// The step that takes the copies back.
+        undo: UndoId,
+    },
+    /// The same of a queued copy or move that was stopped, `Stopped copying {what} to “{dest name}”`: Undo takes back what it
+    /// had made or moved.
+    Stopped {
+        /// What was stopped.
+        kind: JobKind,
+        /// How many items were to go.
+        count: usize,
+        /// The folder they were to go into.
+        dest: PathBuf,
+        /// The step that takes back what went.
+        undo: UndoId,
+    },
+    /// The same of a queued copy or move that didn't go for some of the items, `Copied {done} of {total} items to
+    /// “{dest name}”`.
+    Partly {
+        /// What was done, and with how many of them.
+        did: (JobKind, usize),
+        /// How many items there were.
+        of: usize,
+        /// The folder they went into.
+        dest: PathBuf,
+        /// The step that takes back what was done.
+        undo: UndoId,
     },
     /// The same, `Synced {what}` (Sync's copies land in subfolders, out of sight).
     Synced {
         /// How many items were copied.
+        count: usize,
+        /// The step that takes the copies back.
+        undo: UndoId,
+    },
+    /// The same, `Made {n} copies in the selected folders` (a paste into each of them).
+    CopiedIntoEach {
+        /// How many copies were made, in all the folders together.
         count: usize,
         /// The step that takes the copies back.
         undo: UndoId,
@@ -315,6 +395,14 @@ pub enum OpNotice {
         /// The step that recycles them again.
         undo: UndoId,
     },
+    /// The same, titled `Done again`: `Moved 3 items`, worded from what the step was. Takes the place of the notice
+    /// that said the step was undone.
+    Redid {
+        /// What the step was.
+        what: UndoWhat,
+        /// The step, which can be taken back again.
+        undo: UndoId,
+    },
     /// Takes away the toast that offered Undo, which has done its job.
     DismissUndo,
     /// Success, id "undone": `Undid the move of 3 items`, worded from what the step was.
@@ -322,15 +410,25 @@ pub enum OpNotice {
         /// What the step was.
         what: UndoWhat,
     },
-    /// Error, id "undone", with `message` as the description: `Couldn't undo the move of 3 items`.
+    /// Error, id "undone", with `message` as the description: `Couldn't undo the move of 3 items`, and Try again.
     UndoFailed {
         /// What the step was.
         what: UndoWhat,
         /// Why it failed, as the description.
         message: String,
+        /// The step, while it can be tried again.
+        again: Option<UndoId>,
     },
     /// Info, id "undone": `Nothing to undo`.
     NothingToUndo,
+    /// Error, id "undone", with `message` as the description: `Couldn't redo`. It comes after [`Redid`](Self::Redid)
+    /// when a part of the step was done.
+    RedoFailed {
+        /// Why it failed, as the description.
+        message: String,
+    },
+    /// Info, id "undone": `Nothing to redo`.
+    NothingToRedo,
     /// Success, 1.5 s: `{Cut|Copied} {what}` (to the clipboard).
     OnClipboard {
         /// How many items were put on the clipboard.
@@ -431,18 +529,28 @@ pub struct PurgeAsk {
     pub next: Option<PathBuf>,
 }
 
+/// The folder that items are sent to by its name ([`Explorer::send_to`](super::Explorer::send_to)).
+#[derive(Clone, Debug)]
+pub enum Destination {
+    /// This one.
+    Folder(PathBuf),
+    /// The one that somebody typed: a whole path, `~`, `%APPDATA%`.
+    Typed(String),
+}
+
 /// Work on files in an archive or on a remote connection, which
 /// [`Explorer::run_archive_job`](super::Explorer::run_archive_job) does: they have to be extracted (staged) first, then
 /// the step named here is done on the staged copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArchiveJob {
     /// Copy to the other pane's folder: extract `paths`, then `Explorer::copy_staged(staged,
-    /// target_tab, target_path)`, then remove the staged copies.
+    /// target_tab, target_path)`, then remove the staged copies. Without a tab it ends as
+    /// [`Explorer::drop_files`](super::Explorer::drop_files) does.
     CopyTo {
         /// Paths inside the archive or connection to copy.
         paths: Vec<String>,
-        /// The tab whose folder receives the copies.
-        target_tab: TabId,
+        /// The tab whose folder receives the copies, where one is to show them.
+        target_tab: Option<TabId>,
         /// The folder the copies go into.
         target: PathBuf,
     },

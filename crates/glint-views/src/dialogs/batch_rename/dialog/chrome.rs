@@ -3,13 +3,15 @@
 
 use super::BatchRenameDialog;
 use crate::components::segments::{Segment, segmented};
-use crate::dialogs::batch_rename::engine::Simulation;
+use crate::dialogs::batch_rename::engine::{Lines, Row, Simulation};
 use crate::dialogs::batch_rename::model::{Applied, RenameMode, undo_batch};
 use crate::dialogs::cancel_button;
 use crate::explorer::UndoId;
+use crate::kit::label_and_value;
 use crate::kit::prelude::*;
 use crate::{notices, t, theme};
 use glint_model::format::{format_count, plural, plural_sentence};
+use gpui_kit::accesskit::Live;
 
 impl BatchRenameDialog {
     /// The mode switch, the last batch's Undo and Reset.
@@ -27,6 +29,9 @@ impl BatchRenameDialog {
             vec![
                 Segment::new(RenameMode::Rules, t!("Rules")),
                 Segment::new(RenameMode::ByExample, t!("By example")),
+                // For translators: a way to rename many files at once: their names are the lines of a text, which is edited or
+                // pasted over.
+                Segment::new(RenameMode::AsText, t!("As text")),
             ],
             move |mode, window, cx| {
                 this.update(cx, |this, cx| this.switch_mode(mode, window, cx)).ok();
@@ -71,8 +76,7 @@ impl BatchRenameDialog {
         );
         div()
             .id("batch-rename-marks-failed")
-            .role(Role::Alert)
-            .aria_label(said.clone())
+            .tells(Role::Alert, said.clone())
             .test_support()
             .text_size(theme::size::XS)
             .text_color(t.destructive)
@@ -103,7 +107,11 @@ impl BatchRenameDialog {
                     .child(
                         Button::new("batch-rename-apply")
                             .primary()
-                            .label(t!("Rename {what}", what = plural(changed, "item")))
+                            .label(if changed == 0 {
+                                t!("Rename")
+                            } else {
+                                t!("Rename {what}", what = plural(changed, "item"))
+                            })
                             .loading(running)
                             .disabled(!can_apply)
                             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
@@ -111,20 +119,39 @@ impl BatchRenameDialog {
             )
     }
 
-    /// The line at the bottom left: what is wrong, what Rename waits for, or what will happen. `reading` is whether
-    /// Rename waits for the files' details.
+    /// Beside the line that counts the conflicts: goes from one to the next.
+    pub(super) fn next_conflict_button(cx: &mut Context<Self>) -> Button {
+        let what = t!("Show the next conflict");
+        Button::new("batch-rename-next-conflict")
+            .ghost()
+            .xsmall()
+            .label(t!("Show"))
+            .tooltip(what.clone())
+            .accessibility_label(what)
+            .on_click(cx.listener(|this, _, _, cx| this.next_conflict(cx)))
+    }
+
+    /// The line at the bottom left: what is wrong, what Rename waits for, or what will happen. `lines` is how the lines of
+    /// the text go with the `total` items, as text. `reading` is whether Rename waits for the files' details. `shown` is the
+    /// row whose conflict was shown last, which a screen reader is told.
     pub(super) fn status_line(
         mode: RenameMode,
         sim: &Simulation,
         total: usize,
+        lines: Option<Lines>,
         reading: bool,
+        shown: Option<&Row>,
         t: &theme::Tokens,
     ) -> impl IntoElement + use<> {
         let line = align_row(1.5)
             .id("batch-rename-status")
             .role(Role::Status)
-            .test_support();
-        let wrong = if sim.conflict_count > 0 {
+            .test_support()
+            .min_w_0();
+        let wrong = if let Some(lines) = lines.filter(|lines| !lines.fit(total)) {
+            // First, as most names are beside the wrong item then.
+            Some(misfit_line(lines, total))
+        } else if sim.conflict_count > 0 {
             Some(t!(
                 "{what} detected — resolve before renaming",
                 what = plural(sim.conflict_count, "conflict")
@@ -135,7 +162,9 @@ impl BatchRenameDialog {
             None
         };
         if let Some(text) = wrong {
-            line.aria_label(text.clone())
+            let said = shown.map_or_else(|| text.clone(), |row| label_and_value(&text, &Self::row_words(row)));
+            line.aria_label(said)
+                .when(shown.is_some(), |line| line.aria_live(Live::Polite))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.destructive)
                 .child(icon(IconName::TriangleAlert).size_3p5().flex_none())
@@ -154,13 +183,35 @@ impl BatchRenameDialog {
                 .child(div().min_w_0().child(text))
         } else {
             let text = match mode {
-                RenameMode::Rules => t!("Modify Find/Replace, Pattern, or Case above to preview changes"),
+                RenameMode::Rules => t!("Change Find, Name or Case above to see the new names"),
                 RenameMode::ByExample => t!("Edit an example name above to infer the rename pattern automatically"),
+                RenameMode::AsText => t!("Edit the names above, or paste a list over them"),
             };
             line.aria_label(text.clone())
                 .text_color(t.muted_foreground)
                 .child(div().min_w_0().child(text))
         }
+    }
+}
+
+/// The status line while the `lines` of the text don't go with the `total` items.
+fn misfit_line(lines: Lines, total: usize) -> SharedString {
+    match lines {
+        Lines::Table(_) => t!("None of the old names is among these items"),
+        Lines::InOrder(names) if names < total => plural_sentence(
+            total - names,
+            "{n} name is missing: each item needs a line of its own",
+            "{n} names are missing: each item needs a line of its own",
+            &[],
+        )
+        .into(),
+        Lines::InOrder(names) => plural_sentence(
+            names - total,
+            "{n} name too many: there is one line for each item",
+            "{n} names too many: there is one line for each item",
+            &[],
+        )
+        .into(),
     }
 }
 

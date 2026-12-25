@@ -6,7 +6,7 @@
 //! listings off the UI thread too.
 
 use super::actions_types::{Measured, PinState, QuarterTurn};
-use super::archive_types::{CompressFormat, OpenHow, ProgressSink, StagePurpose, Staged};
+use super::archive_types::{CompressFormat, OpenHow, ProgressSink, Promise, StagePurpose, Staged};
 use super::errors::{
     AccessError, ArchiveError, ClipboardError, CreateError, EjectError, FileOpError, FindError, InsideError,
     MountError, NewMenuError, OpenError, OpenWithError, QueueError, ResolveError, RevealError, ShellError, SizesError,
@@ -17,14 +17,21 @@ use super::inside::{InsideEngine, InsideRequest};
 use super::ops_types::{ClipboardFiles, ClipboardMode, FileOp, JobKind, NewItem, NewKind, Performed};
 use super::types::{Drive, KnownFolder, ListError, Listed};
 use glint_core::access::Access;
+use glint_core::fsx::Fingerprint;
 use glint_core::host::async_runtime::JoinError;
+use glint_core::host::ipc::Channel;
+use glint_core::index::Elsewhere;
 use glint_core::links;
+use glint_core::plugins::{Carried, Step};
 use glint_core::shell::Mover;
+use glint_model::better_names::Told;
 use glint_model::covers::Covers;
 use glint_model::location::Location;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// A future the model awaits on the UI thread (so it needn't be `Send`).
 pub type Fut<T> = Pin<Box<dyn Future<Output = T>>>;
@@ -50,6 +57,15 @@ pub enum Effect {
     BenchFirstFolder,
 }
 
+/// The drives and WSL distributions, as [`Source::drives`] reads them.
+#[derive(Debug)]
+pub struct DriveList {
+    /// All of them. One that is slow to answer is there as it was known before, or without its name and size.
+    pub drives: Vec<Drive>,
+    /// What each of the slow ones says, once it has answered.
+    pub late: async_channel::Receiver<Drive>,
+}
+
 /// Everything the explorer reads from or tells to the outside world.
 pub trait Source {
     /// A folder (or archive, remote, Recycle Bin, Recent, Gallery) listed and decoded. Never called for This PC.
@@ -57,7 +73,7 @@ pub trait Source {
     /// The folder's own last-write time in ms: a prefetched listing is good while it's the same.
     fn stamp(&self, location: &Location) -> Fut<Option<f64>>;
     /// The drives and WSL distributions. It fails only when core's task gave no answer.
-    fn drives(&self) -> Fut<Result<Vec<Drive>, JoinError>>;
+    fn drives(&self) -> Fut<Result<DriveList, JoinError>>;
     /// Home, Desktop, Documents… with their paths (the ones this PC has).
     fn known_folders(&self) -> Fut<Vec<KnownFolder>>;
     /// Checks a typed location, given with the spaces typed around it: a name on the disk may end in one.
@@ -66,15 +82,25 @@ pub trait Source {
     fn open_item(&self, path: &Path) -> Fut<Result<Option<PathBuf>, OpenError>>;
     /// Get access to a folder Windows keeps closed. `Err(AccessError::Cancelled)` when the approval was declined.
     fn grant_access(&self, folder: &Path) -> Fut<Result<Access, AccessError>>;
-    /// Watches exactly these folders; each change raises core's "dir-changed". Returns whether it took (false when
-    /// there is no window yet to watch for: the model asks again at its next change).
-    fn watch(&self, folders: Vec<PathBuf>) -> bool;
+    /// Watches exactly these folders; each change raises core's "dir-changed". A watch can end without a word: with
+    /// `again` each folder is watched anew, and one that may have changed unheard is told as stale. Returns whether it
+    /// took (false when there is no window yet to watch for: the model asks again at its next change).
+    fn watch(&self, folders: Vec<PathBuf>, again: bool) -> bool;
     /// Fire and forget.
     fn effect(&self, effect: Effect);
 
     /// A copy, move, rename, delete or restore through Windows' own file engine: its progress and conflict dialogs
     /// belong to the main window. `mover` says who moves what only needs a rename. Says what became of each item.
     fn file_op(&self, op: FileOp, mover: Mover) -> Fut<Result<Performed, FileOpError>>;
+    /// Does the steps of a plugin's plan, each with its number, by the same operations (`plugins::carry_out`). `at` hears
+    /// how many are done, and `stop` keeps the next ones from being begun. Why it ended early is in what it gives.
+    fn carry_out(
+        &self,
+        steps: Vec<(usize, Step)>,
+        mover: Mover,
+        stop: Arc<AtomicBool>,
+        at: Channel<usize>,
+    ) -> Fut<Carried>;
     /// Adds a copy or move to Glint's copy queue (`queue_add`): the job's id. The queue tells how it goes with
     /// core's "copy-queue" event.
     fn queue_add(
@@ -118,6 +144,13 @@ pub trait Source {
         lane: &str,
         progress: ProgressSink,
     ) -> Fut<Result<Staged, ArchiveError>>;
+    /// Whether another program has files on the clipboard that have no path, and that it makes once they are asked for:
+    /// attachments copied in Outlook, what was copied in a Remote Desktop window.
+    fn clipboard_promises(&self) -> bool;
+    /// Writes the files that another program offers without a path into a new staging folder, as
+    /// [`stage`](Source::stage) does with those of an archive.
+    fn stage_promised(&self, promise: Promise, lane: &str, progress: ProgressSink)
+    -> Fut<Result<Staged, ArchiveError>>;
     /// Compress to: files and folders on disk into a new archive next to them. The archive is `paths[0]` of the answer,
     /// numbered like Explorer's if its name is taken.
     fn compress(
@@ -140,6 +173,8 @@ pub trait Source {
     fn extract_here(&self, path: &Path, lane: &str, progress: ProgressSink) -> Fut<Result<Staged, ArchiveError>>;
     /// Stops the lane's running staging, compression or extraction. Not waited for.
     fn cancel_stage(&self, lane: &str);
+    /// Whether the file at `path` is a copy that [`stage`](Source::stage) made, which goes when it is no longer needed.
+    fn is_staged(&self, path: &Path) -> bool;
     /// Deletes a staging folder once its contents are copied.
     fn unstage(&self, folder: &Path) -> Fut<Result<(), ArchiveError>>;
     /// One file in an archive extracted to a read-only temporary copy, made once and reused: its
@@ -159,6 +194,13 @@ pub trait Source {
     /// there" counts: a path Windows won't say anything about (closed to this account, a share that's offline) is
     /// not gone.
     fn missing(&self, paths: Vec<PathBuf>) -> Fut<Vec<PathBuf>>;
+    /// Where what was at `path` is, when it, or a folder it was in, isn't there any more and instant search knows.
+    fn elsewhere(&self, path: PathBuf) -> Fut<Option<Elsewhere>>;
+    /// Which of these are folders on disk. Only a sure answer counts: a path Windows won't say anything about is left
+    /// out, and so is one on a hard disk that stands still, which isn't started for this.
+    fn folders_among(&self, paths: Vec<PathBuf>) -> Fut<Vec<PathBuf>>;
+    /// The [`Fingerprint`] of what is at each of these paths now; `None` where nothing is, or Windows won't say.
+    fn fingerprints(&self, paths: Vec<PathBuf>) -> Fut<Vec<Option<Fingerprint>>>;
 
     /// Starts a name search of `roots` for `query` in `lane`: the stream of what it says, ending with the search. Each
     /// tab searches in its own lane (its id), so a newer search in a tab ends that tab's older one and no other. An
@@ -186,6 +228,9 @@ pub trait Source {
     /// The files that stand for `folder` on its picture, from the first of its items; none when it can't be read.
     /// Looked up when nothing else wants the disk. One no longer waited for (its future dropped) isn't looked up.
     fn covers(&self, folder: &Path) -> Fut<Covers>;
+    /// What a file on this PC says of itself that a name can be made of. One no longer waited for (its future dropped)
+    /// isn't begun, and a document is left in the middle.
+    fn told(&self, path: &Path) -> Fut<Told>;
 
     /// Shows items in File Explorer with them selected, one window for each folder they are in.
     fn reveal(&self, paths: Vec<PathBuf>) -> Fut<Result<(), RevealError>>;

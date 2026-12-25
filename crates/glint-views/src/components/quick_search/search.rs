@@ -98,7 +98,7 @@ fn word_starts_with(lower: &str, first: &str) -> bool {
 /// How well each entry fits the words, lower is better: a name that is what was typed, then one that starts
 /// with it, then one with a word that does, then the index's close matches (fewest typos first); then what's
 /// outside Windows' own folders and not hidden.
-fn score(entry: &FileEntry, words: &[String]) -> usize {
+pub(super) fn score(entry: &FileEntry, words: &[String]) -> usize {
     let first = words.first().map_or("", String::as_str);
     let stem = match entry.lower.rfind('.') {
         Some(dot) => entry.lower.get(..dot).unwrap_or(""),
@@ -448,6 +448,13 @@ mod tests {
             .reduce(|line, part| format!("[{line} · {part} ·]"))
             .unwrap_or_default();
         assert_eq!(said, dotted);
+    }
+
+    #[test]
+    fn the_status_line_is_read_from_the_right_in_arabic_after_who_answered() {
+        use glint_model::i18n::{Language, speaking};
+        let said = speaking(Language::Ar, || status_line("index", false, 12, false, 3.2));
+        assert!(said.starts_with("\u{200F}index\u{200F} · "), "{said:?}");
     }
 
     #[test]

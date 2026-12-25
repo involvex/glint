@@ -297,6 +297,26 @@ fn a_folder_gets_a_tab_of_its_own_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_folder_of_a_set_that_is_opened_from_outside_comes_with_the_others(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx, 3);
+    h.tile(cx, 'b', &edge(Side::End));
+    h.act(cx, |e, cx| e.cycle_tab(1, cx));
+    assert_eq!((h.listed(cx), h.seen(cx)), ("[ab] c".into(), "c".into()));
+    let folder = LaunchTarget {
+        path: Location::parse("C:\\a"),
+        select: None,
+    };
+    h.act(cx, |e, cx| {
+        e.open_requested(&[folder], cx);
+    });
+    assert_eq!(
+        (h.listed(cx), h.seen(cx), h.keyboard(cx)),
+        ("[ab] c".into(), "ab".into(), 'a')
+    );
+}
+
+#[gpui_kit::test]
 fn a_set_is_tiled_into_another_with_all_of_its_folders(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let h = harness(cx, 4);
@@ -414,6 +434,110 @@ fn sets_are_kept_with_the_session(cx: &mut TestAppContext) {
     assert_eq!((third.listed(cx), third.seen(cx)), ("[abc] d".into(), "abc".into()));
 }
 
+/// Bug: the tabs that a workspace had no place for were gone for good.
+#[gpui_kit::test]
+fn tabs_that_a_workspace_closes_can_come_back(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx, 1);
+    let (session, scrolls) = h.read(cx, Explorer::workspace_layout);
+    let workspace = glint_model::store::Workspace {
+        session,
+        scrolls,
+        ..Default::default()
+    };
+    let h = harness(cx, 4);
+    h.act(cx, |e, cx| e.select_tab(3, cx));
+    h.tile(cx, 'd', &edge(Side::End));
+    assert_eq!(h.listed(cx), "a b [cd]");
+    h.act(cx, |e, cx| assert!(e.apply_workspace(&workspace, cx)));
+    assert_eq!(h.listed(cx), "a");
+    h.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!((h.listed(cx), h.seen(cx)), ("a [cd]".into(), "cd".into()));
+    h.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!((h.listed(cx), h.keyboard(cx)), ("a b [cd]".into(), 'b'));
+
+    // Of a group that the workspace takes one folder of, the other one can.
+    let h = harness(cx, 2);
+    h.tile(cx, 'b', &edge(Side::End));
+    assert_eq!(h.listed(cx), "[ab]");
+    h.act(cx, |e, cx| assert!(e.apply_workspace(&workspace, cx)));
+    assert_eq!(h.listed(cx), "a");
+    h.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!((h.listed(cx), h.keyboard(cx)), ("b a".into(), 'b'));
+}
+
+/// After a start, only the tabs on screen have opened their folder.
+#[gpui_kit::test]
+fn a_workspace_closes_no_tab_that_it_has_too(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx, 4);
+    h.act(cx, |e, cx| e.select_tab(3, cx));
+    h.tile(cx, 'd', &edge(Side::End));
+    h.act(cx, |e, cx| e.select_tab(1, cx));
+    let (session, scrolls) = h.read(cx, Explorer::workspace_layout);
+    let workspace = glint_model::store::Workspace {
+        session,
+        scrolls,
+        ..Default::default()
+    };
+    let h = harness(cx, 1);
+    assert!(h.run(cx, |e, _| e.restore_session(&workspace.session)));
+    h.act(cx, |e, cx| assert!(e.apply_workspace(&workspace, cx)));
+    assert_eq!(h.listed(cx), "a b [cd]");
+    assert!(!h.read(cx, Explorer::can_reopen_tab), "nothing closed");
+    // The one on screen had not opened its folder either, and does now.
+    assert!(h.read(cx, |e| e.active_tab().is_some_and(|tab| tab.ready)));
+}
+
+#[gpui_kit::test]
+fn a_set_closed_before_a_restart_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx, 4);
+    h.tile(cx, 'b', &edge(Side::Bottom));
+    h.tile(cx, 'c', &edge(Side::End));
+    let laid = h.read(cx, |e| {
+        e.mosaic()
+            .laid(&ROOM)
+            .panes
+            .iter()
+            .map(|(_, rect)| *rect)
+            .collect::<Vec<_>>()
+    });
+    // First a folder of it, which has no set to go back to after a restart, then what is left of it.
+    h.act(cx, |e, cx| e.close_tab(None, cx));
+    let lead = h.read(cx, |e| e.lead_of(e.active_tab_id()));
+    h.act(cx, |e, cx| e.close_tab(Some(lead), cx));
+    assert_eq!(h.listed(cx), "d");
+    let closed = h.read(cx, Explorer::closed_kept);
+
+    let other = harness(cx, 1);
+    other.act(cx, |e, cx| e.remember_closed_tabs(&closed, cx));
+    other.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!((other.listed(cx), other.seen(cx)), ("[ab] a".into(), "ab".into()));
+    other.act(cx, Explorer::reopen_closed_tab);
+    // At the place it had, which is right after the set here.
+    assert_eq!((other.listed(cx), other.seen(cx)), ("[ab] c a".into(), "c".into()));
+    // One closed whole is laid out as it was.
+    h.act(cx, Explorer::reopen_closed_tab);
+    h.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!(h.listed(cx), "[abc] d");
+    let lead = h.read(cx, |e| e.lead_of(e.active_tab_id()));
+    h.act(cx, |e, cx| e.close_tab(Some(lead), cx));
+    let closed = h.read(cx, Explorer::closed_kept);
+    other.act(cx, |e, cx| e.remember_closed_tabs(&closed, cx));
+    other.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!((other.seen(cx), other.keyboard(cx)), ("abc".into(), 'c'));
+    let again = other.read(cx, |e| {
+        e.mosaic()
+            .laid(&ROOM)
+            .panes
+            .iter()
+            .map(|(_, rect)| *rect)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(again, laid);
+}
+
 /// Whatever is done, no tab is lost or shown twice, and what is on screen is laid out.
 #[gpui_kit::test]
 fn nothing_done_to_sets_loses_a_tab(cx: &mut TestAppContext) {
@@ -485,4 +609,53 @@ fn do_at_random(cx: &mut TestAppContext, mut seed: u32) {
         (h.listed(cx), on_screen, session.active_pane, panes.collect::<Vec<_>>())
     };
     assert_eq!(kept(&other, cx), kept(&h, cx), "{first}");
+}
+
+#[gpui_kit::test]
+fn the_tab_somebody_came_from_is_the_first_of_the_others(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx, 4);
+    let on = |ids: Vec<TabId>, cx: &TestAppContext| {
+        let letter = |id: TabId| h.read(cx, |e| e.tab(id).and_then(|tab| tab.location.text().chars().last()));
+        ids.into_iter().filter_map(letter).collect::<String>()
+    };
+    let others = |cx: &TestAppContext| on(h.read(cx, Explorer::other_tabs), cx);
+    let came_from = |cx: &TestAppContext| on(h.read(cx, Explorer::came_from).into_iter().collect(), cx);
+    for (tab, left) in [(1, "dcb"), (2, "adc"), (4, "bac")] {
+        h.act(cx, |e, cx| e.select_tab(tab, cx));
+        assert_eq!(others(cx), left);
+    }
+    // One that is closed is nowhere to go back to: the one before it is.
+    let d = h.tab_on(cx, 'd');
+    h.act(cx, |e, cx| e.close_tab(Some(d), cx));
+    assert_eq!(came_from(cx), "b");
+    // Those of a set are each found, but for the set in front.
+    h.act(cx, |e, cx| e.select_tab(1, cx));
+    h.tile(cx, 'c', &edge(Side::End));
+    assert_eq!((h.listed(cx).as_str(), others(cx).as_str()), ("[ac] b", "b"));
+    h.act(cx, |e, cx| e.select_tab(2, cx));
+    assert_eq!((others(cx).as_str(), came_from(cx).as_str()), ("ca", "c"));
+    // The other pane's tabs count while it is on screen.
+    h.act(cx, Explorer::toggle_dual);
+    h.act(cx, |e, cx| e.focus_pane(e.lists()[0], cx));
+    assert_eq!(h.read(cx, |e| e.other_tabs().len()), 3);
+    // Going to a pane leaves the tab of the other one. The second pane began on the folder of the first.
+    assert_eq!(came_from(cx), "b");
+    h.act(cx, Explorer::toggle_dual);
+    assert_eq!(h.read(cx, |e| e.other_tabs().len()), 2);
+}
+
+#[gpui_kit::test]
+fn any_closed_tab_can_come_back_and_the_newest_is_still_the_next(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx, 4);
+    for letter in ['a', 'b', 'c'] {
+        let id = h.tab_on(cx, letter);
+        h.act(cx, |e, cx| e.close_tab(Some(id), cx));
+    }
+    let oldest = h.read(cx, |e| e.closed_tabs().last().map(|(id, _)| id));
+    h.act(cx, |e, cx| e.reopen_closed(oldest.expect("three are closed"), cx));
+    assert_eq!((h.listed(cx), h.keyboard(cx)), ("a d".into(), 'a'));
+    h.act(cx, Explorer::reopen_closed_tab);
+    assert_eq!(h.keyboard(cx), 'c');
 }

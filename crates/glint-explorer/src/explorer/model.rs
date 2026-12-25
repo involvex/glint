@@ -13,7 +13,7 @@ use super::freeze::Freezes;
 use super::memory::Memory;
 use super::mosaic::side_by_side;
 use super::ops_state::OpsState;
-use super::rows::{RowFileMarks, RowFileMedia, RowSpec, Rows, build_rows, build_rows_while};
+use super::rows::{RowCells, RowFileMarks, RowFileMedia, RowSpec, Rows, build_rows, build_rows_while};
 use super::sets::TabSet;
 use super::source::Source;
 use super::tab::Tab;
@@ -22,27 +22,28 @@ use crate::core_bridge::{self, CoreEvent};
 use crate::state::UiState;
 use glint_core::shell::Mover;
 use glint_model::columns::{ColumnId, FolderKind, FolderPlace, folder_kind_of, in_order};
-use glint_model::entries::{FileEntry, Sort};
+use glint_model::entries::{FileEntry, Sort, ready_query};
 use glint_model::format::now_ms;
 use glint_model::grid::{GridRoom, TileSize};
 use glint_model::groups::GroupBy;
 use glint_model::location::{Location, Place};
 use glint_model::mosaic::Mosaic;
 use glint_model::paths::{into_text, same_path};
+use glint_model::plugins::{OfPlugin, Plugin};
 use glint_model::store::{FolderViewPatch, Settings, StartFolder};
 use gpui_kit::{App, AppContext as _, AsyncApp, Context, EventEmitter, Subscription, Task, WeakEntity};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Listings with more entries than this are sorted on a background thread rather than on the UI thread.
-const ROWS_IN_BACKGROUND: usize = 5_000;
+pub(super) const ROWS_IN_BACKGROUND: usize = 5_000;
 /// How long a flashed path stays highlighted.
 const FLASH_FOR: Duration = Duration::from_millis(1200);
 
-/// A folder of a closed tab: what its tab is made of when it comes back.
+/// A folder of a tab: what its tab is made of when it comes back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClosedFolder {
     /// The tab it had.
@@ -104,6 +105,11 @@ impl ClosedTab {
             pin: None,
             was,
         }
+    }
+
+    /// The id it had, or with several folders the first of them: it is told from the others by that.
+    pub(super) fn id(&self) -> Option<TabId> {
+        self.folders.first().map(|folder| folder.id)
     }
 }
 
@@ -263,7 +269,13 @@ pub struct Explorer {
     /// How the panes of the first list and the second (0 and 1) are laid out while neither shows a set.
     pub(super) beside: Mosaic<usize>,
     pub(super) drives: Arc<[Drive]>,
+    /// When the list in `drives` was asked for.
+    pub(super) drives_asked: Option<Instant>,
+    /// Waits for the drives that weren't quick enough for that list.
+    pub(super) late_drives: Option<Task<()>>,
     pub(super) known: Arc<[KnownFolder]>,
+    /// The plugins, for the pages that they add (`pages.rs`).
+    pub(super) plugins: Arc<[Plugin]>,
     /// The known folders being read since [`Explorer::read_ahead_for_start`], for [`Explorer::init_explorer`]
     /// to take.
     pub(super) known_reading: Option<super::source::Fut<Vec<KnownFolder>>>,
@@ -281,11 +293,15 @@ pub struct Explorer {
     pub(super) flashed: Arc<HashSet<PathBuf>>,
     pub(super) flash_task: Option<Task<()>>,
     pub(super) closed_tabs: Vec<ClosedTab>,
+    /// The tabs that a person went away from to another one, the last one last ([`Explorer::other_tabs`]).
+    pub(super) left_tabs: Vec<TabId>,
     /// Background tabs opened from one tab go after each other, as in a browser: (from, last opened).
     pub(super) opened_from: Option<(TabId, TabId)>,
     pub(super) tab_seq: u32,
     pub(super) memory: Memory,
     pub(super) watching: String,
+    /// While nobody sees the window: the folders that changed meanwhile ([`Explorer::set_seen`]).
+    unseen: Option<HashSet<String>>,
     pub(super) hinted: String,
     pub(super) hint_task: Option<Task<()>>,
     pub(super) reported_folder: String,
@@ -345,7 +361,10 @@ impl Explorer {
             arranged: Mosaic::of(0),
             beside: side_by_side(2),
             drives: Arc::from(Vec::new()),
+            drives_asked: None,
+            late_drives: None,
             known: Arc::from(Vec::new()),
+            plugins: Arc::from(Vec::new()),
             known_reading: None,
             gallery_sent: None,
             tile_setting: Prefs::one(cx, |settings| settings.tile_size),
@@ -356,10 +375,12 @@ impl Explorer {
             flashed: Arc::new(HashSet::new()),
             flash_task: None,
             closed_tabs: Vec::new(),
+            left_tabs: Vec::new(),
             opened_from: None,
             tab_seq: 1,
             memory: Memory::new(),
             watching: String::new(),
+            unseen: None,
             hinted: String::new(),
             hint_task: None,
             reported_folder: String::new(),
@@ -551,6 +572,14 @@ impl Explorer {
         &self.flashed
     }
 
+    /// Whether the item that the keyboard is on in `pane` is one of them: its view brings it into sight then, wherever it
+    /// was scrolled.
+    #[must_use]
+    pub fn flashes_focus(&self, pane: usize) -> bool {
+        let focus = self.pane_tab(pane).and_then(|tab| tab.selection.focus());
+        focus.is_some_and(|focus| self.flashed.contains(focus))
+    }
+
     /// Whether Ctrl+Shift+T has a tab to bring back.
     #[must_use]
     pub fn can_reopen_tab(&self) -> bool {
@@ -567,6 +596,9 @@ impl Explorer {
             && location.base_name().eq_ignore_ascii_case(id.name())
         {
             return crate::t!(id.name()).to_string();
+        }
+        if let Some(place) = location.plugin_place() {
+            return self.page_name(place);
         }
         tab_name(location, &self.drives)
     }
@@ -595,20 +627,21 @@ impl Explorer {
         }
     }
 
-    /// What a tab showed when an operation started, to tell whether a late completion still belongs to it: the
-    /// place and the search shown, if one was.
+    /// What a tab showed when an operation started, to tell whether a late completion still belongs to it.
     pub(super) fn seen(&self, tab: TabId) -> Option<Seen> {
         let t = self.tabs.get(&tab)?;
         Some(Seen {
             location: t.location.clone(),
             find: t.find.as_ref().map(|f| f.id),
+            filter: t.filter.clone(),
+            at: Instant::now(),
         })
     }
 
     /// Whether the tab still shows what it showed when [`Explorer::seen`] was taken. A re-read of the same folder
     /// (the watcher, F5, a download being written) leaves it showing the same thing: only another place, another
     /// search, or a navigation the person started (which shows as loading) counts as moving on.
-    pub(super) fn still_shows(&self, tab: TabId, seen: Option<Seen>) -> bool {
+    pub(super) fn still_shows(&self, tab: TabId, seen: Option<&Seen>) -> bool {
         let Some(seen) = seen else {
             return false;
         };
@@ -787,7 +820,7 @@ impl Explorer {
         };
         let find = tab.find.is_some();
         let per_folder = prefs.list.per_folder_views;
-        let kept = (per_folder && !tab.location.is_this_pc())
+        let kept = (per_folder && !tab.location.is_page())
             .then(|| self.memory.folder_view(&tab.location))
             .flatten();
         // The folder's own columns and sort (and list or grid), or, until it has its own, its kind's.
@@ -796,12 +829,11 @@ impl Explorer {
         let columns = if find || bin {
             vec![ColumnId::Modified, ColumnId::Size]
         } else {
-            let chosen: Vec<&str> = match own.and_then(|v| v.columns.as_ref()) {
-                Some(own) => own.iter().map(|c| c.as_str()).collect(),
-                None if per_folder => tab.kind.def().columns.iter().map(|c| c.as_str()).collect(),
-                None => prefs.list_columns.iter().map(|c| c.as_str()).collect(),
-            };
-            in_order(&chosen)
+            in_order(match own.and_then(|v| v.columns.as_ref()) {
+                Some(own) => own,
+                None if per_folder => tab.kind.def().columns,
+                None => &prefs.list_columns,
+            })
         };
         let sort = (!find && per_folder)
             .then(|| own.and_then(|v| v.sort).or_else(|| tab.kind.def().sort))
@@ -881,12 +913,20 @@ impl Explorer {
         let tab = self.tabs.get(&id)?;
         let held = self.held(tab);
         let (sort, group) = self.rows_order(tab);
+        let filter = match &tab.find {
+            // Close matches don't have the words as they were typed: the index chose them, and only other words narrow
+            // them.
+            Some(find) if find.caveats.fuzzy && !tab.narrows_results() => String::new(),
+            // A filter that is still being typed is none yet, as `Tab::narrows_results` reads the box.
+            Some(_) => ready_query(&tab.filter),
+            None => tab.filter.clone(),
+        };
         Some(RowSpec {
             sort,
             folders_first: held || prefs.list.folders_first,
             show_hidden: prefs.list.show_hidden,
             choosing: self.narrowed_to(),
-            filter: tab.filter.clone(),
+            filter,
             group,
             // A listing arrives sorted; a search's results are sorted here.
             presorted: tab.find.is_none(),
@@ -910,6 +950,10 @@ impl Explorer {
                 .clone()
                 .filter(|_| super::rows::reads_marks(&tab.filter, sort, group)),
             media: tab.media.clone().filter(|_| super::rows::reads_media(sort)),
+            cells: tab
+                .cells
+                .clone()
+                .filter(|cells| super::rows::reads_cells(sort) == Some(cells.column)),
         })
     }
 
@@ -948,6 +992,27 @@ impl Explorer {
         cx.notify();
     }
 
+    /// The plugin's column that the tab's rows are sorted by now, if they are by one.
+    #[must_use]
+    pub fn wants_row_cells(&self, id: TabId) -> Option<OfPlugin> {
+        let (sort, _) = self.rows_order(self.tabs.get(&id)?);
+        super::rows::reads_cells(sort)
+    }
+
+    /// Hands a tab what the plugin's column has for its entries that its sort is by (once it is read for every row). The
+    /// same map again changes nothing; another rebuilds the tab's rows (only if the sort reads it). `None` lets the map go.
+    pub fn set_row_cells(&mut self, id: TabId, cells: Option<RowCells>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        if tab.cells == cells {
+            return;
+        }
+        tab.cells = cells;
+        self.rebuild_rows(id, cx);
+        cx.notify();
+    }
+
     /// Hands a tab the marks of its entries (and this PC's labels), for the filter, sort and grouping that read them
     /// (once every row's marks are read). The same marks again change nothing; others rebuild the tab's rows (only if
     /// the rows read them). `None` lets the map go.
@@ -982,6 +1047,9 @@ impl Explorer {
             None => tab.shared_entries().unwrap_or_else(|| Arc::from(Vec::new())),
         };
         let of_this_place = tab.take_rows_to_place();
+        if !of_this_place {
+            tab.lost = None;
+        }
         if tab.rows_spec.as_ref() == Some(&spec) && tab.rows_source_is(&source) {
             return;
         }
@@ -991,7 +1059,7 @@ impl Explorer {
         let now = now_ms();
         let heavy = source.len() > ROWS_IN_BACKGROUND && !is_plain(&spec);
         if !heavy {
-            let building = std::time::Instant::now();
+            let building = Instant::now();
             let old = std::mem::replace(&mut tab.rows, build_rows(&source, &spec, now));
             crate::perf::note("rows built", crate::perf::ms(building));
             crate::perf::say(|| {
@@ -1056,13 +1124,40 @@ impl Explorer {
         }
     }
 
+    /// The window shows, or it is minimized or in the tray. While nobody sees it, a folder that changes isn't read;
+    /// each that did is read once when the window shows again, here and wherever else it is listed.
+    pub fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if !seen {
+            self.unseen.get_or_insert_default();
+        } else if let Some(changed) = self.unseen.take()
+            && let Some(events) = cx.try_global::<core_bridge::Core>().map(|core| core.events.clone())
+        {
+            events.update(cx, |_, cx| {
+                for folder in changed {
+                    cx.emit(CoreEvent::DirStale(folder));
+                }
+            });
+        }
+    }
+
+    /// Whether the window shows ([`Explorer::set_seen`]).
+    #[must_use]
+    pub fn is_seen(&self) -> bool {
+        self.unseen.is_none()
+    }
+
     /// A folder on screen changed on disk, the Gallery's dates were read, a search inside files found more, or the
     /// copy queue moved on.
     fn on_core_event(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
         match event {
             // What a search inside files found (`inside.rs`).
             CoreEvent::Search(search) => self.inside_heard(search, cx),
-            CoreEvent::DirChanged(folder) => self.reload_folder(folder, cx),
+            CoreEvent::DirChanged(folder) | CoreEvent::DirStale(folder) => match &mut self.unseen {
+                Some(changed) => {
+                    changed.insert(folder.clone());
+                }
+                None => self.reload_folder(folder, cx),
+            },
             CoreEvent::GalleryDated => {
                 let galleries: Vec<TabId> = self
                     .tabs
@@ -1131,5 +1226,10 @@ pub(crate) fn let_go_any<T: Send + 'static>(value: T, cx: &App) {
 #[derive(Clone)]
 pub(super) struct Seen {
     location: Location,
+    /// The search shown, if one was.
     find: Option<u64>,
+    /// What the list was filtered by.
+    pub filter: String,
+    /// When that was.
+    pub at: Instant,
 }

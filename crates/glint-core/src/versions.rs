@@ -155,6 +155,10 @@ impl Drop for Ended {
 pub async fn previous_versions(path: String) -> Result<Vec<Version>, Error> {
     spawn_blocking(move || {
         let path = crate::fsx::normalize_exact(&path)?;
+        // Of a mapped drive, the versions are on the server's own disks.
+        if crate::fsx::on_other_computer(&path) {
+            return Err(Error::NotOnADrive);
+        }
         let (drive, rest) = path
             .split_at_checked(2)
             .filter(|(drive, _)| drive.ends_with(':'))
@@ -210,9 +214,9 @@ pub struct Restored {
     pub at: PathBuf,
     /// It has the name it was asked for, as nothing was there or what was there is gone.
     pub own_name: bool,
-    /// What was in its place went to the Recycle Bin. False when nothing was there, or when Windows deleted it for
+    /// Where what was in its place is in the Recycle Bin. `None` when nothing was there, or when Windows deleted it for
     /// good, as on a drive with no Recycle Bin.
-    pub recycled: bool,
+    pub recycled: Option<PathBuf>,
 }
 
 /// Copies an item out of a shadow copy to `to`, beside what's there or in its place (see [`Restore`]).
@@ -261,7 +265,7 @@ fn restore(
         return Ok(Restored {
             own_name: false,
             at,
-            recycled: false,
+            recycled: None,
         });
     }
     // Nothing is there now, but something may be made there while the copy runs: the version is copied
@@ -271,7 +275,7 @@ fn restore(
         Ok(()) => Ok(Restored {
             own_name: true,
             at: target,
-            recycled: false,
+            recycled: None,
         }),
         Err(error) => {
             crate::crash::note(format_args!(
@@ -282,7 +286,7 @@ fn restore(
             Ok(Restored {
                 own_name: false,
                 at: beside,
-                recycled: false,
+                recycled: None,
             })
         }
     }
@@ -314,6 +318,7 @@ fn swap_in(
     let beside = copy_own(from, target, 1).map_err(Swap::Copy)?;
     // A preview handler may hold the item open. The window's previews know a path as text.
     let _freed = crate::host::previews::release(&[into_text(target)]);
+    let _unwatched = crate::watch::let_go_below(&[into_text(target)]);
     let performed = match recycle(target.to_path_buf()) {
         Ok(performed) => performed,
         Err(error) => {
@@ -323,8 +328,8 @@ fn swap_in(
     };
     // Windows says where the item went, or nothing when it deleted it for good (a drive with no Recycle Bin) or
     // skipped it, which only the item still there tells apart.
-    let recycled = performed.items.iter().any(|done| done.to.is_some());
-    if !recycled && std::fs::symlink_metadata(target).is_ok() {
+    let recycled = performed.items.into_iter().find_map(|done| done.to);
+    if recycled.is_none() && std::fs::symlink_metadata(target).is_ok() {
         discard(&beside);
         return Err(Swap::Kept);
     }
@@ -496,32 +501,32 @@ fn staged(text: &str, path: &Path) -> Result<PathBuf, Error> {
         .join(name))
 }
 
-/// Copy (paste, drag, the other pane) out of a shadow copy: each item into `dest`, under the next free
-/// name when the name's taken.
+/// Copy (paste, drag, the other pane) out of a shadow copy: each of `copies` to the path it goes with, or under the next
+/// free name when that is taken. An item without a name goes with none.
 ///
 /// # Errors
 ///
-/// When a source has no name or can't be copied. What was copied before that is kept in the error
+/// When an item has no name or can't be copied. What was copied before that is kept in the error
 /// ([`shell::Error::Incomplete`]).
-pub fn copy_out(sources: &[PathBuf], dest: &Path) -> Result<shell::Performed, shell::Error> {
+pub fn copy_out<'a>(
+    copies: impl IntoIterator<Item = (&'a Path, Option<PathBuf>)>,
+) -> Result<shell::Performed, shell::Error> {
     let mut items = Vec::new();
-    for source in sources {
-        let Some(name) = source.file_name() else {
+    for (source, target) in copies {
+        let Some(target) = target else {
             let error = shell::Error::NoName(source.display().to_string());
             return Err(shell::Error::incomplete(items, error));
         };
         // Under the next free name, made before the copy so nothing else can take it; a copy that fails
         // is removed rather than left part done.
-        match copy_own(source, &dest.join(name), 1) {
+        match copy_own(source, &target, 1) {
             Ok(target) => items.push(shell::Done {
-                from: source.clone(),
+                from: source.to_path_buf(),
                 to: Some(target),
             }),
             Err(error) => {
-                let error = shell::Error::CopyOut {
-                    name: name.display().to_string(),
-                    error,
-                };
+                let name = target.file_name().unwrap_or_default().display().to_string();
+                let error = shell::Error::CopyOut { name, error };
                 return Err(shell::Error::incomplete(items, error));
             }
         }
@@ -748,9 +753,10 @@ mod tests {
 
         // Neither item can be copied, so the folder isn't made.
         let dir = std::env::temp_dir().join(format!("glint-versions-none-{}", std::process::id()));
-        let copy = |source: &str| copy_out(&[PathBuf::from(source)], &dir).unwrap_err();
-        assert!(matches!(&copy(no_name), shell::Error::NoName(name) if name == no_name));
-        let missing = copy(&dir.join("missing.txt").to_string_lossy());
+        let unnamed = copy_out([(Path::new(no_name), None)]).unwrap_err();
+        assert!(matches!(&unnamed, shell::Error::NoName(name) if name == no_name));
+        let missing = dir.join("missing.txt");
+        let missing = copy_out([(missing.as_path(), Some(missing.clone()))]).unwrap_err();
         assert!(
             matches!(&missing, shell::Error::CopyOut { name, .. } if name == "missing.txt"),
             "{missing}"
@@ -852,7 +858,7 @@ mod tests {
             .open(from.join("b.txt"))
             .unwrap();
         let dest = dir.join("dest");
-        let error = copy_out(&[from], &dest).unwrap_err();
+        let error = copy_out([(from.as_path(), Some(dest.join("then")))]).unwrap_err();
         drop(held);
         assert!(matches!(error, shell::Error::CopyOut { .. }), "{error}");
         assert!(!dest.join("then").exists(), "{:?}", names(&dest));
@@ -860,7 +866,7 @@ mod tests {
     }
 
     /// A copy out that fails on a later item keeps the items it copied before: they are on disk, and the
-    /// error carries them so the window can show and undo them.
+    /// error carries them so the window can show and undo them. What had the name of one is left as it is.
     #[test]
     fn a_copy_out_that_fails_later_keeps_what_it_copied() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -872,7 +878,10 @@ mod tests {
         // Held with no sharing, so two.txt can't be read.
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&two).unwrap();
         let dest = dir.join("dest");
-        let error = copy_out(&[one.clone(), two], &dest).unwrap_err();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("one.txt"), "newer").unwrap();
+        let copies = [(&one, "one.txt"), (&two, "two.txt")].map(|(from, name)| (from.as_path(), Some(dest.join(name))));
+        let error = copy_out(copies).unwrap_err();
         drop(held);
         let shell::Error::Incomplete { done, error } = &error else {
             panic!("the error keeps what was copied: {error}");
@@ -880,8 +889,9 @@ mod tests {
         assert!(matches!(**error, shell::Error::CopyOut { .. }), "{error}");
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].from, one);
-        assert_eq!(done[0].to.as_deref(), Some(dest.join("one.txt").as_path()));
-        assert_eq!(std::fs::read_to_string(dest.join("one.txt")).unwrap(), "one");
+        assert_eq!(done[0].to.as_deref(), Some(dest.join("one (2).txt").as_path()));
+        assert_eq!(std::fs::read_to_string(dest.join("one (2).txt")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(dest.join("one.txt")).unwrap(), "newer");
         assert!(!dest.join("two.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1073,7 +1083,7 @@ mod tests {
             Restored {
                 at: target.clone(),
                 own_name: true,
-                recycled: true
+                recycled: Some(bin.join("report.txt"))
             }
         );
         assert_eq!(given, 1);
@@ -1097,7 +1107,7 @@ mod tests {
             Restored {
                 at: target.clone(),
                 own_name: true,
-                recycled: false
+                recycled: None
             }
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "then");
@@ -1116,7 +1126,7 @@ mod tests {
             Restored {
                 at: now.join("report (2).txt"),
                 own_name: false,
-                recycled: true
+                recycled: Some(dir.join("bin 2").join("report.txt"))
             }
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "another");
@@ -1141,7 +1151,7 @@ mod tests {
             Restored {
                 at: now.join("report (2).txt"),
                 own_name: false,
-                recycled: false
+                recycled: None
             }
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "now");
@@ -1154,7 +1164,7 @@ mod tests {
             Restored {
                 at: gone.clone(),
                 own_name: true,
-                recycled: false
+                recycled: None
             }
         );
         assert_eq!(std::fs::read_to_string(&gone).unwrap(), "then");

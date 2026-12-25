@@ -1,6 +1,6 @@
 //! How a folder tile and a drive tile are drawn, and what each does.
 
-use super::{DriveTile, FOLDER_GROUP, KnownTile, ThisPc, ThisPcEvent, model};
+use super::{DriveTile, FOLDER_GROUP, FolderCards, KnownTile, ThisPc, ThisPcEvent, model};
 use crate::explorer::DriveKind;
 use crate::kit::prelude::*;
 use crate::{t, theme};
@@ -12,7 +12,7 @@ impl ThisPc {
         &self,
         index: usize,
         tile: &KnownTile,
-        card: Pixels,
+        (cards, card): (FolderCards, Pixels),
         t: &theme::Tokens,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -36,15 +36,17 @@ impl ThisPc {
             .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
             .test_support()
             .track_focus(&tile.focus)
-            .focus(|style| style.border_color(ring))
+            .focus_visible(|style| style.border_color(ring))
             .flex()
             .items_center()
-            .gap(space(3.))
+            .map(|tile| match cards {
+                FolderCards::Wide => tile.gap(space(3.)).p(space(3.)),
+                FolderCards::Upright => tile.flex_col().gap(space(2.)).px(space(2.)).py(space(3.)),
+            })
             .w(card)
             .min_w_0()
             .flex_grow(0.)
             .flex_shrink(1.)
-            .p(space(3.))
             .rounded(theme::size::RADIUS_XL)
             .border_1()
             .border_color(t.stroke)
@@ -89,6 +91,7 @@ impl ThisPc {
             .child(
                 div()
                     .min_w_0()
+                    .max_w_full()
                     .truncate()
                     .text_size(theme::size::SM)
                     .font_weight(FontWeight::MEDIUM)
@@ -106,7 +109,7 @@ impl ThisPc {
                 .rounded(theme::size::RADIUS_SM)
                 .px(space(1.5))
                 .bg(t.warning.opacity(0.15))
-                .text_color(t.warning)
+                .text_color(theme::Tone::Amber.bar_text(t.dark))
                 .text_size(theme::size::XXS)
                 .tooltip(move |window, cx| tooltip(wsl_tip.clone(), window, cx))
                 .child(t!("Linux"))
@@ -295,7 +298,7 @@ impl ThisPc {
             .aria_description(tile.subtitle.clone())
             .test_support()
             .track_focus(&tile.focus)
-            .focus(|style| style.border_color(ring))
+            .focus_visible(|style| style.border_color(ring))
             .flex()
             .items_start()
             .gap(space(3.))
@@ -351,10 +354,10 @@ impl ThisPc {
                 .icon(IconName::Unplug)
                 .accessibility_label(label.clone())
                 .tooltip(label)
-                .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    Self::eject(&eject_path, eject_name.clone(), window, cx);
-                }))
+                    super::eject(&eject_path, eject_name.clone(), window, cx);
+                })
         });
         let (map, recent) = if tile.total > 0 {
             let map = Button::new(("this-pc-map", index))

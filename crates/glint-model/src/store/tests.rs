@@ -4,6 +4,7 @@ use crate::entries::SortKey;
 use crate::grid::TileSize;
 use crate::groups::GroupBy;
 use crate::paths::KnownId;
+use crate::style::{BarAt, HeadSize};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -229,18 +230,58 @@ fn fast_moves_stay_out_of_the_file_until_they_are_switched_off() {
 }
 
 #[test]
-fn what_the_list_the_tiles_quick_look_and_the_panes_show_is_kept_once_it_was_chosen() {
+fn a_double_click_that_goes_up_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.list.double_click_up);
+    assert!(!persisted_json(&state).unwrap().contains("doubleClickUp"));
+    state.settings.list.double_click_up = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""doubleClickUp":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn deleting_for_good_asks_and_is_saved_once_it_doesnt() {
+    let mut state = AppState::default();
+    assert!(state.settings.for_good.confirm);
+    assert!(!persisted_json(&state).unwrap().contains("confirmDeleteForGood"));
+    state.settings.for_good.confirm = false;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""confirmDeleteForGood":false"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn what_the_list_the_tiles_quick_look_the_panes_and_this_pc_show_is_kept_once_it_was_chosen() {
     let mut state = AppState::default();
     let json = persisted_json(&state).unwrap();
-    for key in ["tileNames", "listStripes", "quickLookPlays", "panePaths"] {
+    for key in [
+        "tileNames",
+        "listStripes",
+        "quickLookPlays",
+        "panePaths",
+        "thisPcFolders",
+    ] {
         assert!(!json.contains(key), "{key} in {json}");
     }
     let settings = &mut state.settings;
     (settings.grid.names, settings.list.stripes) = (false, true);
     (settings.quick_look.plays, settings.panes.paths) = (false, true);
+    settings.this_pc.folders = false;
     let json = persisted_json(&state).unwrap();
-    let kept = r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"panePaths":true,"#;
+    let kept = r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"panePaths":true,"thisPcFolders":false,"#;
     assert!(json.contains(kept), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn the_pins_are_a_list_and_kept_as_tiles_once_that_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.pinned.tiles);
+    assert!(!persisted_json(&state).unwrap().contains("pinnedTiles"));
+    state.settings.pinned.tiles = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""pinnedTiles":true"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -252,6 +293,64 @@ fn the_sidebars_cloud_drives_are_off_and_kept_once_they_were_chosen() {
     state.settings.clouds.in_sidebar = true;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""sidebarClouds":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn a_sidebar_that_opens_on_hover_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.rail.opens_on_hover);
+    assert!(!persisted_json(&state).unwrap().contains("sidebarOpensOnHover"));
+    state.settings.rail.opens_on_hover = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""sidebarOpensOnHover":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn what_is_hidden_of_the_window_is_kept_once_it_was_chosen_and_no_theme_changes_it() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("hide"));
+    assert_eq!(state.settings.head().size, HeadSize::Regular);
+    assert_eq!(state.settings.bar_at(), Some(BarAt::UnderFiles));
+    state.settings.hides = HiddenSettings {
+        head: true,
+        column_heads: true,
+        toolbar: true,
+    };
+    state.settings.style.head.size = HeadSize::Poster;
+    assert_eq!(state.settings.head().size, HeadSize::Hidden);
+    assert_eq!(state.settings.bar_at(), None);
+    let json = persisted_json(&state).unwrap();
+    let kept = r#""hideHead":true,"hideColumnHeads":true,"hideToolbar":true,"#;
+    assert!(json.contains(kept), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn the_types_with_windows_icons_are_kept_once_they_were_chosen() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("windowsIcon"));
+    let icons = &mut state.settings.windows_icons;
+    assert!(!icons.has("docx"), "no type has one until they are switched on");
+    icons.on = true;
+    assert!(icons.has("docx") && icons.has("zip"));
+    // Programs and shortcuts have icons of their own, and a name without an extension is of no type.
+    for none in ["exe", "scr", "lnk", "url", ""] {
+        assert!(!icons.has(none), "{none:?}");
+    }
+    let written = |text: &str| WindowsIcons::written(text).collect::<Vec<_>>();
+    // With the commas of Arabic and Chinese too.
+    assert_eq!(
+        written("docx، xlsx；zip、rar，7z"),
+        ["docx", "xlsx", "zip", "rar", "7z"]
+    );
+    icons.types = written(".docx, *.XLSX;zip  report.tar.gz,?,*.*, *");
+    assert_eq!(icons.types, ["docx", "xlsx", "zip", "gz"]);
+    assert!(icons.has("zip") && !icons.has("rar"));
+    let json = persisted_json(&state).unwrap();
+    let kept = r#""windowsIcons":true,"windowsIconTypes":["docx","xlsx","zip","gz"],"#;
+    assert!(json.contains(kept), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -278,15 +377,25 @@ fn the_previews_place_and_height_are_kept_once_they_were_chosen() {
 }
 
 #[test]
+fn the_sidebars_width_is_kept_once_it_was_dragged() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("sidebarWidth"));
+    state.settings.sidebar_width = Some(300.);
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""sidebarWidth":300.0"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn what_text_is_written_in_is_kept_once_it_was_chosen() {
     let mut state = AppState::default();
     let json = persisted_json(&state).unwrap();
     assert!(!json.contains("textWeight") && !json.contains(r#""font""#) && !json.contains("codeFont"));
     let s = &mut state.settings;
     (s.font_size, s.text_weight) = (FontSize::ExtraLarge, TextWeight::Semibold);
-    (s.font, s.code_font) = ("Georgia".into(), "Consolas".into());
+    (s.font, s.head_font, s.code_font) = ("Georgia".into(), "Impact".into(), "Consolas".into());
     let json = persisted_json(&state).unwrap();
-    let text = r#""fontSize":"extralarge","textWeight":"semibold","font":"Georgia","codeFont":"Consolas","#;
+    let text = r#""fontSize":"extralarge","textWeight":"semibold","font":"Georgia","headFont":"Impact","codeFont":"Consolas","#;
     assert!(json.contains(text), "{json}");
     assert_eq!(load_persisted(&json), state);
     // Each weight is heavier than the one before it, and none is more than bold.
@@ -335,6 +444,27 @@ fn notices_and_recent_tags_are_saved_and_loaded() {
     let odd = load_persisted(r#"{"state":{"recentTags":5,"notices":{"a":"b"}},"version":0}"#);
     assert_eq!(odd.recent_tags, Vec::<String>::new());
     assert_eq!(odd.notices.get("a").map(String::as_str), Some("b"));
+}
+
+#[test]
+fn allowed_plugins_are_written_only_once_there_are_any() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("allowedPlugins"));
+    let agreed = Agreed {
+        files: Some("a1".into()),
+        may: BTreeSet::from(["read:chosen".into()]),
+        in_making: false,
+    };
+    let made = Agreed {
+        in_making: true,
+        ..Agreed::default()
+    };
+    state.allowed_plugins.insert("mine".into(), made);
+    state.allowed_plugins.insert("picture-tools".into(), agreed);
+    let json = persisted_json(&state).unwrap();
+    let kept = r#""allowedPlugins":{"mine":{"inMaking":true},"picture-tools":{"files":"a1","may":["read:chosen"]}}"#;
+    assert!(json.contains(kept), "{json}");
+    assert_eq!(load_persisted(&json), state);
 }
 
 #[test]
@@ -423,6 +553,7 @@ fn optional_fields_round_trip_and_stay_out_when_unset() {
             tiles: None,
             sets: None,
         }],
+        closed: Vec::new(),
     });
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""columns":{"size":120.5}"#) && json.contains(r#""startFolder":"thispc""#));
@@ -612,6 +743,24 @@ fn a_pinned_share_takes_a_name_of_its_own_which_is_kept_and_goes_with_its_pin() 
     assert_eq!(s.pin_name(share), None);
     s.toggle_pin(share);
     assert_eq!(s.pin_name(share), None);
+}
+
+#[test]
+fn pins_that_come_together_are_added_once_each_and_go_together() {
+    let mut s = AppState::default();
+    let [work, photos, media] = ["D:\\Work", "D:\\Photos", r"\\nas\media"].map(place);
+    s.toggle_pin(&work);
+    // One that is pinned already is left as it is, also where its path is written another way, and so is a second one.
+    let added = s.pin_new([photos.clone(), place("d:\\work"), media.clone(), place("D:\\PHOTOS")]);
+    assert_eq!(added, [photos.clone(), media.clone()]);
+    assert_eq!(s.pinned, [work.clone(), photos.clone(), media]);
+    assert_eq!(s.pin_new([photos.clone()]), []);
+    // One that was unpinned since isn't pinned again.
+    s.toggle_pin(&photos);
+    for place in &added {
+        s.unpin(place);
+    }
+    assert_eq!(s.pinned, [work]);
 }
 
 #[test]
@@ -863,6 +1012,7 @@ fn layout(paths: &[&str], dual_split: Option<f64>) -> Workspace {
                     sets: None,
                 })
                 .collect(),
+            closed: Vec::new(),
         },
         dual_split,
         scrolls: vec![vec![Some(TabScroll {
@@ -1063,6 +1213,7 @@ fn paths_that_are_not_valid_unicode_are_saved_and_loaded_whole() {
             tiles: None,
             sets: None,
         }],
+        closed: Vec::new(),
     };
     s.session = Some(session.clone());
     s.save_workspace(
@@ -1105,4 +1256,42 @@ fn workspace_names_are_single_spaced_and_not_too_long() {
         clean_workspace_name(&"é".repeat(100)).chars().count(),
         LONGEST_WORKSPACE_NAME
     );
+}
+
+#[test]
+fn a_pinned_file_is_in_a_list_of_its_own_with_a_name_and_an_order_like_a_folders() {
+    use crate::sidebar::SidebarSection::QuickAccess;
+    let [work, paint, zip] =
+        [r"D:\Work", r"D:\paint.exe", r"D:\old.zip"].map(|p| Location::from_path(PathBuf::from(p)));
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).expect("json").contains("pinnedFiles"));
+    state.pin(&work, PinKind::Folder);
+    for file in [&paint, &zip, &zip] {
+        state.pin(file, PinKind::File);
+    }
+    // The archive is pinned once, whether as a file or as the folder it opens as.
+    state.pin(&zip, PinKind::Folder);
+    assert_eq!((state.pinned.len(), state.pinned_files.len()), (1, 2));
+    state.move_pin(&zip, &work);
+    assert_eq!(
+        state.pinned_files,
+        [paint.clone(), zip.clone()],
+        "a folder makes no room for it"
+    );
+    state.move_pin(&zip, &paint);
+    assert_eq!(state.pinned_files, [zip.clone(), paint.clone()]);
+    assert!(state.name_pin(&paint, "Paint"));
+    state.put_pin(&paint, QuickAccess, None);
+
+    // All of it is there in the next run.
+    let back = load_persisted(&persisted_json(&state).expect("json"));
+    assert_eq!((&back.pinned, &back.pinned_files), (&state.pinned, &state.pinned_files));
+    assert_eq!(
+        (back.pin_name(&paint), back.pin_section(&paint)),
+        (Some("Paint"), QuickAccess)
+    );
+
+    state.toggle_pin(&zip);
+    state.unpin(&paint);
+    assert!(state.pinned_files.is_empty() && state.pin_names.is_empty() && state.quick_pins.is_empty());
 }

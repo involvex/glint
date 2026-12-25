@@ -21,6 +21,7 @@ mod item;
 pub(crate) mod kinds;
 mod open;
 mod opening;
+pub(crate) mod plugins;
 pub mod quick;
 mod running;
 pub mod send_to;
@@ -42,6 +43,8 @@ mod tests_host;
 #[cfg(test)]
 mod tests_keys;
 #[cfg(test)]
+mod tests_plugins;
+#[cfg(test)]
 mod tests_quick;
 #[cfg(test)]
 mod tests_send_to;
@@ -53,27 +56,28 @@ mod view;
 mod windows;
 
 pub use data::{MenuData, Sources};
-pub(crate) use dropdown::Dropdown;
+pub(crate) use dropdown::{Dropdown, SAME_PRESS};
 pub use event::{CloudPin, CompressFormat, MenuEvent};
 pub use folder::{Connection, FolderCtx, FolderView, SidebarSeat, folder_menu};
+pub(crate) use folder::{can_reselect, reselect_label};
 pub use item::{ItemCtx, item_menu, shell_menu_fits};
 pub use kinds::on_disk;
 pub use open::{OpenMenu, Opens};
 pub use running::show_properties;
-pub use spec::{Choice, Command, Entry, Head, Node, Picked, Run, Task, Tone, key_text, visible_items};
+pub use spec::{Choice, Command, Entry, Glyph, Head, Node, Picked, Run, Task, Tone, key_text, visible_items};
 pub use view::{MenuView, MenuViewEvent};
 pub use windows::{ReadMenu, WindowsMenu};
 
 use crate::components::preview::Cover;
 use crate::core_bridge;
-use crate::explorer::try_explorer;
+use crate::explorer::{Tab, try_explorer};
 use crate::kit::prelude::*;
 use crate::{aware, i18n, t};
 use glint_model::aware::Probed;
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::paths::{base_name, into_text};
-use gpui_kit::{Anchor, anchored, deferred};
+use gpui_kit::{Anchor, StyledText, anchored, deferred};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -130,16 +134,8 @@ enum Awaited {
     Items(Vec<FileEntry>),
     /// The folder's own menu: the folder that is open, once its date has been read.
     Folder(Option<FileEntry>),
-}
-
-impl Awaited {
-    /// The items or the folder whose answers are waited for: none yet while the folder's date is being read.
-    fn entries(&self) -> Option<&[FileEntry]> {
-        match self {
-            Awaited::Items(chosen) => Some(chosen),
-            Awaited::Folder(folder) => folder.as_ref().map(std::slice::from_ref),
-        }
-    }
+    /// The menu of a folder that isn't the one shown, and where that is in the sidebar.
+    Place(Location, SidebarSeat),
 }
 
 /// What the head of the folder's own menu follows while the menu is open.
@@ -159,8 +155,11 @@ struct Waiting {
     pane: usize,
     what: Awaited,
     at: Point<Pixels>,
-    /// Hears Aware's answers, so the menu opens the moment everything it waits for is known.
-    _wake: Subscription,
+    /// Whether what lies around it is still being looked at ([`MenuData::around`]).
+    looks_around: bool,
+    /// Hears Aware's answers, so the menu opens the moment everything it waits for is known. Without this it waits for
+    /// none.
+    wake: Option<Subscription>,
 }
 
 /// The window's menu host, kept where the commands' island can ask it what it would suggest.
@@ -202,6 +201,18 @@ pub fn tooltip_under(text: SharedString, window: &mut Window, cx: &mut App) -> A
         return cx.new(|_| NoTooltip).into();
     }
     tooltip(text, window, cx)
+}
+
+/// The tooltip of something a menu opens over that has `text` on one `line`: [`tooltip_under`], and nothing where all of
+/// it is there to read.
+pub fn tooltip_if_cut(text: SharedString, line: &StyledText) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+    let drawn = line.layout().clone();
+    move |window, cx| {
+        if drawn.text() == text.as_ref() {
+            return cx.new(|_| NoTooltip).into();
+        }
+        tooltip_under(text.clone(), window, cx)
+    }
 }
 
 /// A tooltip that draws nothing.
@@ -332,6 +343,8 @@ pub struct MenuHost {
     opening: u64,
     /// A menu was asked for and waits its breath ([`LOOK_FIRST`]): it is as good as open to what is under it.
     waiting: Option<Waiting>,
+    /// Takes the plugins once others are found.
+    _plugins: Subscription,
     /// Tests: stands in for Windows' own menu, which can't be shown headless.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) shell_calls: std::rc::Rc<std::cell::RefCell<Vec<ShellCall>>>,
@@ -365,13 +378,20 @@ impl MenuHost {
 
     /// A host reading its lists from `sources` (tests give fakes).
     pub fn with_sources(sources: Sources, cx: &mut Context<Self>) -> Self {
+        let plugins = crate::plugins::known(cx);
         let mut host = MenuHost {
             open: None,
-            data: MenuData::default(),
+            data: MenuData {
+                plugins: plugins.read(cx).plugins().clone(),
+                ..MenuData::default()
+            },
             sources,
             read_at: None,
             opening: 0,
             waiting: None,
+            _plugins: cx.observe(&plugins, |host: &mut Self, plugins, cx| {
+                host.data.plugins = plugins.read(cx).plugins().clone();
+            }),
             #[cfg(any(test, feature = "test-support"))]
             shell_calls: std::rc::Rc::default(),
         };
@@ -424,8 +444,9 @@ impl MenuHost {
         }
     }
 
-    /// What the head needs besides the items and the answers: the time, and what the one file's checksums say.
-    fn extras(one: Option<&FileEntry>, cx: &App) -> head::Extras {
+    /// What the head needs besides the items and the answers: the time, what the one file's checksums say, and whether
+    /// `pane` lists the Gallery.
+    fn extras(one: Option<&FileEntry>, pane: usize, cx: &App) -> head::Extras {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
@@ -438,6 +459,9 @@ impl MenuHost {
         head::Extras {
             now: i64::try_from(now).unwrap_or(i64::MAX),
             checksum,
+            in_gallery: try_explorer(cx)
+                .and_then(|explorer| explorer.read(cx).pane_tab(pane))
+                .is_some_and(Tab::is_gallery),
         }
     }
 
@@ -450,6 +474,10 @@ impl MenuHost {
         }
         ctx.probed.clone_from(&probed);
         ctx.blocked = Self::blocked_of(chosen, cx);
+        ctx.comes_apart = match (chosen, try_explorer(cx)) {
+            ([only], Some(explorer)) if explorer.read(cx).can_take_out(only) => Some(only.clone()),
+            _ => None,
+        };
         // A marks file on this PC's disks offers to bring its marks in.
         let movable = chosen.iter().all(on_disk);
         let extra: Vec<Node> = match (chosen, movable) {
@@ -469,19 +497,32 @@ impl MenuHost {
             [only] => Some(only),
             _ => None,
         };
-        let head = || head::head_of(chosen, probed.as_ref(), &Self::extras(one, cx));
+        let head = || {
+            let head = head::head_of(chosen, probed.as_ref(), &Self::extras(one, ctx.pane, cx));
+            match one {
+                Some(one) => head.labeled(&one.path, cx),
+                None => head,
+            }
+        };
         Self::dressed(nodes, head, extra, cx)
     }
 
-    /// The folder's own menu, dressed: its name and how many items it shows in the head.
+    /// The own menu of `folder`, dressed: its name and how many items it shows in the head.
     fn folder_nodes(
         nodes: Vec<Node>,
+        folder: &Location,
         title: SharedString,
         items: Option<usize>,
         probed: Option<&Probed>,
         cx: &App,
     ) -> Vec<Node> {
-        let head = || head::folder_head_with(title, items, probed);
+        let head = || {
+            let head = head::folder_head_with(title, items, probed);
+            match folder {
+                Location::Disk(path) => head.labeled(path, cx),
+                Location::Archive { .. } | Location::Place(_) => head,
+            }
+        };
         Self::dressed(nodes, head, Vec::new(), cx)
     }
 
@@ -512,12 +553,18 @@ impl MenuHost {
                 .as_ref()
                 .and_then(|entry| aware::try_shared(cx)?.read(cx).probed(entry).cloned());
             let head = head::folder_head_with(folder.title.clone(), folder.items, probed.as_ref());
+            let head = head.labeled(Path::new(&folder.path), cx);
             open.view.update(cx, |view, cx| view.set_head(head, cx));
             return;
         }
         let [entry] = open.targets.as_slice() else { return };
         let probed = Self::probed_of(&open.targets, cx);
-        let head = head::head_of(&open.targets, probed.as_ref(), &Self::extras(Some(entry), cx));
+        let head = head::head_of(
+            &open.targets,
+            probed.as_ref(),
+            &Self::extras(Some(entry), open.pane, cx),
+        );
+        let head = head.labeled(&entry.path, cx);
         open.view.update(cx, |view, cx| view.set_head(head, cx));
     }
 

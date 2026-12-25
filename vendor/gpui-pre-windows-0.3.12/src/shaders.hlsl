@@ -6,7 +6,8 @@ cbuffer GlobalParams: register(b0) {
     float grayscale_enhanced_contrast;
     float subpixel_enhanced_contrast;
     uint is_bgr;
-    uint3 global_pad;
+    uint glass_is_slow;
+    uint2 global_pad;
 };
 
 cbuffer BatchParams: register(b1) {
@@ -1225,7 +1226,8 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    // Glint: whether the corners are those of the content mask.
+    uint rounds_mask;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -1271,7 +1273,11 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     float4 limits = tile_limits(sprite.tile);
     float2 tile_position = clamp(input.tile_position, limits.xy, limits.zw);
     float4 sample = t_sprite.Sample(s_sprite, tile_position);
-    float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    Bounds rounded = sprite.bounds;
+    if (sprite.rounds_mask != 0u) {
+        rounded = sprite.content_mask;
+    }
+    float distance = quad_sdf(input.position.xy, rounded, sprite.corner_radii);
 
     float4 color = sample;
     if (sprite.grayscale != 0u) {
@@ -1281,3 +1287,11 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= sprite.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Glint: glass
+**
+*/
+
+#include "glass.hlsl"

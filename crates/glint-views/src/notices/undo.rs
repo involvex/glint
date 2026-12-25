@@ -1,10 +1,11 @@
 //! What an Undo step is called in each sentence that names it: the notices once Ctrl+Z has taken it back or couldn't,
-//! the slow-work notice while it runs, and the Undo command of the menus, the palette and the batch rename dialog.
-//! Each kind of step has a whole sentence of its own in each, so a language words it as its grammar needs.
+//! the slow-work notice while it runs, the Undo command of the menus, the palette and the batch rename dialog, and what
+//! Ctrl+Y does again. Each kind of step has a whole sentence of its own in each, so a language words it as its grammar
+//! needs.
 
 use crate::explorer::UndoWhat;
 use crate::t;
-use glint_model::format::plural_sentence;
+use glint_model::format::{plural, plural_sentence};
 use gpui_kit::SharedString;
 
 /// The notice once Ctrl+Z has taken the step back: "Undid the move of 3 items".
@@ -73,6 +74,13 @@ pub fn undid(what: &UndoWhat) -> SharedString {
             plural_sentence(*n, "Undid the import of {n} item", "Undid the import of {n} items", &[]).into()
         }
         UndoWhat::ImportLabels => t!("Undid the import of labels"),
+        // For translators: {name} is a plugin's name here.
+        UndoWhat::Plugin { name, count } => SharedString::from(plural_sentence(
+            *count,
+            "Undid what “{name}” did with {n} item",
+            "Undid what “{name}” did with {n} items",
+            &[("name", name)],
+        )),
     }
 }
 
@@ -174,6 +182,13 @@ pub fn failed(what: &UndoWhat) -> SharedString {
         )
         .into(),
         UndoWhat::ImportLabels => t!("Couldn't undo the import of labels"),
+        // For translators: {name} is a plugin's name here.
+        UndoWhat::Plugin { name, count } => SharedString::from(plural_sentence(
+            *count,
+            "Couldn't undo what “{name}” did with {n} item",
+            "Couldn't undo what “{name}” did with {n} items",
+            &[("name", name)],
+        )),
     }
 }
 
@@ -275,6 +290,13 @@ pub fn undoing(what: &UndoWhat) -> SharedString {
         )
         .into(),
         UndoWhat::ImportLabels => t!("Undoing the import of labels…"),
+        // For translators: {name} is a plugin's name here.
+        UndoWhat::Plugin { name, count } => SharedString::from(plural_sentence(
+            *count,
+            "Undoing what “{name}” did with {n} item…",
+            "Undoing what “{name}” did with {n} items…",
+            &[("name", name)],
+        )),
     }
 }
 
@@ -329,6 +351,73 @@ pub fn command(what: &UndoWhat) -> SharedString {
             plural_sentence(*n, "Undo the import of {n} item", "Undo the import of {n} items", &[]).into()
         }
         UndoWhat::ImportLabels => t!("Undo the import of labels"),
+        // For translators: {name} is a plugin's name here.
+        UndoWhat::Plugin { name, count } => SharedString::from(plural_sentence(
+            *count,
+            "Undo what “{name}” did with {n} item",
+            "Undo what “{name}” did with {n} items",
+            &[("name", name)],
+        )),
+    }
+}
+
+/// What the step did, for Ctrl+Y to say what it did again, and for the Redo command to say what it would: "Moved 3
+/// items".
+#[must_use]
+pub fn done(what: &UndoWhat) -> SharedString {
+    match what {
+        UndoWhat::Copy(n) => t!("Copied {what}", what = plural(*n, "item")),
+        // For translators: {what} is a count of files and folders, as in "3 items".
+        UndoWhat::Move(n) => t!("Moved {what}", what = plural(*n, "item")),
+        UndoWhat::Sync(n) => t!("Synced {what}", what = plural(*n, "item")),
+        UndoWhat::Restore(n) => t!("Restored {what}", what = plural(*n, "item")),
+        UndoWhat::Delete(n) => t!("Moved {what} to the Recycle Bin", what = plural(*n, "item")),
+        UndoWhat::Rename(name) => t!("Renamed to “{name}”", name = name),
+        UndoWhat::Paste(name)
+        | UndoWhat::NewFolder(name)
+        | UndoWhat::NewFile(name)
+        | UndoWhat::Link(name)
+        | UndoWhat::Compress(name) => {
+            // For translators: {name} is the name of a new file or folder.
+            t!("Created “{name}”", name = name)
+        }
+        // For translators: {name} is the name of an archive, as in "photos.zip".
+        UndoWhat::Extract(name) => t!("Extracted “{name}”", name = name),
+        UndoWhat::ConvertToUtf8(n) => t!("Converted {files} to UTF-8", files = plural(*n, "file")),
+        // For translators: {what} is a count of files and folders, as in "3 items".
+        UndoWhat::BatchRename(n) => t!("Renamed {what}", what = plural(*n, "item")),
+        UndoWhat::Label(n) => plural_sentence(
+            *n,
+            "Changed the label of {n} item",
+            "Changed the label of {n} items",
+            &[],
+        )
+        .into(),
+        UndoWhat::Tags(n) => {
+            plural_sentence(*n, "Changed the tags of {n} item", "Changed the tags of {n} items", &[]).into()
+        }
+        UndoWhat::Comment(n) => plural_sentence(
+            *n,
+            "Changed the comment of {n} item",
+            "Changed the comment of {n} items",
+            &[],
+        )
+        .into(),
+        UndoWhat::Marks(n) | UndoWhat::Import(n) => plural_sentence(
+            *n,
+            "Changed the marks of {n} item",
+            "Changed the marks of {n} items",
+            &[],
+        )
+        .into(),
+        UndoWhat::ImportLabels => t!("Labels changed"),
+        // For translators: {name} is a plugin's name. Under the title "Done again", and after "Redo · " in a menu.
+        UndoWhat::Plugin { name, count } => SharedString::from(plural_sentence(
+            *count,
+            "What “{name}” did with {n} item",
+            "What “{name}” did with {n} items",
+            &[("name", name)],
+        )),
     }
 }
 
@@ -364,8 +453,40 @@ mod tests {
             (UndoWhat::Marks(2), "marks of 2 items"),
             (UndoWhat::Import(7), "import of 7 items"),
             (UndoWhat::ImportLabels, "import of labels"),
+            (
+                UndoWhat::Plugin {
+                    name: "فرز".into(),
+                    count: 2,
+                },
+                "what “فرز” did with 2 items",
+            ),
         ]
     }
+
+    /// What each of [`every_kind`] did.
+    const DONE: [&str; 21] = [
+        "Copied 2 items",
+        "Moved 1 item",
+        "Synced 3 items",
+        "Restored 2 items",
+        "Moved 4 items to the Recycle Bin",
+        "Renamed to “تقرير”",
+        "Created “صورة”",
+        "Created “مجلد”",
+        "Created “ملف”",
+        "Created “رابط”",
+        "Extracted “أرشيف”",
+        "Created “حزمة”",
+        "Converted 2 files to UTF-8",
+        "Renamed 5 items",
+        "Changed the label of 2 items",
+        "Changed the tags of 1 item",
+        "Changed the comment of 3 items",
+        "Changed the marks of 2 items",
+        "Changed the marks of 7 items",
+        "Labels changed",
+        "What “فرز” did with 2 items",
+    ];
 
     /// Whether `said` holds English that the pseudo-language would have changed: it accents each of these letters.
     fn has_english(said: &str) -> bool {
@@ -377,11 +498,14 @@ mod tests {
         let _guard = testing::lock();
         speaking(Language::En, || {
             for (what, called) in every_kind() {
-                assert_eq!(undid(&what).as_ref(), format!("Undid the {called}"));
-                assert_eq!(failed(&what).as_ref(), format!("Couldn't undo the {called}"));
-                assert_eq!(undoing(&what).as_ref(), format!("Undoing the {called}…"));
-                assert_eq!(command(&what).as_ref(), format!("Undo the {called}"));
+                let the = if called.starts_with("what ") { "" } else { "the " };
+                assert_eq!(undid(&what).as_ref(), format!("Undid {the}{called}"));
+                assert_eq!(failed(&what).as_ref(), format!("Couldn't undo {the}{called}"));
+                assert_eq!(undoing(&what).as_ref(), format!("Undoing {the}{called}…"));
+                assert_eq!(command(&what).as_ref(), format!("Undo {the}{called}"));
             }
+            let done: Vec<SharedString> = every_kind().iter().map(|(what, _)| done(what)).collect();
+            assert_eq!(done, DONE);
         });
     }
 
@@ -392,7 +516,7 @@ mod tests {
         let said: Vec<SharedString> = speaking(Language::Pseudo, || {
             every_kind()
                 .iter()
-                .flat_map(|(what, _)| [undid(what), failed(what), undoing(what), command(what)])
+                .flat_map(|(what, _)| [undid(what), failed(what), undoing(what), command(what), done(what)])
                 .collect()
         });
         for text in said {

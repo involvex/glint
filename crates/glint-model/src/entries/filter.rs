@@ -12,6 +12,7 @@ use crate::num::saturating_u64;
 use crate::paths::into_text;
 use chrono::{Local, NaiveDate, TimeDelta, TimeZone};
 use glint_query::{Day, Item, Kind, Prop, Query, Taken, TimeUnit, age_secs, clean_term, fold, parse};
+use glint_win::locale::decomposed;
 use regex::Regex;
 use std::cell::OnceCell;
 
@@ -54,6 +55,39 @@ pub fn has_filter_or_path(query: &str) -> bool {
 #[must_use]
 pub fn has_marks_filter(query: &str) -> bool {
     terms(query).iter().any(|t| is_marks_term(t))
+}
+
+/// A filter prefix whose value hasn't been typed yet ("ext:", "size:>"), as the search reads its keys.
+fn is_incomplete_filter(term: &str) -> bool {
+    let Some((key, value)) = term.split_once(':') else {
+        return false;
+    };
+    // A marks key (`label:`, `!has:`…) with nothing after it matches nothing yet. `tag:` alone stays as it was.
+    if is_marks_term(term) {
+        return value.is_empty() && !key.trim_start_matches('!').eq_ignore_ascii_case("tag");
+    }
+    // A key that takes a value: `file:` and `folder:` take none, so with one they aren't filters.
+    let takes_value = is_prop_term(term) || is_filter_term(&format!("{key}:1")) || key.eq_ignore_ascii_case("path");
+    takes_value && value.chars().all(|c| matches!(c, '<' | '>' | '='))
+}
+
+/// `query` as it was typed, its quotes and spaces too, without the terms that are `left_out`.
+#[must_use]
+pub fn typed_without(query: &str, left_out: fn(&str) -> bool) -> String {
+    let mut quoted = false;
+    // Cut where `terms` cuts; the space stays with the term before it.
+    let typed = query.split_inclusive(|c: char| {
+        quoted ^= c == '"';
+        c.is_whitespace() && !quoted
+    });
+    let kept: String = typed.filter(|term| !terms(term).iter().any(|t| left_out(t))).collect();
+    kept.trim().to_string()
+}
+
+/// The query to search as you type: the finished terms as they were typed. Empty when none is finished yet.
+#[must_use]
+pub fn ready_query(trimmed: &str) -> String {
+    typed_without(trimmed, is_incomplete_filter)
 }
 
 /// A test of what a file says.
@@ -161,9 +195,9 @@ fn midnight<Tz: TimeZone>(zone: &Tz, day: Day) -> Option<i64> {
 /// path, and a term with `*` or `?` is a glob.
 enum NameTerm {
     /// Part of the name.
-    Name(String),
+    Name(Part),
     /// Part of the path, with `\` between its parts.
-    Path(String),
+    Path(Part),
     /// A glob over the whole name.
     NameGlob(Regex),
     /// A glob over the path, which may start and end anywhere in it.
@@ -172,15 +206,36 @@ enum NameTerm {
     Unusable,
 }
 
+/// A text that is looked for in names.
+struct Part {
+    typed: String,
+    /// The same as a Mac writes it, in its archives and on its sticks, where that is another text. It looks the same.
+    apart: Option<String>,
+}
+
+impl Part {
+    fn new(typed: String) -> Part {
+        Part {
+            apart: decomposed(&typed),
+            typed,
+        }
+    }
+
+    fn is_in(&self, text: &str) -> bool {
+        text.contains(self.typed.as_str()) || self.apart.as_deref().is_some_and(|apart| text.contains(apart))
+    }
+}
+
 impl NameTerm {
     fn new(term: &str) -> NameTerm {
         let path = is_path_term(term);
         let text = fold(&clean_term(term));
         if !text.contains(['*', '?']) {
+            let part = Part::new(text);
             return if path {
-                NameTerm::Path(text)
+                NameTerm::Path(part)
             } else {
-                NameTerm::Name(text)
+                NameTerm::Name(part)
             };
         }
         let glob = if path {
@@ -198,8 +253,8 @@ impl NameTerm {
     fn matches(&self, e: &FileEntry, path: &OnceCell<String>) -> bool {
         let folded = || path.get_or_init(|| folded_path(e)).as_str();
         match self {
-            NameTerm::Name(part) => e.lower.contains(part.as_str()),
-            NameTerm::Path(part) => folded().contains(part.as_str()),
+            NameTerm::Name(part) => part.is_in(&e.lower),
+            NameTerm::Path(part) => part.is_in(folded()),
             NameTerm::NameGlob(re) => re.is_match(&e.lower),
             NameTerm::PathGlob(re) => re.is_match(folded()),
             NameTerm::Unusable => false,

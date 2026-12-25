@@ -12,8 +12,10 @@ use glint_model::custom::{CustomCommand, Kinds, Scope};
 use glint_model::entries::attr;
 use glint_model::location::{Location, Place};
 use glint_model::paths::into_text;
+use glint_model::plugins::Plugin;
 use glint_model::store::SavedSearch;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const HERE: &str = "C:\\work";
 
@@ -111,6 +113,42 @@ fn nothing_selected_offers_none_of_the_selection_commands() {
     }
 }
 
+#[test]
+fn the_commands_of_the_item_menu_are_there_for_the_selection() {
+    let listed = |inputs: &Inputs| -> Vec<&str> {
+        let commands = actions(inputs);
+        let ids = ["rename", "cut", "copy", "delete", "paste"];
+        ids.into_iter().filter(|id| find(&commands, id).is_some()).collect()
+    };
+    assert_eq!(listed(&with_selected(&[])), ["paste"]);
+    let mut one = with_selected(&["a.txt"]);
+    assert_eq!(listed(&one), ["rename", "cut", "copy", "delete", "paste"]);
+    assert_eq!(
+        listed(&with_selected(&["a.txt", "b.txt"])),
+        ["cut", "copy", "delete", "paste"],
+        "several are renamed by the batch rename"
+    );
+    one.listing.in_archive = true;
+    assert_eq!(listed(&one), ["copy"], "nothing in an archive changes");
+}
+
+#[test]
+fn copy_path_says_whose_path_it_copies() {
+    let label = |inputs: &Inputs| find(&actions(inputs), "copy-path").map(|row| row.label.to_string());
+    let of = |names: &[&str]| label(&with_selected(names)).expect("the row");
+    assert_eq!(of(&[]), "Copy this folder's path");
+    assert_eq!(of(&["a.txt"]), "Copy path");
+    assert_eq!(of(&["a.txt", "b.txt"]), "Copy paths");
+    // A search is no folder, but what it finds has a path.
+    let search = |names: &[&str]| {
+        let mut inputs = with_selected(names);
+        inputs.listing.finding = true;
+        label(&inputs)
+    };
+    assert_eq!(search(&[]), None);
+    assert_eq!(search(&["a.txt"]).as_deref(), Some("Copy path"));
+}
+
 /// What a server shares is opened, copied and looked at. Only the server itself adds a share, renames one or takes one
 /// away, so what would isn't offered.
 #[test]
@@ -152,6 +190,7 @@ fn a_servers_shares_are_offered_only_what_can_be_done_with_them() {
         "edit-tags",
         "edit-comment",
         "clear-marks",
+        "put-in-new-folder",
     ];
     let for_shares_too = [
         "explorer",
@@ -163,12 +202,12 @@ fn a_servers_shares_are_offered_only_what_can_be_done_with_them() {
     ];
     let share = selected(r"\\nas", "photos");
     assert_eq!(offered(&share, &for_a_folder), [false; 10]);
-    assert_eq!(offered(&share, &for_what_is_in_one), [false; 6]);
+    assert_eq!(offered(&share, &for_what_is_in_one), [false; 7]);
     assert_eq!(offered(&share, &for_shares_too), [true; 6]);
     // In a share everything is as on a disk.
     let in_it = selected(r"\\nas\photos", "2026");
     assert_eq!(offered(&in_it, &for_a_folder), [true; 10]);
-    assert_eq!(offered(&in_it, &for_what_is_in_one), [true; 6]);
+    assert_eq!(offered(&in_it, &for_what_is_in_one), [true; 7]);
     assert_eq!(offered(&in_it, &for_shares_too), [true; 6]);
     // With nothing selected Properties would be the server's, and Windows has none for it.
     let server = Inputs {
@@ -176,6 +215,49 @@ fn a_servers_shares_are_offered_only_what_can_be_done_with_them() {
         ..with_selected(&[])
     };
     assert_eq!(offered(&server, &["properties"]), [false]);
+}
+
+#[test]
+fn what_was_copied_goes_into_each_of_several_folders() {
+    let offered = |inputs: &Inputs| find(&actions(inputs), "paste-into-each").map(menu_event);
+    assert_eq!(offered(&with_selected(&["docs/"])), None);
+    assert_eq!(offered(&with_selected(&["docs/", "a.txt"])), None);
+    let mut two = with_selected(&["docs/", "src/"]);
+    let folders = ["docs", "src"].map(|name| folder(HERE, name).path).to_vec();
+    assert_eq!(offered(&two), Some(MenuEvent::PasteIntoEach { folders }));
+    two.listing.in_archive = true;
+    assert_eq!(offered(&two), None);
+}
+
+/// Both are offered where a new folder is.
+#[test]
+fn the_selection_goes_into_a_new_folder_and_everything_comes_out_of_one() {
+    let offered = |inputs: &Inputs| {
+        let commands = actions(inputs);
+        ["new-folder", "put-in-new-folder", "take-out"].map(|id| find(&commands, id).is_some())
+    };
+    assert_eq!(offered(&with_selected(&[])), [true, false, false]);
+    assert_eq!(offered(&with_selected(&["a.txt", "docs/"])), [true, true, false]);
+    let mut one = with_selected(&["docs/"]);
+    one.comes_apart = Some(folder(HERE, "docs"));
+    assert_eq!(offered(&one), [true; 3]);
+    let commands = actions(&one);
+    let gather = find(&commands, "put-in-new-folder").unwrap();
+    assert_eq!(gather.shortcut.as_deref(), Some("F7"));
+    let take_out = find(&commands, "take-out").unwrap();
+    assert_eq!(take_out.label.as_ref(), "Take everything out of “docs”");
+    let docs = folder(HERE, "docs");
+    assert_eq!(menu_event(take_out), MenuEvent::TakeOut { folder: docs });
+    let places: [fn(&mut Inputs); 3] = [
+        |inputs| inputs.listing.in_archive = true,
+        |inputs| inputs.listing.finding = true,
+        |inputs| inputs.closed.shut = true,
+    ];
+    for change in places {
+        let mut there = one.clone();
+        change(&mut there);
+        assert_eq!(offered(&there), [false; 3]);
+    }
 }
 
 #[test]
@@ -402,6 +484,64 @@ fn a_persons_command_is_found_by_its_label_and_has_its_icon() {
     assert_eq!(found[0].icon, IconName::Wrench);
 }
 
+/// The commands of plugins that `inputs` offer, each with the paths it runs on.
+fn of_plugins(inputs: &Inputs) -> Vec<(String, Vec<PathBuf>)> {
+    let commands = actions(inputs);
+    let offered = commands.iter().filter(|command| command.id.starts_with("plugin:"));
+    let asked = offered.map(|command| match menu_event(command) {
+        MenuEvent::PluginCommand {
+            plugin,
+            label,
+            title,
+            targets,
+        } => {
+            assert_eq!(command.id, format!("plugin:{plugin}:{label}"));
+            assert_eq!(command.label, title);
+            (label, targets.iter().map(|target| target.path.clone()).collect())
+        }
+        other => panic!("{} runs {other:?}", command.id),
+    });
+    asked.collect()
+}
+
+#[test]
+fn a_plugins_commands_are_for_the_selection_or_the_folder_and_found_by_the_plugins_name_too() {
+    let manifest = r#"{"name": "Picture tools", "commands": [
+        {"label": "Halve", "run": "halve.exe {paths}", "types": ["png"], "icon": "wrench"},
+        {"label": "Sort", "run": "sort.exe {paths}"}
+    ]}"#;
+    let plugin = Plugin::read("picture-tools", manifest).expect("a manifest without a fault");
+    let with = |names: &[&str]| Inputs {
+        plugins: Arc::new([plugin.clone()]),
+        ..with_selected(names)
+    };
+    let row = |label: &str, paths: &[&str]| (label.to_string(), paths.iter().map(PathBuf::from).collect::<Vec<_>>());
+    let (picture, words) = (path("a.png"), path("a.txt"));
+    assert_eq!(
+        of_plugins(&with(&["a.png"])),
+        [row("Halve", &[&picture]), row("Sort", &[&picture])]
+    );
+    assert_eq!(
+        of_plugins(&with(&["a.png", "a.txt"])),
+        [row("Sort", &[&picture, &words])]
+    );
+    assert_eq!(of_plugins(&with(&[])), [row("Sort", &[HERE])]);
+    let mut archive = with(&["a.png"]);
+    archive.listing.in_archive = true;
+    archive.chosen_entries[0].attrs |= attr::IN_ARCHIVE;
+    assert_eq!(of_plugins(&archive), []);
+
+    let offered = all(&with(&["a.png"]));
+    let found = rank(&offered, "picture tools");
+    let found: Vec<_> = found.iter().map(|command| command.label.as_ref()).collect();
+    assert!(found.contains(&"Halve") && found.contains(&"Sort"), "{found:?}");
+    let halve = find(&offered, "plugin:picture-tools:Halve").expect("it is offered");
+    assert_eq!(
+        (halve.icon, halve.detail.as_deref()),
+        (IconName::Wrench, Some("Picture tools"))
+    );
+}
+
 #[test]
 fn paste_as_link_is_listed_only_while_files_are_on_the_clipboard() {
     assert!(find(&actions(&with_selected(&[])), "paste-as-link").is_none());
@@ -502,15 +642,18 @@ fn one_selected_item_is_what_x_ray_names() {
 }
 
 #[test]
-fn history_comparing_and_undo_use_actions_when_they_have_them() {
+fn history_comparing_undo_and_redo_use_actions_when_they_have_them() {
     let none = actions(&with_selected(&[]));
-    assert!(find(&none, "compare-files").is_none() && find(&none, "undo").is_none());
+    for id in ["compare-files", "undo", "redo"] {
+        assert!(find(&none, id).is_none(), "{id}");
+    }
     let history = find(&none, "history").unwrap();
     let shows_history = keys::ShowHistory { query: String::new() };
     assert!(matches!(&history.run, Run::Action(make) if make().name() == gpui_kit::Action::name(&shows_history)));
     let mut inputs = with_selected(&["a.txt", "b.txt"]);
     inputs.pair = Some(((path("a.txt"), "a.txt".into()), (path("b.txt"), "b.txt".into())));
     inputs.undo = Some(crate::explorer::UndoWhat::Copy(2));
+    inputs.redo = Some(crate::explorer::UndoWhat::Move(3));
     let commands = actions(&inputs);
     let compare = find(&commands, "compare-files").unwrap();
     assert_eq!(compare.label.as_ref(), "Compare “a.txt” and “b.txt”");
@@ -518,6 +661,12 @@ fn history_comparing_and_undo_use_actions_when_they_have_them() {
     let undo = find(&commands, "undo").unwrap();
     assert_eq!(undo.label.as_ref(), "Undo the copy of 2 items");
     assert!(matches!(&undo.run, Run::Action(make) if make().name() == gpui_kit::Action::name(&keys::Undo)));
+    let redo = find(&commands, "redo").unwrap();
+    assert_eq!(
+        (redo.label.as_ref(), redo.detail.as_deref()),
+        ("Redo", Some("Moved 3 items"))
+    );
+    assert!(matches!(&redo.run, Run::Action(make) if make().name() == gpui_kit::Action::name(&keys::Redo)));
 }
 
 /// The batch rename's row says what `Explorer::batch_rename` opens with: one selected item is renamed with F2, so
@@ -533,6 +682,13 @@ fn batch_rename_names_the_selection_only_when_it_is_several_items() {
     assert_eq!(label(&[]).as_ref(), "Rename items in this folder");
     assert_eq!(label(&["a.txt"]).as_ref(), "Rename items in this folder");
     assert_eq!(label(&["a.txt", "b.txt"]).as_ref(), "Rename the selected items");
+    // In a search and the flat view there is no folder to rename the items of, but what is selected can be.
+    let in_search = |names: &[&str]| {
+        let mut inputs = with_selected(names);
+        inputs.listing.finding = true;
+        find(&actions(&inputs), "batch-rename").is_some()
+    };
+    assert!(!in_search(&["a.txt"]) && in_search(&["a.txt", "b.txt"]));
 }
 
 #[test]
@@ -596,6 +752,7 @@ fn add_to_basket_is_listed_for_a_selection_and_carries_its_paths() {
     let inputs = with_selected(&["a.txt", "b.txt"]);
     let commands = actions(&inputs);
     let command = find(&commands, "add-to-basket").expect("listed while something is selected");
+    assert_eq!(command.shortcut.as_deref(), Some("Ctrl+Shift+B"));
     assert_eq!(
         menu_event(command),
         MenuEvent::BasketAdd {

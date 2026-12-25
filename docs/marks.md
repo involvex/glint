@@ -24,7 +24,7 @@ Marking never changes a file's contents or its dates (Date modified, Date create
 | `glint.tags` | one tag a line (0.16's format and name) | 4 KB |
 | `glint.comment` | the comment: UTF-8, lines ended by `\n` | 64 KB |
 
-All three are plain text with no format around them, so a script needs no parser. Each is written alone: setting a label never rewrites a comment. Before anything is written Glint tidies it: a label is one trimmed line, tags are trimmed with one of each (in any case), a comment has `\n` line ends and no NUL characters, and a label or comment of only white space is no mark. Glint refuses, with words, more tags than fit in 4 KB and a comment over 64 KB; it never cuts one.
+All three are plain text with no format around them, so a script needs no parser. Each is written alone: setting a label never rewrites a comment. Before anything is written Glint tidies it: a label is one trimmed line, tags are trimmed with one of each (in any case), a comment has `\n` line ends and no NUL characters, and a label, a tag or a comment with nothing to see in it (white space, control characters, characters drawn as nothing) is no mark. Glint refuses, with words, more tags than fit in 4 KB and a comment over 64 KB; it never cuts one.
 
 The label is stored by its **name**, not a number (XYplorer stores a number, so renaming a label there changes what files say). A PC that has no label by that name still shows it, in a color worked out from the name, as it does for any tag.
 
@@ -57,7 +57,7 @@ A hidden file in the folder, JSON Lines, UTF-8, `\n` between lines, sorted by na
 - What comes from outside is data: at most 4 MB and 100,000 lines are read, a line that isn't JSON or is cut off is left out, and **a name with `\`, `/` or `..` in it is refused**, so a `.glint-marks` can only speak of its own folder. Nothing in it is run.
 - A line Glint leaves out is kept all the same: written back as it was, ahead of Glint's own lines, so another tool's line or a hand edit with a slip in it isn't lost. Glint changes the file only when it reads it whole: one past those caps, one that can't be read and one that isn't UTF-8 text are left as they are, and a change to their folder's marks is refused, with words.
 
-Glint's *Move* and *Rename* keep the lines with the names. Moving a folder takes its `.glint-marks` with it, as a file.
+Glint's *Move* and *Rename* keep the lines with the names. Moving a folder takes its `.glint-marks` with it, as a file. The copy queue takes each item's line instead: where a folder goes into one of its name, that one and what is in it keep theirs, and so does an item that stays behind. A file that replaces another has its own marks or none.
 
 ### The ledger
 

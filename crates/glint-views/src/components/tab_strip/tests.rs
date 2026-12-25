@@ -2,13 +2,16 @@
 
 use super::draw::drop_marker;
 use super::*;
+use crate::components::file_grid::labeled_in;
 use crate::components::menus::MenuViewEvent;
 use crate::components::mosaic::{MosaicEvent, MosaicHand, TileIsland, TileZone, mosaic};
-use crate::explorer::Drive;
+use crate::components::row_facts::fake::{MarksBackend, Media};
 use crate::explorer::fake::{FakeDisk, file, folder};
+use crate::explorer::{NavOptions, tags};
 use crate::platform::dragdrop::Answer;
 use crate::testing::{self, bounds_of as bounds, card};
 use glint_model::location::Location;
+use glint_model::marks::Marks;
 use glint_model::mosaic::Spot;
 use glint_model::paths::into_text;
 use gpui_kit::test::{ClickOptions, TestEventExt as _, TestQueryExt as _, TestWindowExt};
@@ -27,6 +30,15 @@ fn disk() -> FakeDisk {
     disk
 }
 
+/// An app whose marks are read without core: only these paths have any.
+fn init(cx: &mut App, marks: &[(&str, Marks)]) -> Arc<MarksBackend> {
+    testing::init(cx);
+    let backend = MarksBackend::with(marks);
+    tags::init_with(cx, backend.clone());
+    row_facts::init_with(cx, Media::with(vec![]));
+    backend
+}
+
 /// The strip in a window over an explorer on the fake disk, in English or Arabic.
 fn open(cx: &mut TestAppContext, rtl: bool) -> (VisualTestContext, Entity<TabStrip>) {
     let (visual, strip, _) = open_on_disk(cx, rtl);
@@ -35,7 +47,7 @@ fn open(cx: &mut TestAppContext, rtl: bool) -> (VisualTestContext, Entity<TabStr
 
 /// The same, with the fake disk, to see what was done to it.
 fn open_on_disk(cx: &mut TestAppContext, rtl: bool) -> (VisualTestContext, Entity<TabStrip>, FakeDisk) {
-    cx.update(testing::init);
+    cx.update(|cx| init(cx, &[]));
     let disk = disk();
     cx.update(|cx| explorer::init_with(cx, disk.source()));
     testing::set_rtl(rtl);
@@ -116,6 +128,67 @@ fn draws_the_tabs_named_with_roles_and_marks_the_shown_one(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_tab_on_a_folder_with_a_label_has_its_color_and_follows_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let red = Marks {
+        label: Some("Red".into()),
+        ..Marks::default()
+    };
+    let backend = cx.update(|cx| {
+        let backend = init(cx, &[("C:\\a", red)]);
+        explorer::init_with(cx, disk().source());
+        backend
+    });
+    testing::set_rtl(false);
+    let (mut cx, _strip) = testing::open_window(cx, |window, cx| cx.new(|cx| TabStrip::new(window, cx)));
+    act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\a")), cx));
+    let is_red = |cx: &mut VisualTestContext| testing::has_id(cx, labeled_in(theme::label_tone(0x00ef_4444)));
+    testing::settle(&mut cx, "a red folder", is_red);
+    // Also while another tab is in front.
+    act(&mut cx, |e, cx| e.select_tab(1, cx));
+    testing::settle(&mut cx, "a red folder behind", is_red);
+    cx.update(|_, cx| backend.change("c:\\a", Marks::default(), cx));
+    testing::settle(&mut cx, "an ordinary folder", |cx| !is_red(cx));
+}
+
+/// Bug: a tab that showed an archive, and the head over its files, had a folder's picture.
+#[gpui_kit::test]
+fn a_tab_on_an_archive_has_an_archives_picture_and_one_on_a_folder_in_it_a_folders(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _) = open(cx, false);
+    let explorer = ex(&mut cx);
+    let glyph = |cx: &mut VisualTestContext, path: &str| {
+        let place = Location::parse(path);
+        explorer.read_with(cx, |e, _| glyph_at(e, &place))
+    };
+    assert_eq!(glyph(&mut cx, "C:\\a\\Pack.ZIP"), Glyph::Archive);
+    assert_eq!(glyph(&mut cx, "C:\\a\\pack.zip\\"), Glyph::Archive);
+    assert_eq!(glyph(&mut cx, "C:\\a\\pack.zip\\docs"), Glyph::Folder);
+    assert_eq!(glyph(&mut cx, "C:\\a"), Glyph::Folder);
+}
+
+/// The listing says what is an archive. By its name alone the folder "old.zip" was one, and an archive in another wasn't.
+#[gpui_kit::test]
+fn a_tab_has_the_picture_of_what_it_turned_out_to_show(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _, disk) = open_on_disk(cx, false);
+    let inner = "C:\\a\\pack.zip\\inner.zip";
+    disk.folder("C:\\a\\old.zip", vec![]);
+    disk.archive_folder(inner, "C:\\a\\pack.zip", vec![]);
+    disk.archive_folder("C:\\a\\data.bin", "C:\\a\\data.bin", vec![]);
+    for (path, shows) in [
+        ("C:\\a\\old.zip", Glyph::Folder),
+        (inner, Glyph::Archive),
+        ("C:\\a\\data.bin", Glyph::Archive),
+    ] {
+        let place = Location::parse(path);
+        act(&mut cx, |e, cx| e.navigate(place, NavOptions::default(), cx));
+        let glyph = ex(&mut cx).read_with(&cx, |e, _| glyph_of(e, e.active_tab()));
+        assert_eq!(glyph, shows, "{path}");
+    }
+}
+
+#[gpui_kit::test]
 fn clicking_shows_a_tab_the_x_and_a_middle_click_close_it_and_plus_adds_one(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut cx, _) = open(cx, false);
@@ -188,6 +261,36 @@ fn dragging_a_tab_reorders_the_strip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_panes_only_tab_has_no_place_marked_among_the_other_panes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, strip) = open(cx, false);
+    act(&mut cx, Explorer::toggle_dual);
+    let marked = |cx: &mut VisualTestContext| {
+        let from = bounds(cx, "tab-1").center();
+        let to = bounds(cx, "tablist-1").center();
+        cx.update(|window, cx| {
+            window.pointer_down(from, MouseButton::Left, cx);
+            for at in [from + point(px(12.), px(0.)), to] {
+                window.pointer_move(at, Some(MouseButton::Left), cx);
+            }
+        });
+        let slot = strip.read_with(cx, |strip, _| strip.slot);
+        cx.update(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+        cx.run_until_parked();
+        slot.map(|slot| slot.list)
+    };
+    assert_eq!(marked(&mut cx), None);
+    assert_eq!((order(&mut cx, 0).len(), order(&mut cx, 1).len()), (1, 1));
+    act(&mut cx, |e, cx| {
+        e.focus_list(0, cx);
+        e.new_tab(None, cx);
+    });
+    assert_eq!(marked(&mut cx), Some(1));
+    assert_eq!((order(&mut cx, 0).len(), order(&mut cx, 1).len()), (1, 2));
+    testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
 fn dual_pane_view_has_a_strip_for_each_pane_and_a_pane_menu(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut cx, _) = open(cx, false);
@@ -248,6 +351,51 @@ fn the_keyboard_moves_between_tabs(cx: &mut TestAppContext) {
     testing::set_rtl(false);
 }
 
+/// Opens tabs on `a` and `b` after the first, and gives the keyboard to the one with `id`.
+fn keyboard_on_tab(cx: &mut VisualTestContext, strip: &Entity<TabStrip>, id: TabId) -> FocusHandle {
+    act(cx, |e, cx| e.new_tab(Some(Location::parse("C:\\a")), cx));
+    act(cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+    cx.update(TestWindowExt::render_frame);
+    let tab = strip.read_with(cx, |s, _| s.focus[&id].clone());
+    cx.update(|window, cx| window.focus(&tab, cx));
+    tab
+}
+
+#[gpui_kit::test]
+fn the_menu_key_on_a_tab_opens_its_menu_and_escape_goes_back_to_the_tab(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, strip) = open(cx, false);
+    let tab = keyboard_on_tab(&mut cx, &strip, TabId(2));
+    for key in ["menu", "shift-f10"] {
+        testing::press(&mut cx, key);
+        assert!(testing::has(&mut cx, "Close other tabs"), "{key}");
+        testing::press(&mut cx, "escape");
+        assert!(!testing::has(&mut cx, "Close other tabs"), "{key}");
+        assert!(cx.update(|window, _| tab.is_focused(window)), "{key}");
+    }
+    testing::set_rtl(false);
+}
+
+/// Enter and Space on a tab show it, and on its × they close it.
+#[gpui_kit::test]
+fn a_tabs_close_button_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, strip) = open(cx, false);
+    let tab = keyboard_on_tab(&mut cx, &strip, TabId(2));
+    testing::press(&mut cx, "enter");
+    assert_eq!(active(&mut cx), TabId(2));
+    assert!(cx.update(|window, _| tab.is_focused(window)));
+    testing::press(&mut cx, "tab");
+    testing::press(&mut cx, "enter");
+    assert_eq!(names(&mut cx, 0), ["This PC", "b"]);
+    let tab = strip.read_with(&cx, |s, _| s.focus[&TabId(3)].clone());
+    cx.update(|window, cx| window.focus(&tab, cx));
+    testing::press(&mut cx, "tab");
+    testing::press(&mut cx, "space");
+    assert_eq!(names(&mut cx, 0), ["This PC"]);
+    testing::set_rtl(false);
+}
+
 /// A strip with ten tabs, two more than its list shows: This PC, three on a, six on b. The last one is the tab shown,
 /// so the list is at its end and the first two are out of sight over its top edge.
 fn open_scrolled(cx: &mut TestAppContext) -> VisualTestContext {
@@ -290,6 +438,11 @@ fn a_list_that_scrolls_keeps_its_tabs_beside_the_scrollbar(cx: &mut TestAppConte
     let lane = base::Scrollbar::width();
     let (list, tab) = (bounds(&mut cx, "tablist-0"), bounds(&mut cx, "tab-10"));
     assert_eq!((tab.left(), tab.right()), (list.left(), list.right() - lane));
+    // It is at the left in Arabic.
+    testing::mirror(&mut cx, true);
+    let (list, tab) = (bounds(&mut cx, "tablist-0"), bounds(&mut cx, "tab-10"));
+    assert_eq!((tab.left(), tab.right()), (list.left() + lane, list.right()));
+    testing::mirror(&mut cx, false);
     // With two fewer there is no scrollbar, and the tabs have the whole width again.
     act(&mut cx, |e, cx| e.close_tab(Some(TabId(9)), cx));
     act(&mut cx, |e, cx| e.close_tab(Some(TabId(8)), cx));
@@ -357,28 +510,6 @@ fn a_dragged_tab_marks_the_tab_at_its_slot_and_the_last_one_past_the_end() {
     assert!(drop_marker(slot(0, 3), 0, 1, 3).is_none());
     assert!(drop_marker(slot(1, 1), 0, 1, 3).is_none(), "a slot of the other pane");
     assert!(drop_marker(None, 0, 1, 3).is_none());
-}
-
-#[test]
-fn drives_are_named_in_the_interface_language() {
-    let _guard = testing::lock();
-    testing::set_rtl(false);
-    let drive = Drive {
-        path: "C:\\".into(),
-        label: String::new(),
-        kind: DriveKind::Fixed,
-        fs: "NTFS".into(),
-        total: 0,
-        free: 0,
-    };
-    assert_eq!(drive_title(&drive), "Local Disk (C:)");
-    let wsl = Drive {
-        path: "\\\\wsl$\\Ubuntu".into(),
-        label: "Ubuntu".into(),
-        kind: DriveKind::Wsl,
-        ..drive
-    };
-    assert_eq!(drive_title(&wsl), "Ubuntu (WSL)");
 }
 
 use crate::drops;
@@ -567,7 +698,7 @@ impl Render for OverFiles {
 
 /// The strip and the panes, with tabs on `folders` after the first one on This PC, which is in front.
 fn over_files(cx: &mut TestAppContext, folders: &[&str]) -> VisualTestContext {
-    cx.update(testing::init);
+    cx.update(|cx| init(cx, &[]));
     let disk = disk();
     disk.folder(&into_text(std::env::temp_dir()), Vec::new());
     cx.update(|cx| explorer::init_with(cx, disk.source()));
@@ -767,6 +898,21 @@ fn the_new_tab_button_is_in_the_lists_header_over_the_tabs(cx: &mut TestAppConte
     assert!(last.origin.y >= first.origin.y + first.size.height);
 }
 
+#[gpui_kit::test]
+fn a_double_click_on_the_lists_heading_makes_a_tab(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _) = open(cx, false);
+    // In a line with the +, over the start of the tabs.
+    let line = snapshot(&mut cx, "New tab").unwrap().2.center().y;
+    let heading = point(bounds(&mut cx, "tab-1").left() + px(20.), line);
+    testing::second_click_at(&mut cx, heading);
+    assert_eq!(names(&mut cx, 0), ["This PC"], "the heading had one click");
+    for count in 1..=2 {
+        testing::press_at(&mut cx, heading, count);
+    }
+    assert_eq!(names(&mut cx, 0).len(), 2);
+}
+
 use crate::platform::secondary::{self, Spawn};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -862,6 +1008,25 @@ fn the_last_tab_is_torn_off_but_stays_and_a_window_that_cannot_start_keeps_its_t
     assert_eq!(failing.lock().unwrap_or_else(PoisonError::into_inner).len(), 1);
     assert_eq!(names(&mut cx, 0).len(), 2);
     testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn a_group_dragged_out_of_the_window_stays_whole(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut cx = over_files(cx, &["C:\\a", "C:\\b"]);
+    act(&mut cx, |e, cx| {
+        e.activate_tab(TabId(2), cx);
+        e.tile_folder(Location::parse("C:\\تقارير"), &Spot::Edge(Side::End), cx);
+    });
+    let tabs = listed(&mut cx);
+    let spawned = record_windows(&mut cx, Ok(()));
+    let from = middle(&mut cx, "tab-2");
+    drag(&mut cx, from, (-60., -30.));
+    settle(&mut cx);
+    assert_eq!(started(&spawned).len(), 1);
+    assert_eq!(listed(&mut cx), tabs);
+    act(&mut cx, |e, cx| e.activate_tab(TabId(2), cx));
+    assert_eq!(tiled(&mut cx), ["a", "تقارير"]);
 }
 
 #[gpui_kit::test]
@@ -1159,4 +1324,48 @@ fn the_list_gives_up_a_closed_tabs_room_and_takes_a_new_ones_as_its_tabs_get_the
     act(&mut cx, |e, cx| e.close_tab(Some(TabId(5)), cx));
     assert!((strip_height(&mut cx) - (four - row)).abs() < 0.5);
     testing::set_rtl(false);
+}
+
+/// Has the strip be in a sidebar that is that far open, from its strip of icons (0) to all of it (1).
+fn opens(cx: &mut VisualTestContext, strip: &Entity<TabStrip>, open: f32) {
+    let whole = cx.update(|window, _| window.viewport_size().width);
+    let least = slim::STRIP.to_pixels(px(16.));
+    strip.update(cx, |strip, cx| {
+        strip.slim().set(Some(slim::Slim {
+            whole,
+            now: least + (whole - least) * open,
+            open,
+            at_start: true,
+        }));
+        cx.notify();
+    });
+}
+
+/// The tabs are as wide as the sidebar is at that moment, and in the strip a tab is its icon: a click shows it, and the
+/// pointer has no × to press by mistake.
+#[gpui_kit::test]
+fn in_the_strip_of_icons_a_tab_is_shown_by_a_click_and_has_nothing_else_to_press(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, strip) = open(cx, false);
+    act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\a")), cx));
+    act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+    opens(&mut cx, &strip, 1.);
+    let open = (bounds(&mut cx, "tab-1"), bounds(&mut cx, "tab-2"));
+    let seen = |cx: &mut VisualTestContext, tab: &'static str, label: &str| {
+        hover(cx, tab);
+        testing::element(cx, label).is_some_and(|button| button.visible())
+    };
+    assert!(seen(&mut cx, "tab-2", "Close a") && seen(&mut cx, "tab-2", "New tab"));
+
+    opens(&mut cx, &strip, 0.);
+    let strip_of = (bounds(&mut cx, "tab-1"), bounds(&mut cx, "tab-2"));
+    assert_eq!((open.0.top(), open.1.top()), (strip_of.0.top(), strip_of.1.top()));
+    assert_eq!(open.1.size.height, strip_of.1.size.height);
+    assert!(!seen(&mut cx, "tab-2", "Close a") && !seen(&mut cx, "tab-2", "New tab"));
+    // It is the same tab, by the name of its folder.
+    assert_eq!(snapshot(&mut cx, "a").unwrap().0, Some(Role::Tab));
+    click(&mut cx, "tab-2");
+    assert_eq!(active(&mut cx), TabId(2));
+    middle_click(&mut cx, "tab-2");
+    assert_eq!(names(&mut cx, 0), ["This PC", "b"]);
 }

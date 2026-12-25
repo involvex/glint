@@ -20,6 +20,7 @@ mod tests;
 mod tests_aware;
 
 use crate::components::file_grid::thumbnail::{self, Thumbnails};
+use crate::components::shortened::width_at;
 use crate::explorer::{self, Explorer};
 use crate::kit::prelude::*;
 use crate::{clipboard, i18n, t, theme};
@@ -30,7 +31,7 @@ use index::{Index, IndexModel, Volume};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use summary::{Summary, Thumbs, stages, thumbs_stage};
+use summary::{Summary, Thumbs, Work, stages, thumbs_line, thumbs_stage};
 
 /// The bar's height: the dock's, at the foot of the sheet (the commands' island sits over its middle).
 pub const HEIGHT: Pixels = px(52.);
@@ -53,7 +54,7 @@ pub use chips::Insight;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusBarEvent {
     /// The chip at the dock's end was pressed: the window shows what it points at (Recent changes for
-    /// `Changing`, Disk usage for `NearlyFull`).
+    /// `Changing`, the files themselves for `Since`, Disk usage for `NearlyFull`).
     Insight(Insight),
 }
 
@@ -233,7 +234,14 @@ impl StatusBar {
             let explorer = self.explorer.read(cx);
             let tab = explorer.active_tab();
             let sizes = tab.and_then(|tab| explorer.size_run(&tab.location));
-            Summary::of_counted(tab, explorer.drives().len(), sizes, &mut self.counted)
+            let mut summary = Summary::of_counted(tab, explorer.drives().len(), sizes, &mut self.counted);
+            let page = tab
+                .and_then(explorer::Tab::plugin_place)
+                .and_then(|place| explorer.page_at(place));
+            if let Some((plugin, _)) = page {
+                summary.page_of = Some(SharedString::new(plugin.title()));
+            }
+            summary
         };
         // A folder shown (a new tab, a new place, a new time to screen) is news; a selection is not.
         if summary.tab != self.summary.tab || summary.shown_in.to_bits() != self.summary.shown_in.to_bits() {
@@ -466,16 +474,33 @@ impl Room {
     }
 }
 
+/// How much the bar's end says of how the folder was read. What comes last goes first where there is little room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Told {
+    /// Nothing: its picture alone.
+    Nothing,
+    /// How long it was until the folder was shown.
+    Shown,
+    /// And how it was read.
+    Read,
+    /// And how the thumbnails came.
+    Thumbs,
+    /// And how its sizes were measured.
+    Sized,
+}
+
 /// The window's width, as the widths the bar drops words at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Wide {
     room: Room,
     /// The bar's ends are beside the commands' island: what acts on the selection is there, not here.
     docked: bool,
-    /// The end has room for how the folder was read ("shown in 33 ms") whole: under it, its picture alone.
-    work: bool,
+    /// What the end has room for of how the folder was read, each part whole.
+    told: Told,
     /// The start has room for words at all.
     words: bool,
+    /// It has room on one line for what the folder has, what is selected and what that weighs.
+    sentence: bool,
     /// How wide each end is beside the island, in pixels: words longer than it end in an ellipsis. Zero when
     /// the bar is not in the dock.
     side: f32,
@@ -489,15 +514,18 @@ impl Wide {
 
     /// What fits at one end of the dock, `side` pixels wide: the counts from 3.5 rem (under it, no words: a cut
     /// word says less than none), how the folder was read in short from 8, X-Ray and the index's progress
-    /// from 13, the whole sentence on one line from 15, how its sizes were measured from 28.
+    /// from 13, how the thumbnails came from 15, the whole sentence of a selection on one line from 24 (it is half as long
+    /// again in German as in English), how the folder's sizes were measured from 28.
     fn beside(side: f32, window: &Window) -> Self {
         let rem = f32::from(window.rem_size());
         let at = |rems: f32| side >= rem * rems;
+        let room = Room::widest([6., 13., 15., 28.], at);
         Wide {
-            room: Room::widest([6., 13., 15., 28.], at),
+            room,
             docked: true,
-            work: at(8.),
+            told: if at(8.) { Self::tells(room) } else { Told::Nothing },
             words: at(3.5),
+            sentence: at(24.),
             side,
         }
     }
@@ -506,12 +534,67 @@ impl Wide {
         let width = window.viewport_size().width;
         let rem = window.rem_size();
         let at = |rems: f32| width >= rem * rems;
+        let room = Room::widest([TWO_XS, MEDIUM, LARGE, EXTRA_LARGE], at);
         Wide {
-            room: Room::widest([TWO_XS, MEDIUM, LARGE, EXTRA_LARGE], at),
+            room,
             docked: false,
-            work: true,
+            told: Self::tells(room),
             words: true,
+            sentence: true,
             side: 0.,
+        }
+    }
+
+    /// What is said at most of how the folder was read where there is so much `room`.
+    const fn tells(room: Room) -> Told {
+        match room {
+            Room::ExtraLarge => Told::Sized,
+            Room::Large => Told::Thumbs,
+            _ => Told::Shown,
+        }
+    }
+
+    /// This, saying no more of `work` and of `thumbs` than the end has room for beside the island: how wide words are is for
+    /// their font to say, and a theme can have a wide one. The end says something else too where there are `news`.
+    fn with_room_for(self, work: &Work, thumbs: Option<&Thumbs>, news: bool, window: &Window) -> Self {
+        /// How wide the button is without its words, what sets two of them apart, and the news, in rem.
+        const BUTTON: f32 = 1.75;
+        const APART: f32 = 0.625;
+        const NEWS: f32 = 9.;
+        let (Work::Archive { lead, shown, .. } | Work::Index { lead, shown, .. } | Work::Disk { lead, shown, .. }) =
+            work
+        else {
+            return self;
+        };
+        if !self.docked {
+            return self;
+        }
+        let sized = if let Work::Disk { sized, .. } = work {
+            sized.as_ref()
+        } else {
+            None
+        };
+        let wide = |words: &SharedString| f32::from(width_at(theme::size::XS, words, window));
+        let rem = f32::from(window.rem_size());
+        let thumbs = thumbs.map(thumbs_line);
+        let parts = [
+            (Told::Shown, Some(shown)),
+            (Told::Read, Some(lead)),
+            (Told::Thumbs, thumbs.as_ref()),
+            (Told::Sized, sized),
+        ];
+        let mut taken = rem * if news { BUTTON + NEWS } else { BUTTON };
+        let mut told = Told::Nothing;
+        for (part, words) in parts {
+            taken += words.map_or(0., |words| wide(words) + rem * APART);
+            if taken > self.side {
+                break;
+            }
+            told = part;
+        }
+        Wide {
+            told: self.told.min(told),
+            ..self
         }
     }
 }
@@ -662,9 +745,11 @@ impl Render for StatusBar {
         let thumbs = self.thumbs_here(cx);
         // What is known about the selection, and the numbers' rolls from what was drawn before.
         let deep = self.deep(cx);
-        let size_roll = self.rolled_size.step(deep.bytes);
-        let inside_roll = self.rolled_inside.step(deep.inside);
+        let rolls = (self.rolled_size.step(deep.bytes), self.rolled_inside.step(deep.inside));
         let insight = self.insight(cx);
+        let frozen = |tab| self.explorer.read(cx).frozen_info(tab).is_some();
+        let news = insight.is_some() || self.summary.tab.is_some_and(frozen);
+        let wide = wide.with_room_for(&Work::of(&self.summary), thumbs.as_ref(), news, window);
         // What is selected, on a line of its own beside the island, stands half a line lower when nothing is
         // under it. A folder's size comes there a moment after the folder is selected: the line's room is kept
         // for that moment, so nothing moves. When the room is given up, or a line comes later still, what is
@@ -680,7 +765,7 @@ impl Render for StatusBar {
         let left = Self::left(
             s,
             &deep,
-            (size_roll, inside_roll),
+            Self::rolling(s, &deep, rolls, wide, window),
             wide,
             Line { kept, lift: sunk },
             &t,
@@ -731,7 +816,9 @@ impl Render for StatusBar {
             // The dock at the foot of the sheet: the counts at its start, the work at its end, and the commands'
             // island over its middle (the window puts it there).
             .w_full()
-            .h(HEIGHT)
+            // The dock is lower where the commands are over the files, and the bar is as high as it.
+            .h_full()
+            .max_h(HEIGHT)
             .px(space(4.))
             .gap(space(1.5))
             .items_center()

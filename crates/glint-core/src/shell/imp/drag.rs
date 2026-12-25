@@ -1,5 +1,5 @@
 //! Dragging files out: the drag loop Windows runs, and the picture that follows the pointer (the first item's
-//! thumbnail or icon on a card, with a count when there are several).
+//! thumbnail or icon on a card, with a count when there are several). Also dropping them on a program.
 
 use super::super::{DragOutcome, Error};
 use glint_model::num::{nearest_f32, saturating_u8};
@@ -25,6 +25,10 @@ pub(crate) fn start_drag(owner: isize, paths: &[PathBuf], allowed: DropEffect) -
     if let Some(picture) = paths.first().and_then(|first| drag_picture(first, paths.len())) {
         data.show_picture(&picture);
     }
+    // Making the data takes its time on a slow drive, and the button may be up by now.
+    if !input::primary_button_down() {
+        return Ok(DragOutcome::Released);
+    }
     let effect = data.drag(Some(Hwnd::from_raw(owner)), allowed)?;
     Ok(if effect.contains(DropEffect::MOVE) {
         DragOutcome::Moved
@@ -35,6 +39,17 @@ pub(crate) fn start_drag(owner: isize, paths: &[PathBuf], allowed: DropEffect) -
     } else {
         DragOutcome::NoEffect
     })
+}
+
+/// Drops `files` on `target`, for [`super::super::drop_on`]. The calling thread has OLE and lasts.
+///
+/// # Errors
+///
+/// When the shell can't find an item, or `target` doesn't take the files.
+pub(crate) fn drop_on(target: &Path, files: &[PathBuf]) -> Result<(), Error> {
+    let data = DataObject::of(&ShellItems::from_paths(files)?)?;
+    data.drop_on(&ShellItems::from_paths(&[target.to_path_buf()])?)?;
+    Ok(())
 }
 
 /// A Windows 11-style translucent drag preview card, 96 pixels square: the first item's cached thumbnail or icon, a

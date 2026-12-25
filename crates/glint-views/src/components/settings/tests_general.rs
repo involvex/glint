@@ -53,6 +53,36 @@ fn a_dependent_switch_is_disabled_until_what_it_needs_is_on(cx: &mut TestAppCont
     visual.update(|_, cx| state::update(cx, |s| s.startup.start_with_windows = true));
 }
 
+/// A sidebar that expands on hover has no tiles and no preview in it. What the settings for those were is kept for a sidebar
+/// that stays open.
+#[gpui_kit::test]
+fn the_sidebar_expands_on_hover_by_a_switch_and_what_that_overrules_waits(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    go_to(&mut visual, "files");
+    let (switch, tiles) = (
+        "settings-switch-sidebar-opens-on-hover",
+        "settings-switch-sidebar-tiles",
+    );
+    reveal(&mut visual, &view, switch);
+    let before = settings(&mut visual);
+    assert!(!before.rail.opens_on_hover, "it is off until it is asked for");
+    assert_eq!(disabled(&mut visual, tiles), Some(false));
+    assert!(files::where_the_preview_is(&before).contains("under the folders"));
+    click(&mut visual, switch);
+    let after = settings(&mut visual);
+    assert!(after.rail.opens_on_hover);
+    assert_eq!(disabled(&mut visual, tiles), Some(true));
+    assert!(files::where_the_preview_is(&after).contains("Beside the files"));
+    assert_eq!(
+        (after.sidebar.sidebar_tiles, after.preview_place),
+        (before.sidebar.sidebar_tiles, before.preview_place)
+    );
+    click(&mut visual, switch);
+    assert_eq!(settings(&mut visual), before);
+}
+
 /// Nothing on the PC starts a portable copy: Start with Windows shows off, whatever its settings came with, and says why.
 #[gpui_kit::test]
 fn a_portable_copy_cant_start_with_windows(cx: &mut TestAppContext) {
@@ -110,6 +140,24 @@ fn the_sidebars_row_closes_settings_and_asks_for_the_edit(cx: &mut TestAppContex
     });
     go_to(&mut visual, "files");
     click(&mut visual, "settings-button-edit-sidebar");
+    assert!(asked.get());
+    testing::settle_notifications(&mut visual);
+    assert!(!has(&mut visual, "Settings sections"), "the dialog has closed");
+}
+
+#[gpui_kit::test]
+fn the_row_of_file_explorers_pins_closes_settings_and_asks_for_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let hears = asked.clone();
+    visual.update(|_, cx| {
+        cx.on_action(move |_: &crate::actions::AddExplorersPins, _| hears.set(true));
+    });
+    go_to(&mut visual, "files");
+    reveal(&mut visual, &view, "settings-button-explorers-pins");
+    click(&mut visual, "settings-button-explorers-pins");
     assert!(asked.get());
     testing::settle_notifications(&mut visual);
     assert!(!has(&mut visual, "Settings sections"), "the dialog has closed");
@@ -266,6 +314,31 @@ fn patterns_are_added_trimmed_once_and_taken_out_with_their_cross(cx: &mut TestA
     assert!(has(&mut visual, "Stop excluding مجلد_قديم"));
 }
 
+/// Issue #117.
+#[gpui_kit::test]
+fn the_types_with_windows_icons_are_there_with_their_switch_and_can_be_typed_in_one_go(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    go_to(&mut visual, "file-icons");
+    let every_type = "None: every type has Windows' icon.";
+    assert!(!settings(&mut visual).windows_icons.on && !has(&mut visual, every_type));
+    click(&mut visual, "settings-switch-windows-icons");
+    assert!(settings(&mut visual).windows_icons.on && has(&mut visual, every_type));
+    let editor = visual.update(|_, cx| view.read(cx).icon_types.clone());
+    let input = visual.update(|_, cx| editor.read(cx).input().clone());
+    type_into(&mut visual, &input, " .DOCX, *.xlsx; zip docx ");
+    click(&mut visual, "settings-button-icon-types-add");
+    assert_eq!(settings(&mut visual).windows_icons.types, ["docx", "xlsx", "zip"]);
+    assert!(has(&mut visual, "Remove xlsx"));
+    click(&mut visual, "settings-chip-icon-types-1");
+    assert_eq!(settings(&mut visual).windows_icons.types, ["docx", "zip"]);
+    // They are kept while the switch is off.
+    click(&mut visual, "settings-switch-windows-icons");
+    assert!(!has(&mut visual, "Remove zip"));
+    assert_eq!(settings(&mut visual).windows_icons.types, ["docx", "zip"]);
+}
+
 #[gpui_kit::test]
 fn the_text_search_presets_toggle_their_patterns_and_remove_all_empties_the_list(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -285,6 +358,30 @@ fn the_text_search_presets_toggle_their_patterns_and_remove_all_empties_the_list
     click(&mut visual, "settings-button-exclusions-remove-all");
     assert_eq!(settings(&mut visual).exclusions, Vec::<String>::new());
     assert!(has(&mut visual, "Nothing is excluded."));
+    // Bug: "*.pdf", which is in no preset, and what a person had typed were gone for good. Undo is in the button's place,
+    // so the keyboard is on it.
+    assert_eq!(role_of(&mut visual, "Undo"), Some(Role::Button));
+    click(&mut visual, "settings-button-exclusions-remove-all");
+    assert_eq!(settings(&mut visual).exclusions, skipped);
+    // It is of the last step: what is put in an emptied list isn't taken out by it.
+    click(&mut visual, "settings-button-exclusions-remove-all");
+    click(&mut visual, "settings-preset-archives");
+    assert_eq!(role_of(&mut visual, "Undo"), None);
+    assert_eq!(role_of(&mut visual, "Remove all"), Some(Role::Button));
+    // Bug: once those were out again, Undo was back, and put in what had been taken out long before.
+    click(&mut visual, "settings-preset-archives");
+    assert_eq!(settings(&mut visual).exclusions, Vec::<String>::new());
+    assert_eq!(role_of(&mut visual, "Undo"), None);
+
+    // Bug: the second click of a double-click on Undo emptied the list again.
+    visual.update(|_, cx| state::update(cx, |s| s.exclusions = vec!["*.bak".into()]));
+    click(&mut visual, "settings-button-exclusions-remove-all");
+    assert_eq!(settings(&mut visual).exclusions, Vec::<String>::new());
+    let button = testing::by_id(&mut visual, "settings-button-exclusions-remove-all");
+    for clicks in 1..=2 {
+        testing::press_at(&mut visual, button.bounds().center(), clicks);
+    }
+    assert_eq!(settings(&mut visual).exclusions, ["*.bak"]);
 }
 
 #[gpui_kit::test]
@@ -534,6 +631,25 @@ fn opening_at_about_shows_its_page_and_marks_it_on_the_left(cx: &mut TestAppCont
     assert_eq!(again.entity_id(), view.entity_id());
 }
 
+/// Bug: the list on the left stayed at its top, so that nothing there said which page was open. On the way up it ended just
+/// below the name.
+#[gpui_kit::test]
+fn the_name_of_the_open_page_is_in_view_on_the_left(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, view) = open_settings(cx, &Arc::new(Fake::new()), Some(ABOUT));
+    let is_in_view = |visual: &mut VisualTestContext, id: &'static str| {
+        testing::frame_after(visual, Duration::from_millis(20));
+        frame(visual);
+        let bounds = |id| testing::bounds_of(visual, id);
+        let [list, name] = ["settings-sections", id].map(bounds);
+        name.top() >= list.top() && name.bottom() <= list.bottom()
+    };
+    assert!(is_in_view(&mut visual, "settings-nav-about"));
+    assert!(!is_in_view(&mut visual, "settings-nav-overview"), "the list scrolls");
+    visual.update(|window, cx| view.update(cx, |view, cx| view.show_page(Page::Overview, window, cx)));
+    assert!(is_in_view(&mut visual, "settings-nav-overview"));
+}
+
 #[gpui_kit::test]
 fn the_overview_says_how_glint_is_set_up(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -551,6 +667,12 @@ fn the_overview_says_how_glint_is_set_up(cx: &mut TestAppContext) {
         said(cx, "instant-search").as_deref() == Some("Off: names are searched drive by drive")
     });
     assert_eq!(view.read_with(&visual, |v, _| v.page()), Page::Overview);
+    // The button that brings up Windows' question says so first.
+    let index = visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("settings-button-overview-index").bounds().center()
+    });
+    assert!(testing::has_a_tip(&mut visual, index));
     for tile in ["instant-search", "quick-search", "tools"] {
         assert!(
             visual.update(|window, cx| {
@@ -560,6 +682,22 @@ fn the_overview_says_how_glint_is_set_up(cx: &mut TestAppContext) {
             "the {tile} line"
         );
     }
+    // Quick search is on its key only while no other app holds that.
+    let on = Some("On Ctrl+Alt+F, while Glint is running");
+    assert_eq!(said(&mut visual, "quick-search").as_deref(), on);
+    visual.update(|_, cx| tell_quick_taken(Some("Ctrl+Alt+F".into()), cx));
+    assert_eq!(
+        said(&mut visual, "quick-search").as_deref(),
+        Some("Needs your attention")
+    );
+    visual.update(|_, cx| tell_quick_taken(None, cx));
+    assert_eq!(said(&mut visual, "quick-search").as_deref(), on);
+    // In the tray Glint goes on running, and the key with it.
+    visual.update(|_, cx| state::update(cx, |s| s.startup.keep_in_tray = true));
+    assert_eq!(
+        said(&mut visual, "quick-search").as_deref(),
+        Some("On Ctrl+Alt+F, from any app")
+    );
     // The theme is chosen here too.
     click(&mut visual, "settings-choice-overview-theme-1");
     assert_eq!(settings(&mut visual).theme, glint_model::store::Theme::Dark);
@@ -589,6 +727,10 @@ fn search_finds_a_setting_by_other_words_and_opens_its_page_with_the_row_marked(
         "the search is put away"
     );
     assert!(has(&mut visual, "Theme"));
+    // The list of what searches leave out.
+    type_into(&mut visual, &search, "node_modules");
+    click(&mut visual, "settings-found-0");
+    assert_eq!(view.read_with(&visual, |v, _| v.page()), Page::Find);
     // Enter opens the first one found.
     type_into(&mut visual, &search, "start with");
     visual.update(|window, cx| window.press("enter", cx));

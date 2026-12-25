@@ -26,11 +26,12 @@ use crate::explorer::{
     self, CoreSource, Drive, DriveKind, Explorer, KnownFolder, NavOptions, Refresh, Source, TabId, Visit,
 };
 use crate::kit::prelude::*;
-use crate::{aware, clipboard, i18n, t, theme};
+use crate::{aware, clipboard, i18n, plugins, t, theme};
 use completion::{Look, Suggestion, Typed};
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::mosaic::Mosaic;
+use glint_model::plugins::Plugin;
 use look::{eased, look_icon, suggestion_name, tip};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -41,6 +42,8 @@ use std::time::Duration;
 
 /// How far the pointer moves with a crumb held before the folder is dragged out (6 px).
 const DRAG_THRESHOLD: f32 = 6.;
+/// How wide the field is in the title bar at the most: 960 px at the usual size.
+const WIDEST: Rems = rems(60.);
 
 pub use keys::{ListCancel, ListComplete, ListDown, ListUp};
 pub(crate) use roots::{Root, RootKind, roots};
@@ -104,13 +107,32 @@ pub(crate) fn crumbs_of(explorer: &Explorer, tab: Option<&explorer::Tab>) -> Vec
     let archive = tab.archive();
     let is_archive =
         |crumb: &Location| archive.is_some_and(|a| crumb.same(&a.path) || crumb.same(&Location::from_path(&a.outer)));
-    tab.location
+    path_views(explorer, &tab.location, is_archive)
+}
+
+/// The folders below the one `tab` shows that it came out of, the nearest first.
+fn below_of(explorer: &Explorer, tab: Option<&explorer::Tab>) -> Vec<CrumbView> {
+    let Some((tab, deepest)) = tab.and_then(|tab| Some((tab, tab.came_from()?))) else {
+        return Vec::new();
+    };
+    let path = path_views(explorer, deepest, |_| false);
+    let above = path.len().saturating_sub(tab.way_down().len());
+    path.into_iter().skip(above).collect()
+}
+
+/// The path to `location`, each part as the bar names it.
+fn path_views(explorer: &Explorer, location: &Location, is_archive: impl Fn(&Location) -> bool) -> Vec<CrumbView> {
+    location
         .crumbs()
         .into_iter()
         .enumerate()
         .map(|(i, crumb)| {
+            let page = crumb.location.plugin_place().is_some();
             let place = i == 0
-                && (crumb.location.is_recycle_bin() || crumb.location.is_recent() || crumb.location.is_gallery());
+                && (page
+                    || crumb.location.is_recycle_bin()
+                    || crumb.location.is_recent()
+                    || crumb.location.is_gallery());
             let drive = (i == 0)
                 .then(|| explorer::drive_at(explorer.drives(), &crumb.location))
                 .flatten();
@@ -124,6 +146,8 @@ pub(crate) fn crumbs_of(explorer: &Explorer, tab: Option<&explorer::Tab>) -> Vec
                 } else {
                     crumb.name
                 }
+            } else if page {
+                explorer.tab_name(&crumb.location)
             } else if place {
                 place_name(&crumb.name)
             } else if let Some(drive) = drive {
@@ -207,7 +231,12 @@ struct Seen {
     pane: usize,
     drives: Arc<[Drive]>,
     known: Arc<[KnownFolder]>,
+    /// What the pages of plugins are called.
+    plugins: Arc<[Plugin]>,
     crumbs: Vec<CrumbView>,
+    /// The folder below that the tab came out of, and the folders down to it.
+    came_from: Option<Location>,
+    below: Vec<CrumbView>,
     /// What the search box says it searches ("Search {folder}").
     folder_name: String,
     rtl: bool,
@@ -231,6 +260,7 @@ impl Seen {
         let tab = explorer.active_tab();
         self.tab == explorer.active_tab_id()
             && tab.map_or_else(|| self.location.is_this_pc(), |t| t.location == self.location)
+            && self.came_from.as_ref() == tab.and_then(explorer::Tab::came_from)
             && Place::same(self.back.as_ref(), tab.and_then(|t| t.back.last()))
             && Place::same(self.forward.as_ref(), tab.and_then(|t| t.forward.first()))
             && self.tab_state == TabState::of(tab)
@@ -240,6 +270,7 @@ impl Seen {
             && self.pane == explorer.active_pane()
             && Arc::ptr_eq(&self.drives, explorer.drives())
             && Arc::ptr_eq(&self.known, explorer.known_folders())
+            && Arc::ptr_eq(&self.plugins, explorer.plugins())
             && self.rtl == i18n::is_rtl()
     }
 
@@ -257,6 +288,8 @@ impl Seen {
         let tab = explorer.active_tab();
         let this_pc = Location::default();
         let location = tab.map_or(&this_pc, |t| &t.location);
+        // From a page, a search looks on every drive.
+        let searched = if location.is_page() { &this_pc } else { location };
         Seen {
             tab: explorer.active_tab_id(),
             back: tab.and_then(|t| t.back.last()).map(Place::of),
@@ -266,11 +299,14 @@ impl Seen {
             editing: explorer.editing_address,
             panes: explorer.is_split().then(|| explorer.mosaic().clone()),
             pane: explorer.active_pane(),
-            folder_name: explorer.tab_name(location),
+            folder_name: explorer.tab_name(searched),
             location: location.clone(),
             drives: explorer.drives().clone(),
             known: explorer.known_folders().clone(),
+            plugins: explorer.plugins().clone(),
             crumbs: crumbs_of(explorer, tab),
+            came_from: tab.and_then(|t| t.came_from().cloned()),
+            below: below_of(explorer, tab),
             rtl: i18n::is_rtl(),
         }
     }
@@ -303,6 +339,8 @@ struct Needs {
     of: u64,
     /// Each crumb's cell: its button and the chevron after it.
     crumbs: Vec<Pixels>,
+    /// The cell of each folder below that the tab came out of.
+    below: Vec<Pixels>,
     /// The "…" with its chevron.
     dots: Pixels,
     /// "This PC" with its chevron, when the bar has them.
@@ -319,8 +357,8 @@ pub struct AddressBar {
     source: Rc<dyn Source>,
     seen: Rc<Seen>,
 
-    /// The tallest a menu may be in this window (`kit::menu_max_height`), as of the last frame: the flyouts are
-    /// drawn from places that have no window at hand.
+    /// The tallest a menu may be in this window (`kit::menu_max_height`) and under the bar, as of the last frame: the
+    /// flyouts are drawn from places that have no window at hand.
     menu_cap: Pixels,
 
     // Typing a path
@@ -361,10 +399,15 @@ pub struct AddressBar {
     /// Where the button that shows how the panes are laid out was drawn, and its menu while it is open.
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     panes_menu: Option<Popup>,
+    /// The menu of folders that a press outside closed last, and where that press was: on its button, it is a click on that
+    /// too.
+    flyout_shut: Option<(flyout::At, Point<Pixels>)>,
     /// The card a parent folder's crumb or arrow shows when the pointer rests on it: what the folder holds.
     peek: Entity<PeekHost>,
-    /// What the box's placeholder says now ("Search {folder}").
+    /// What the box's placeholder says now ("Search {folder}"), in the room there is.
     placeholder: SharedString,
+    /// How wide its field is at the most, unless it goes from one end of a row of its own to the other.
+    widest: Option<Rems>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -445,8 +488,10 @@ impl AddressBar {
             drop_over: None,
             panes_at: Rc::default(),
             panes_menu: None,
+            flyout_shut: None,
             peek,
             placeholder,
+            widest: Some(WIDEST),
             _subscriptions: subscriptions,
         };
         // A bar built while the explorer is already asking for a path starts typing in it.
@@ -454,6 +499,22 @@ impl AddressBar {
             bar.begin_editing(window, cx);
         }
         bar
+    }
+
+    /// Whether it has a row of its own and `fills` that: in the title bar it stands in the middle of a wide window.
+    pub fn fill(&mut self, fills: bool, cx: &mut Context<Self>) {
+        let widest = (!fills).then_some(WIDEST);
+        if self.widest != widest {
+            self.widest = widest;
+            cx.notify();
+        }
+    }
+
+    /// How much of the window is under the bar, for what hangs there and has no other place to go.
+    fn room_under(&self, window: &Window) -> Pixels {
+        // Where it ends with some air under it: in the title bar, or in a row of its own under that.
+        let over = if self.widest.is_some() { 3.5 } else { 6. };
+        (window.viewport_size().height - window.rem_size() * over).max(px(0.))
     }
 
     /// Ctrl+L, Ctrl+D and F4 (the `FocusAddress` action): types a path, the whole of it selected.
@@ -521,8 +582,9 @@ impl AddressBar {
         }
     }
 
-    /// Refresh (F5): the folder is read again; a search shown is run again by the find part.
+    /// Refresh (F5): the folder is read again, and what plugins say of it; a search shown is run again by the find part.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        plugins::refresh(cx);
         let refreshing = self.explorer.update(cx, Explorer::refresh);
         match refreshing {
             Refresh::Folder(task) => task.detach(),
@@ -530,11 +592,13 @@ impl AddressBar {
         }
     }
 
-    /// A crumb or menu item: opens the folder here; the keyboard stays in the bar.
+    /// A crumb or menu item: opens the folder here. The keyboard is in the bar until it has opened.
     fn open(&mut self, target: Location, window: &mut Window, cx: &mut Context<Self>) {
-        self.explorer
-            .update(cx, |explorer, cx| explorer.navigate(target, NavOptions::default(), cx));
+        let opening = self.explorer.update(cx, |explorer, cx| {
+            explorer.navigate_task(target, NavOptions::default(), cx)
+        });
         window.focus(&self.focus, cx);
+        Self::close_once_open(opening, window, cx);
     }
 
     /// Middle click: the folder in a new tab, and you stay where you are.
@@ -577,17 +641,21 @@ impl Render for AddressBar {
         let t = theme::tokens(cx).clone();
         let seen = self.seen.clone();
         let rem = window.rem_size();
-        self.menu_cap = menu_max_height(window);
+        // The list of paths has a line over it.
+        self.menu_cap = menu_max_height(window).min((self.room_under(window) - rem * 2.25).max(px(0.)));
         let viewport = window.viewport_size().width;
         let sm = viewport >= rem * 40.;
         let md = viewport >= rem * 48.;
 
-        let button = |id: &'static str, glyph: IconName, label: SharedString| {
+        // While its menu is open a button has no tooltip, which would lie over it.
+        let at = self.flyout.as_ref().map(|flyout| flyout.at);
+        let button = |id: &'static str, glyph: IconName, label: SharedString, menu: Option<flyout::At>| {
+            let is_open = menu.is_some() && menu == at;
             Button::new(id)
                 .ghost()
                 .icon(glyph)
                 .accessibility_label(label.clone())
-                .tooltip(label)
+                .when(!is_open, |button| button.tooltip(label))
         };
         // Each says where it goes and reads that folder ahead while the pointer is on it; right-click lists the places
         // it can go to.
@@ -595,6 +663,7 @@ impl Render for AddressBar {
             "address-back",
             back_icon(),
             self.history_tip(seen.back.as_ref(), true, cx),
+            Some(flyout::At::History(true)),
         )
         .disabled(seen.back.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
@@ -609,6 +678,7 @@ impl Render for AddressBar {
                 "address-forward",
                 forward_icon(),
                 self.history_tip(seen.forward.as_ref(), false, cx),
+                Some(flyout::At::History(false)),
             )
             .disabled(seen.forward.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
@@ -618,7 +688,7 @@ impl Render for AddressBar {
             );
             self.history_button(forward, false, cx)
         });
-        let up = button("address-up", IconName::ArrowUp, t!("Up (Alt+Up, Ctrl+Backspace)"))
+        let up = button("address-up", IconName::ArrowUp, t!("Up (Alt+Up, Ctrl+Backspace)"), None)
             .disabled(seen.location.is_this_pc())
             .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)));
         // The spinner stands in for the arrow while the folder loads (a loading button would stop answering).

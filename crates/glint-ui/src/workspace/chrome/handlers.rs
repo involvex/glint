@@ -2,15 +2,18 @@
 
 use super::{
     AddressBar, App, Context, Div, Explorer, InteractiveElement, MouseButton, NavigationDirection, Notification,
-    Stateful, Tab, ViewMode, Window, WindowExt, Workspace, actions, dialogs, explorer, hop, into_text, palette,
-    preview, state, t,
+    Stateful, Tab, ViewMode, Window, WindowExt, Workspace, actions, dialogs, explorer, hop, palette, preview, state, t,
 };
 use crate::components::answer_bar::FocusName;
 use crate::components::menus;
+use crate::components::shown::{Shown, choose_view, shown_in};
+use crate::dialogs::plugin::market::{self, Place};
 use crate::explorer::{ClipboardMode, NewItem};
 use crate::i18n;
 use crate::workspace::commands::Deleting;
 use glint_model::mosaic::Side;
+use glint_model::paths::into_text;
+use std::path::PathBuf;
 
 /// The side that is meant by one as it is seen, where [`Side::Start`] is the left one: the end of a line that is read from
 /// the right is there.
@@ -29,6 +32,8 @@ impl Workspace {
                 dialogs::history::open(window, cx, &action.query);
             }))
             .on_action(cx.listener(|_, _: &actions::OpenSettings, window, cx| Self::open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::OpenThemes, window, cx| this.toggle_gallery(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::OpenStudio, window, cx| this.toggle_studio(window, cx)))
             // Ctrl+N: another window on the folder shown.
             .on_action(cx.listener(|_, _: &actions::NewWindow, _, cx| {
                 Self::explorer(cx, |e, cx| e.open_in_new_window(None, cx));
@@ -83,7 +88,7 @@ impl Workspace {
             }))
     }
 
-    /// The actions that move around: back, forward, up, the address and the search box.
+    /// The actions that move around: back, forward, up and down, the address and the search box.
     pub(super) fn moving_actions(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         root
             // Moving around.
@@ -95,6 +100,9 @@ impl Workspace {
                 cx.listener(|_, _: &actions::Forward, _, cx| Self::explorer(cx, |e, cx| e.go_forward(cx).detach())),
             )
             .on_action(cx.listener(|_, _: &actions::Up, _, cx| Self::explorer(cx, |e, cx| e.go_up(cx).detach())))
+            .on_action(
+                cx.listener(|_, _: &actions::BackDown, _, cx| Self::explorer(cx, |e, cx| e.go_down(cx).detach())),
+            )
             .on_action(cx.listener(|this, _: &actions::Refresh, _, cx| this.address.update(cx, AddressBar::refresh)))
             .on_action(cx.listener(|this, _: &actions::FocusAddress, window, cx| {
                 this.address.update(cx, |bar, cx| bar.focus(window, cx));
@@ -111,9 +119,17 @@ impl Workspace {
     pub(super) fn view_actions(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         root
             // The view.
-            .on_action(cx.listener(|_, _: &actions::ListView, _, cx| Self::choose_view(ViewMode::List, cx)))
-            .on_action(cx.listener(|_, _: &actions::GridView, _, cx| Self::choose_view(ViewMode::Grid, cx)))
-            .on_action(cx.listener(|_, _: &actions::ColumnsView, _, cx| Self::choose_view(ViewMode::Columns, cx)))
+            .on_action(cx.listener(|_, _: &actions::ListView, _, cx| choose_view(ViewMode::List, cx)))
+            .on_action(cx.listener(|_, _: &actions::GridView, _, cx| choose_view(ViewMode::Grid, cx)))
+            .on_action(cx.listener(|_, _: &actions::ColumnsView, _, cx| choose_view(ViewMode::Columns, cx)))
+            .on_action(cx.listener(|this, _: &actions::ChooseColumns, window, cx| {
+                let pane = explorer::explorer(cx).read(cx).active_pane();
+                if shown_in(pane, cx) == Some(Shown::List)
+                    && let Some(views) = this.views(pane)
+                {
+                    views.list.update(cx, |list, cx| list.choose_columns(window, cx));
+                }
+            }))
             .on_action(cx.listener(|_, _: &actions::FlatView, _, cx| {
                 Self::explorer(cx, |e, cx| e.toggle_flat_view(cx).detach());
             }))
@@ -161,9 +177,15 @@ impl Workspace {
                 cx.listener(|_, _: &actions::Rename, _, cx| Self::explorer(cx, |e, cx| e.begin_rename(None, cx))),
             )
             .on_action(cx.listener(|_, _: &actions::BatchRename, _, cx| Self::explorer(cx, Explorer::batch_rename)))
+            .on_action(cx.listener(|_, _: &actions::Reselect, _, cx| Self::explorer(cx, Explorer::reselect)))
+            .on_action(cx.listener(|_, _: &actions::SelectNewest, _, cx| Self::explorer(cx, Explorer::select_newest)))
             .on_action(cx.listener(|_, _: &actions::Undo, _, cx| Self::explorer(cx, |e, cx| e.undo(None, cx).detach())))
+            .on_action(cx.listener(|_, _: &actions::Redo, _, cx| Self::explorer(cx, |e, cx| e.redo(cx).detach())))
             .on_action(cx.listener(|_, _: &actions::NewFolder, _, cx| {
                 Self::explorer(cx, |e, cx| e.new_item(NewItem::Folder, cx).detach());
+            }))
+            .on_action(cx.listener(|_, _: &actions::PutInNewFolder, _, cx| {
+                Self::explorer(cx, |e, cx| e.put_in_new_folder(None, cx).detach());
             }))
             .on_action(cx.listener(|_, _: &actions::Properties, window, cx| {
                 Self::properties_of_selection(window, cx);
@@ -181,8 +203,28 @@ impl Workspace {
             .on_action(cx.listener(|_, _: &actions::ClearLabel, window, cx| crate::marking::clear_label(window, cx)))
             .on_action(cx.listener(|_, _: &actions::EditTags, window, cx| crate::marking::edit_tags(window, cx)))
             .on_action(cx.listener(|_, _: &actions::EditComment, window, cx| crate::marking::edit_comment(window, cx)))
-            .on_action(cx.listener(|_, _: &actions::TogglePreview, _, cx| preview::toggle_pane(cx)))
-            .on_action(cx.listener(|_, _: &actions::MovePreview, _, cx| preview::move_pane(cx)))
+            .on_action(cx.listener(|this, _: &actions::TogglePreview, window, cx| this.toggle_preview(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::MovePreview, window, cx| {
+                preview::move_pane(cx);
+                this.say_when_preview_waits(window, cx);
+            }))
+    }
+
+    /// Alt+P: shows the preview pane or hides it.
+    fn toggle_preview(&self, window: &mut Window, cx: &mut Context<Self>) {
+        preview::toggle_pane(cx);
+        self.say_when_preview_waits(window, cx);
+    }
+
+    /// The preview pane that somebody asked for in a window without room for it comes once there is some.
+    fn say_when_preview_waits(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if preview::should_show(cx) && !self.has_room_for_preview(window, cx) {
+            window.push_notification(
+                Notification::info(t!("It shows once the window is wider."))
+                    .title(t!("The window is too narrow for the preview pane")),
+                cx,
+            );
+        }
     }
 
     /// The tools that a window has unless it answers a program's dialog: they open over the files or stand beside them
@@ -192,13 +234,20 @@ impl Workspace {
         root.on_action(cx.listener(|this, _: &actions::EditSidebar, window, cx| {
             this.sidebar.update(cx, |sidebar, cx| sidebar.edit(window, cx));
         }))
+        .on_action(cx.listener(|this, _: &actions::AddExplorersPins, window, cx| {
+            this.sidebar
+                .update(cx, |sidebar, cx| sidebar.add_explorers_pins(window, cx));
+        }))
         .on_action(cx.listener(|_, _: &actions::CompareFiles, window, cx| Self::compare_selected(window, cx)))
         .on_action(cx.listener(|_, _: &actions::DiskUsage, _, cx| Self::toggle_disk_usage(cx)))
         .on_action(cx.listener(|_, _: &actions::ToggleTimeMachine, _, cx| Self::toggle_time_machine(cx)))
         .on_action(cx.listener(|_, _: &actions::CleanUp, window, cx| Self::clean_up(window, cx)))
+        .on_action(cx.listener(|_, _: &actions::OpenPlugins, window, cx| market::open(Place::Browse, window, cx)))
+        .on_action(cx.listener(|_, _: &actions::MakePlugin, window, cx| market::make_one(window, cx)))
         .on_action(cx.listener(|this, _: &actions::ToggleBasket, window, cx| {
             this.command_bar.update(cx, |bar, cx| bar.toggle_basket(window, cx));
         }))
+        .on_action(cx.listener(|_, _: &actions::SendToFolder, window, cx| palette::send_selection(window, cx)))
         .on_action(cx.listener(|_, _: &actions::AddToBasket, _, cx| {
             // The basket keeps paths as text.
             let paths = Self::selection(cx).into_iter().map(into_text).collect();
@@ -213,7 +262,7 @@ impl Workspace {
         }))
     }
 
-    /// Properties of the first selected item, or of the folder shown.
+    /// Properties of what is selected, in one dialog, or of the folder shown.
     pub(super) fn properties_of_selection(window: &mut Window, cx: &mut App) {
         // Properties are File Explorer's, for files on disk: an archived item's details are in the preview
         // pane, and the Recycle Bin says what its items can do.
@@ -236,18 +285,22 @@ impl Workspace {
         } else if in_bin {
             Self::explorer(cx, |_, cx| Explorer::recycled_notice(cx));
         } else {
-            // With nothing selected, the folder shown: a place's name is no path, so only a folder on a disk
-            // (or in an archive, which the branch above takes) has properties to show. Windows has none for a server
-            // on its own.
-            let target = Self::selection(cx).into_iter().next().or_else(|| {
-                let explorer = explorer::explorer(cx);
-                let explorer = explorer.read(cx);
-                let tab = explorer.active_tab()?;
-                tab.shows_a_folder().then(|| explorer.current_location().to_path_buf())
-            });
-            if let Some(path) = target {
-                menus::show_properties(&path, window, cx);
-            }
+            menus::show_properties(Self::with_properties(cx), window, cx);
         }
+    }
+
+    /// What Properties are of: everything selected, or else the folder shown. A place's name is no path, so only a
+    /// folder has properties to show, and Windows has none for a server on its own.
+    pub(in crate::workspace) fn with_properties(cx: &App) -> Vec<PathBuf> {
+        let selected = Self::selection(cx);
+        if !selected.is_empty() {
+            return selected;
+        }
+        let explorer = explorer::explorer(cx).read(cx);
+        let folder = explorer.active_tab().is_some_and(Tab::shows_a_folder);
+        folder
+            .then(|| explorer.current_location().to_path_buf())
+            .into_iter()
+            .collect()
     }
 }
