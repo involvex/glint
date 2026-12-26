@@ -161,6 +161,13 @@ pub(super) fn read_listing(path: &str) -> Result<Listing, ListError> {
     if crate::gallery::is_place(path.trim()) {
         return Ok(crate::gallery::listing(started));
     }
+    if crate::phones::is_phone(path.trim()) {
+        return crate::phones::listing(path.trim(), started);
+    }
+    if crate::phones::is_display_path(path.trim()) {
+        let found = crate::phones::resolve(path.trim()).map_err(|e| ListError::other(path, e.to_string()))?;
+        return crate::phones::listing(&found.path, started);
+    }
     let path = normalize_exact(path).map_err(|e| ListError::other(path, e.to_string()))?;
     if let Some(listing) = archive::list(&path, started) {
         return listing.map_err(|e| ListError::of_archive(&path, &e));

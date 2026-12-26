@@ -21,6 +21,8 @@ impl AddressBar {
             Location::Place(Place::Plugin(_)) | Location::Disk(_) | Location::Archive { .. } => {
                 location.text().into_owned()
             }
+            Location::Shell(_) => glint_model::shell_path::display_path(&location.text(), &crate::t!("This PC"))
+                .unwrap_or_else(|| location.text().into_owned()),
         }
     }
 

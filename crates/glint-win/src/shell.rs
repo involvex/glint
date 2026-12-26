@@ -16,6 +16,7 @@ mod items;
 mod known_folder;
 mod notify;
 pub mod open;
+mod portable;
 mod properties;
 pub mod recycle_bin;
 mod shortcut;
@@ -34,6 +35,10 @@ pub(crate) use item::{display_name, items_in, path_of, paths_in};
 pub use items::{ItemsError, SharedItems, ShellItems};
 pub use known_folder::{KnownFolder, known_folder, named_place};
 pub use notify::associations_changed;
+pub use portable::{
+    PortableDevice, PortableEntry, PortableItem, devices, item as portable_item, item_stored, list as portable_list,
+};
+pub use portable::{resolve as portable_resolve, this_pc_name, walk_names};
 pub use properties::{Properties, PropertyKey};
 pub use shortcut::Shortcut;
 pub use thumbnail_cache::{Thumbnail, ThumbnailCache};

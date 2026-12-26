@@ -274,7 +274,7 @@ impl Explorer {
                 continue;
             };
             let (has, read) = match &tab.location {
-                Location::Disk(folder) => {
+                Location::Disk(folder) | Location::Shell(folder) => {
                     let has = folders.iter().any(|at| same_item(at, folder));
                     (has, has)
                 }

@@ -38,6 +38,9 @@ pub async fn resolve_path(path: String) -> Result<Resolved, Error> {
                 dir: true,
             });
         }
+        if crate::phones::is_phone(path.trim()) || crate::phones::is_display_path(path.trim()) {
+            return crate::phones::resolve(path.trim());
+        }
         let path = as_there(&path)?;
         // A server on its own is no item Windows can look at: it opens as the list of what it shares, which says why when
         // it can't. On a server Glint noted before that doesn't answer now: a folder at once, which says it's asleep and
@@ -84,6 +87,9 @@ pub async fn resolve_path(path: String) -> Result<Resolved, Error> {
 /// only copied must not make it.
 pub async fn peek_path(path: String) -> Option<String> {
     spawn_blocking(move || {
+        if crate::phones::is_phone(path.trim()) || crate::phones::is_display_path(path.trim()) {
+            return crate::phones::resolve(path.trim()).ok().map(|found| found.path);
+        }
         let path = normalize(&path).ok()?;
         if on_other_computer(&path) {
             return Some(path);
@@ -110,6 +116,9 @@ pub fn gone<P: AsRef<Path>>(mut paths: Vec<P>) -> Vec<P> {
         Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
     };
     let mut is_gone = |path: &Path| {
+        if crate::phones::is_phone(&into_text(path)) {
+            return false;
+        }
         let root = path.ancestors().last().unwrap_or(path).to_path_buf();
         *roots.entry(root).or_insert_with_key(|root| is_there(root))
             && std::fs::symlink_metadata(exact_path(path)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -124,6 +133,10 @@ pub fn gone<P: AsRef<Path>>(mut paths: Vec<P>) -> Vec<P> {
 ///
 /// As [`normalize`].
 pub fn as_there(input: &str) -> Result<String, Error> {
+    let trimmed = input.trim().trim_matches('"').trim();
+    if crate::phones::is_phone(trimmed) || crate::phones::is_display_path(trimmed) {
+        return crate::phones::resolve(trimmed).map(|found| found.path);
+    }
     let typed = normalize(input)?;
     let exact = normalize_exact(input)?;
     let there = exact != typed && crate::remote::smb::asleep(&exact).is_none() && stat(Path::new(&exact)).is_some();
@@ -155,6 +168,11 @@ pub fn normalize(input: &str) -> Result<String, Error> {
 pub fn normalize_exact(input: &str) -> Result<String, Error> {
     if input.trim().trim_matches('"').trim().is_empty() {
         return Err(Error::NoFolder);
+    }
+    // A phone path keeps its `/` separators and percent-encoded names: Windows' own clean-up would spoil them.
+    let kept = input.trim().trim_matches('"').trim();
+    if crate::phones::is_phone(kept) {
+        return Ok(kept.to_string());
     }
     let text = match input.trim() {
         quoted if quoted.starts_with('"') => quoted.trim_matches('"'),

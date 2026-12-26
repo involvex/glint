@@ -237,6 +237,9 @@ pub(crate) fn describe(e: &io::Error) -> String {
 /// Builds a search result from a path, with metadata when it can still be read.
 #[must_use]
 pub fn entry_for_path(path: &Path, dir_hint: bool) -> Entry {
+    if crate::phones::is_phone(&glint_model::paths::into_text(path)) {
+        return crate::phones::entry(path);
+    }
     let mut entry = stat(path).unwrap_or(Entry {
         name: OsString::new(),
         path: None,

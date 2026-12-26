@@ -9,6 +9,9 @@ use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_M
 /// The format Explorer reads to tell cut (move) from copy.
 const PREFERRED_DROP_EFFECT: &str = "Preferred DropEffect";
 
+/// Stored phone paths, which `CF_HDROP` cannot name. Glint reads them back to paste inside Glint.
+const PHONE_PATHS: &str = "Glint.PhonePaths";
+
 /// Puts the files `paths` on the clipboard, copied or cut as `mode` says, the way Explorer does.
 ///
 /// # Errors
@@ -22,7 +25,21 @@ pub(crate) fn set_clipboard_files(paths: &[PathBuf], mode: ClipboardMode) -> Res
     let drop_effect = Format::registered(PREFERRED_DROP_EFFECT);
     let mut clipboard = Clipboard::open()?;
     clipboard.empty()?;
-    clipboard.put_files(paths)?;
+    let (phones, disk): (Vec<_>, Vec<_>) = paths
+        .iter()
+        .cloned()
+        .partition(|path| crate::phones::is_phone(&glint_model::paths::into_text(path)));
+    if !disk.is_empty() {
+        clipboard.put_files(&disk)?;
+    }
+    if !phones.is_empty() {
+        let text = phones
+            .iter()
+            .map(glint_model::paths::into_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        clipboard.put(Format::registered(PHONE_PATHS)?, text.as_bytes())?;
+    }
     clipboard.put(drop_effect?, &effect.to_le_bytes())?;
     Ok(())
 }
@@ -33,7 +50,8 @@ pub(crate) fn set_clipboard_files(paths: &[PathBuf], mode: ClipboardMode) -> Res
 ///
 /// When the clipboard is busy or can't be read.
 pub(crate) fn clipboard_files() -> Result<Option<ClipboardFiles>, Error> {
-    if !Format::FILES.is_available() {
+    let phones = Format::registered(PHONE_PATHS).is_ok_and(Format::is_available);
+    if !Format::FILES.is_available() && !phones {
         return Ok(None);
     }
     let clipboard = Clipboard::open()?;
@@ -49,10 +67,7 @@ pub(crate) fn clipboard_files() -> Result<Option<ClipboardFiles>, Error> {
 /// When the clipboard is busy or can't be read.
 pub(crate) fn clipboard_paths() -> Result<Vec<PathBuf>, Error> {
     let clipboard = Clipboard::open()?;
-    if !Format::FILES.is_available() {
-        return Ok(Vec::new());
-    }
-    Ok(clipboard.files()?)
+    Ok(read_clipboard_files(&clipboard)?.paths)
 }
 
 /// What's on the clipboard to paste as a file when it holds no files: a "PNG" first (what browsers
@@ -66,7 +81,8 @@ pub(crate) fn clipboard_content() -> Result<Option<Clip>, Error> {
     // A name Windows can't register is one no data on the clipboard has.
     let png = Format::registered("PNG").ok();
     let kinds = [png, Some(Format::UNICODE_TEXT), Some(Format::DIBV5), Some(Format::DIB)];
-    if Format::FILES.is_available() || !kinds.into_iter().flatten().any(Format::is_available) {
+    let phones = Format::registered(PHONE_PATHS).is_ok_and(Format::is_available);
+    if Format::FILES.is_available() || phones || !kinds.into_iter().flatten().any(Format::is_available) {
         return Ok(None);
     }
     let clipboard = Clipboard::open()?;
@@ -118,7 +134,7 @@ pub(crate) fn clipboard_kind() -> Result<aware::Clip, Error> {
 /// Files without a path come first: Outlook puts text beside them. Nothing when there are others: it pastes those. Whether
 /// anything is at a path isn't looked at.
 pub(crate) fn kind_of(has: impl Fn(Format) -> bool, text: Option<&str>) -> aware::Clip {
-    if has(Format::FILES) {
+    if has(Format::FILES) || Format::registered(PHONE_PATHS).is_ok_and(&has) {
         aware::Clip::Empty
     } else if Format::registered(PROMISED).is_ok_and(&has) {
         aware::Clip::Promised
@@ -142,7 +158,18 @@ pub(crate) fn kind_of(has: impl Fn(Format) -> bool, text: Option<&str>) -> aware
 ///
 /// When the clipboard's file list can't be read.
 fn read_clipboard_files(clipboard: &Clipboard) -> Result<ClipboardFiles, Error> {
-    let paths = clipboard.files()?;
+    let mut paths = if Format::FILES.is_available() {
+        clipboard.files()?
+    } else {
+        Vec::new()
+    };
+    if let Ok(format) = Format::registered(PHONE_PATHS)
+        && format.is_available()
+        && let Ok(bytes) = clipboard.bytes(format)
+        && let Ok(text) = String::from_utf8(bytes)
+    {
+        paths.extend(text.lines().filter(|line| !line.is_empty()).map(PathBuf::from));
+    }
     let drop_effect = Format::registered(PREFERRED_DROP_EFFECT).ok();
     let effect = match drop_effect.map(|format| clipboard.bytes(format)) {
         // A block too short for the number it should hold says nothing, and neither does one that can't be read.

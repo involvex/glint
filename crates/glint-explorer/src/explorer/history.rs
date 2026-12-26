@@ -159,7 +159,7 @@ pub(super) fn restored_selection(was: &Selection, entries: &[FileEntry]) -> Sele
 pub(super) fn checkable(location: &Location) -> Option<&Path> {
     match location {
         Location::Disk(path) => Some(path),
-        Location::Archive { .. } | Location::Place(_) => None,
+        Location::Archive { .. } | Location::Place(_) | Location::Shell(_) => None,
     }
 }
 

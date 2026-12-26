@@ -15,7 +15,7 @@ mod tests;
 
 use crate::components::cursor::{asks_for_menu, menu_under};
 use crate::components::status_bar::index::{self, IndexModel, shared_model};
-use crate::explorer::{Drive, DriveKind, Explorer, ExplorerEvent, KnownId, NavOptions, Tab, TabId, drive_name};
+use crate::explorer::{Drive, DriveKind, Explorer, ExplorerEvent, KnownId, NavOptions, Phone, Tab, TabId, drive_name};
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::Answer;
 use crate::state::UiState;
@@ -63,6 +63,8 @@ struct DriveTile {
     total: u64,
     free: u64,
     percent: u32,
+    /// A phone or camera Windows lists under This PC, with no eject or disk map.
+    portable: bool,
     focus: FocusHandle,
 }
 
@@ -91,6 +93,27 @@ impl DriveTile {
             total: drive.total,
             free: drive.free,
             percent: model::used_percent(drive.total, drive.free),
+            portable: false,
+            focus,
+        }
+    }
+
+    fn phone(phone: &Phone, focus: FocusHandle) -> Self {
+        let subtitle = if phone.total > 0 {
+            free_of(phone.total, phone.free)
+        } else {
+            t!("Portable device")
+        };
+        DriveTile {
+            path: Location::parse(&phone.path),
+            kind: DriveKind::Removable,
+            title: phone.name.clone().into(),
+            subtitle,
+            fs: String::new(),
+            total: phone.total,
+            free: phone.free,
+            percent: model::used_percent(phone.total, phone.free),
+            portable: true,
             focus,
         }
     }
@@ -176,7 +199,7 @@ impl ThisPc {
     /// the keyboard stays where it was.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.shows_folders = state::settings(cx).this_pc.folders;
-        let (known, drives) = {
+        let (known, drives, phones) = {
             let explorer = crate::explorer::explorer(cx);
             let explorer = explorer.read(cx);
             let known = if self.shows_folders {
@@ -184,7 +207,7 @@ impl ThisPc {
             } else {
                 Arc::default()
             };
-            (known, explorer.drives().clone())
+            (known, explorer.drives().clone(), explorer.phones().clone())
         };
         let old_known: Vec<FocusHandle> = self.known.iter().map(|k| k.focus.clone()).collect();
         let known_tiles: Vec<KnownTile> = known
@@ -201,7 +224,7 @@ impl ThisPc {
             })
             .collect();
         let old_drives: Vec<FocusHandle> = self.drives.iter().map(|d| d.focus.clone()).collect();
-        let drive_tiles: Vec<DriveTile> = drives
+        let mut drive_tiles: Vec<DriveTile> = drives
             .iter()
             .enumerate()
             .map(|(i, d)| {
@@ -212,6 +235,13 @@ impl ThisPc {
                 DriveTile::new(d, focus)
             })
             .collect();
+        for (i, phone) in phones.iter().enumerate() {
+            let focus = old_drives
+                .get(drives.len() + i)
+                .cloned()
+                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+            drive_tiles.push(DriveTile::phone(phone, focus));
+        }
 
         self.known = known_tiles;
         self.drives = drive_tiles;

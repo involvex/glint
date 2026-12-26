@@ -19,6 +19,9 @@ use std::time::Instant;
 ///
 /// When `path` can't be resolved or its folder can't be read.
 pub fn folder_stamp(path: &str) -> Result<f64, Error> {
+    if crate::phones::is_phone(path) {
+        return Ok(0.0);
+    }
     let modified = folder_modified(path)?;
     Ok(modified
         .duration_since(std::time::UNIX_EPOCH)
@@ -31,6 +34,9 @@ pub fn folder_stamp(path: &str) -> Result<f64, Error> {
 ///
 /// When `path` can't be resolved or its folder can't be read.
 pub fn folder_modified(path: &str) -> Result<std::time::SystemTime, Error> {
+    if crate::phones::is_phone(path) {
+        return Err(Error::NotFound(path.to_string()));
+    }
     Ok(std::fs::metadata(exact_path(Path::new(&normalize_exact(path)?)))?.modified()?)
 }
 
@@ -66,6 +72,9 @@ impl DirCounts {
 /// When the task that counts fails.
 pub async fn count_dir(path: String) -> Result<Option<DirCounts>, JoinError> {
     spawn_blocking(move || {
+        if crate::phones::is_phone(&path) {
+            return None;
+        }
         let dir = normalize_exact(&path).ok()?;
         win::count_dir_raw(Path::new(&dir)).ok()
     })
@@ -91,6 +100,20 @@ pub struct Subfolder {
 /// When `path` can't be resolved or its folders can't be listed, or from the task that lists them.
 pub async fn list_subfolders(path: String, hidden: bool) -> Result<Vec<Subfolder>, Error> {
     spawn_blocking(move || {
+        if crate::phones::is_phone(&path) {
+            let listing = crate::phones::listing(&path, Instant::now()).map_err(|e| Error::NotFound(e.message))?;
+            let entries = match listing {
+                crate::fsx::Listing::Items { entries, .. } | crate::fsx::Listing::Folder { entries, .. } => entries,
+            };
+            return Ok(entries
+                .into_iter()
+                .filter(|entry| entry.dir)
+                .map(|entry| Subfolder {
+                    name: entry.name,
+                    children: None,
+                })
+                .collect());
+        }
         let path = normalize_exact(&path)?;
         if let Some(shared) = shares_at(&path, hidden, &[]) {
             // Looking in each might ask the server for a sign-in, or keep the tree waiting.

@@ -74,6 +74,8 @@ pub trait Source {
     fn stamp(&self, location: &Location) -> Fut<Option<f64>>;
     /// The drives and WSL distributions. It fails only when core's task gave no answer.
     fn drives(&self) -> Fut<Result<DriveList, JoinError>>;
+    /// The portable devices under This PC. An empty list when the shell cannot list them.
+    fn phones(&self) -> Fut<Vec<glint_core::phones::Phone>>;
     /// Home, Desktop, Documents… with their paths (the ones this PC has).
     fn known_folders(&self) -> Fut<Vec<KnownFolder>>;
     /// Checks a typed location, given with the spaces typed around it: a name on the disk may end in one.

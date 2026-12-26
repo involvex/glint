@@ -201,7 +201,7 @@ impl<'a> Facts<'a> {
     /// The folder can be read as one on a disk: it isn't a place such as Recent and the Gallery, in an archive or a
     /// server's list of shares, and Windows lets the account in.
     fn reads(&self) -> bool {
-        self.is_folder() && self.can_search()
+        self.is_folder() && self.can_search() && !self.place.is_shell()
     }
 
     /// Whether there is a folder that something can be put in, and that has a path.
@@ -588,13 +588,16 @@ impl Facts<'_> {
                 },
             ))
         }));
-        m.push(when(current && self.is_folder() && server.is_none(), || {
-            let why = if unlisted { why_shut() } else { why_find() };
-            Node::Item(
-                Entry::ask(t!("Folder sizes"), IconName::HardDrive, MenuEvent::FolderSizes)
-                    .disabled_because(find || unlisted, Some(&why)),
-            )
-        }));
+        m.push(when(
+            current && self.is_folder() && server.is_none() && !self.place.is_shell(),
+            || {
+                let why = if unlisted { why_shut() } else { why_find() };
+                Node::Item(
+                    Entry::ask(t!("Folder sizes"), IconName::HardDrive, MenuEvent::FolderSizes)
+                        .disabled_because(find || unlisted, Some(&why)),
+                )
+            },
+        ));
         m.push(Some(self.clean_up_row()));
         m.push(Some(separator()));
     }

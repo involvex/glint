@@ -1298,6 +1298,15 @@ msgstr "Glint o programı bilmiyor."
 msgid "{name} isn't installed anymore."
 msgstr "{name} artık yüklü değil."
 
+#: crates/glint-core/src/phones.rs
+msgid "Can't find that folder on the phone."
+msgstr ""
+
+#: crates/glint-core/src/phones.rs
+msgid ""
+"Can't list that folder on the phone. Unlock it and choose File transfer."
+msgstr ""
+
 #: crates/glint-core/src/plugins/agents/work.rs
 #: crates/glint-core/src/plugins/programs.rs
 msgid "{name} isn't on this PC."
@@ -2346,6 +2355,7 @@ msgstr "Sürücü"
 #: crates/glint-model/src/sidebar.rs
 #: crates/glint-views/src/components/address_bar/field.rs
 #: crates/glint-views/src/components/address_bar/mod.rs
+#: crates/glint-views/src/components/address_bar/typing.rs
 #: crates/glint-views/src/components/miniature/rail.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/pane.rs
@@ -14951,6 +14961,11 @@ msgstr ""
 msgid "Your photos and videos, newest first by when each was taken"
 msgstr ""
 "Fotoğraflarınız ve videolarınız, çekildikleri zamana göre en yeniler önce"
+
+#: crates/glint-views/src/components/sidebar/rows.rs
+#: crates/glint-views/src/components/this_pc/mod.rs
+msgid "Portable device"
+msgstr ""
 
 #: crates/glint-views/src/components/sidebar/tag_dialogs.rs
 msgid "Give the tag another name"

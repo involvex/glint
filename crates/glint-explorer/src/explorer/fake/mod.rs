@@ -7,7 +7,7 @@ use super::archive_types::{OpenHow, StagePurpose};
 use super::find_types::{FindOptions, Found, SearchIndex};
 use super::ops_types::{ClipboardFiles, FileOp, JobKind, NewKind};
 use super::source::{CompressRequest, Effect, Resolved};
-use super::types::{Drive, KnownFolder, ListKind};
+use super::types::{Drive, KnownFolder, ListKind, Phone};
 use glint_core::index::Elsewhere;
 use glint_core::marks::carry::Uncarried;
 use glint_core::shell::Mover;
@@ -141,6 +141,8 @@ struct State {
     /// Reads of a path as a row (`entries_of`) held back the same way.
     row_gates: HashMap<String, async_channel::Receiver<()>>,
     drives: Vec<Drive>,
+    /// The portable devices under This PC.
+    phones: Vec<Phone>,
     /// Reading the drives waits here until released.
     drives_gate: Option<async_channel::Receiver<()>>,
     late_drives: Option<async_channel::Receiver<Drive>>,

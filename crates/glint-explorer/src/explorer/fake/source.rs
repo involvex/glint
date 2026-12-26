@@ -114,6 +114,11 @@ impl Source for FakeDisk {
         })
     }
 
+    fn phones(&self) -> Fut<Vec<glint_core::phones::Phone>> {
+        let phones = self.state.borrow().phones.clone();
+        Box::pin(async move { phones })
+    }
+
     fn known_folders(&self) -> Fut<Vec<KnownFolder>> {
         let known = self.state.borrow().known.clone();
         Box::pin(async move { known })
@@ -126,7 +131,8 @@ impl Source for FakeDisk {
             .resolves
             .get(text)
             .or_else(|| state.resolves.get(text.trim()))
-            .cloned();
+            .cloned()
+            .or_else(|| phone_on_disk(&state, text.trim()));
         let text = text.to_string();
         Box::pin(async move { found.ok_or_else(|| glint_core::fsx::Error::NotFound(text).into()) })
     }
@@ -983,6 +989,44 @@ impl Source for FakeDisk {
 /// Whether something is at `path`. No folder lists a drive, which is there.
 fn is_there(state: &State, path: &Path) -> bool {
     path.parent().is_none() || entry_of(state, path).is_some()
+}
+
+/// A stored phone path, or a This PC display path, that the fake disk has.
+fn phone_on_disk(state: &State, text: &str) -> Option<Resolved> {
+    let stored = if glint_model::shell_path::is_shell_path(text) {
+        text.to_string()
+    } else {
+        display_on_disk(state, text)?
+    };
+    if state.folders.contains_key(&key(&stored)) {
+        return Some(Resolved::Folder(Location::parse(&stored)));
+    }
+    let parent = glint_model::shell_path::parent(&stored)?;
+    state.folders.get(&key(&parent)).and_then(|folder| {
+        folder
+            .entries
+            .iter()
+            .any(|entry| into_text(&entry.path) == stored)
+            .then(|| Resolved::File(PathBuf::from(stored)))
+    })
+}
+
+fn display_on_disk(state: &State, text: &str) -> Option<String> {
+    let (first, rest) = text.split_once(['\\', '/'])?;
+    if !glint_model::aware::path::this_pc_name(first) || rest.is_empty() {
+        return None;
+    }
+    let mut names = rest.split(['\\', '/']).filter(|name| !name.is_empty());
+    let device = names.next()?;
+    let phone = state
+        .phones
+        .iter()
+        .find(|phone| phone.name.eq_ignore_ascii_case(device))?;
+    let mut path = phone.path.clone();
+    for name in names {
+        path = glint_model::shell_path::join(&path, name)?;
+    }
+    Some(path)
 }
 
 /// A fake operation's failure as core gives it: one that stopped partway keeps what it did.

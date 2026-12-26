@@ -139,7 +139,11 @@ fn for_queue(op: &FileOp) -> Option<(JobKind, Vec<PathBuf>, PathBuf)> {
         FileOp::Move { sources, dest } => (JobKind::Move, sources, dest),
         _ => return None,
     };
-    (!any_in_place(sources, dest)).then(|| (kind, sources.clone(), dest.clone()))
+    let phone = sources
+        .iter()
+        .chain(std::iter::once(dest))
+        .any(|path| Location::from_path(path).is_shell());
+    (!any_in_place(sources, dest) && !phone).then(|| (kind, sources.clone(), dest.clone()))
 }
 
 /// What the person is told of the items whose marks didn't come along and stay where they were, with why for the
@@ -731,6 +735,12 @@ impl Explorer {
             return Task::ready(());
         }
         let count = paths.len();
+        // A phone has no Recycle Bin: what is deleted there goes for good, and Windows warns first.
+        let how = if paths.iter().any(|path| Location::from_path(path).is_shell()) {
+            Deleting::ForGood
+        } else {
+            how
+        };
         let op = FileOp::Delete {
             paths,
             how,

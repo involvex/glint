@@ -193,6 +193,30 @@ fn folders_and_drives_are_named_buttons_and_the_totals_add_up(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_portable_device_is_a_tile_that_opens_the_phone(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _view, explorer, disk) = setup(cx, standard_drives(), false);
+    let phone = glint_model::shell_path::identity(
+        r"\\?\usb#vid_2717&pid_ff48#serial#{6ac27878-a6fa-4155-ba85-f98f491d4f33}",
+        &["POCO X8 Pro Max"],
+    );
+    disk.set_phones(vec![Phone {
+        path: phone.clone(),
+        name: "POCO X8 Pro Max".into(),
+        total: 64,
+        free: 32,
+    }]);
+    disk.folder(&phone, vec![]);
+    visual.update(|_, cx| explorer.update(cx, |e, cx| e.refresh_drives(cx).detach()));
+    settle(&mut visual);
+    frame(&mut visual);
+    assert_eq!(role_of(&mut visual, "POCO X8 Pro Max"), Some(Role::Button));
+    // Two known folders, then three drives, then the phone.
+    click(&mut visual, ("this-pc-drive", 5usize));
+    assert_eq!(path(&mut visual, &explorer), phone);
+}
+
+#[gpui_kit::test]
 fn a_click_on_a_folder_or_a_drive_opens_it_in_this_pane(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut visual, _view, explorer, _disk) = setup(cx, standard_drives(), false);

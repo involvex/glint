@@ -52,7 +52,7 @@ pub enum Mover {
 }
 
 /// Paths and names as Windows has them: they may hold an unpaired surrogate, which a String can't.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum FileOp {
     /// Copies `sources` into the folder `dest`.
     Copy {
@@ -117,7 +117,7 @@ pub enum FileOp {
 }
 
 /// An item and where it goes.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Back {
     /// The item as it is now.
     pub path: PathBuf,
@@ -186,19 +186,7 @@ pub(super) struct Begun {
 pub async fn file_op(window: Window, op: FileOp, mover: Mover) -> Result<Performed, Error> {
     let owner = owner(&window);
     spawn_blocking(move || {
-        // A Windows share Glint has a connection for is signed in to first (remote/smb.rs).
-        let touched: Vec<String> = match &op {
-            FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => {
-                sources.iter().chain([dest]).map(|path| text(path)).collect()
-            }
-            FileOp::Delete { paths, .. } | FileOp::Purge { paths } => paths.iter().map(|path| text(path)).collect(),
-            FileOp::Rename { path, .. } => vec![text(path)],
-            FileOp::MoveBack { items }
-            | FileOp::Restore { items, .. }
-            | FileOp::CopyInto { items }
-            | FileOp::Sync { items } => items.iter().flat_map(|b| [text(&b.path), text(&b.folder)]).collect(),
-        };
-        crate::remote::smb::ensure_all(touched.iter().map(AsRef::as_ref))?;
+        let (op, mover, touched) = prepare_phone_op(op, mover)?;
         let inside = |path: &Path| archive::is_inside(&text(path));
         let read_only = |path: &Path| archive::is_read_only(&text(path));
         let touches_archive = match &op {
@@ -279,10 +267,41 @@ pub async fn file_op(window: Window, op: FileOp, mover: Mover) -> Result<Perform
                 Err(Error::incomplete(performed.items, Error::TooBig(too_big)))
             }
             FileOp::Restore { items, taken } => restore(owner, items, taken),
-            op => transfer(owner, op, mover),
+            op => {
+                let asked = op;
+                let performed = transfer(owner, asked.clone(), mover)?;
+                Ok(crate::phones::settle(&asked, performed))
+            }
         }
     })
     .await?
+}
+
+/// Paths an operation names, with a phone kept on Windows' copy engine and a phone delete made for good.
+///
+/// # Errors
+///
+/// When a share refuses the sign-in.
+fn prepare_phone_op(op: FileOp, mover: Mover) -> Result<(FileOp, Mover, Vec<String>), Error> {
+    // A Windows share Glint has a connection for is signed in to first (remote/smb.rs).
+    let touched: Vec<String> = match &op {
+        FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => {
+            sources.iter().chain([dest]).map(|path| text(path)).collect()
+        }
+        FileOp::Delete { paths, .. } | FileOp::Purge { paths } => paths.iter().map(|path| text(path)).collect(),
+        FileOp::Rename { path, .. } => vec![text(path)],
+        FileOp::MoveBack { items }
+        | FileOp::Restore { items, .. }
+        | FileOp::CopyInto { items }
+        | FileOp::Sync { items } => items.iter().flat_map(|b| [text(&b.path), text(&b.folder)]).collect(),
+    };
+    let phone = crate::phones::any_phone(touched.iter().map(PathBuf::from));
+    if !phone {
+        crate::remote::smb::ensure_all(touched.iter().map(AsRef::as_ref))?;
+    }
+    let mover = crate::phones::mover_for(&op, mover);
+    let op = crate::phones::delete_for_good(op);
+    Ok((op, mover, touched))
 }
 
 /// Renames the item at `path` to `to` when Windows' copy engine can't: it drops the dots and spaces that end a name, and

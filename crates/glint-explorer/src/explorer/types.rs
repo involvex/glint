@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub use super::errors::FindError;
 /// Why a search inside files couldn't start ([`InsideFailure::Start`]).
 pub use super::errors::InsideError;
+pub use glint_core::phones::Phone;
 pub use glint_model::paths::KnownId;
 pub use glint_model::store::ViewMode;
 
@@ -128,7 +129,11 @@ pub fn tab_name(location: &Location, drives: &[Drive]) -> String {
         Location::Place(Place::Recent) => return crate::t!("Recent").to_string(),
         Location::Place(Place::Gallery) => return crate::t!("Gallery").to_string(),
         Location::Place(Place::Plugin(place)) => return place.label().to_string(),
-        Location::Disk(_) | Location::Archive { .. } => {}
+        Location::Disk(_) | Location::Archive { .. } | Location::Shell(_) => {}
+    }
+    // A phone and the folders on it are named as File Explorer names them.
+    if location.is_shell() {
+        return location.base_name().into_owned();
     }
     // The rules for shadow copies are text, and a root no drive has is named by its path.
     let path = location.text();
@@ -171,10 +176,12 @@ impl Listed {
             Engine::Archive(archive.format)
         } else if self.from_index {
             Engine::Index
-        } else if matches!(
-            self.path,
-            Location::Place(Place::RecycleBin | Place::Recent | Place::Gallery)
-        ) {
+        } else if self.path.is_shell()
+            || matches!(
+                self.path,
+                Location::Place(Place::RecycleBin | Place::Recent | Place::Gallery)
+            )
+        {
             Engine::Place
         } else {
             Engine::Disk

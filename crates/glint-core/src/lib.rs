@@ -40,6 +40,7 @@ pub mod media_tools;
 pub mod newmenu;
 pub mod ocr;
 pub mod openers;
+pub mod phones;
 pub mod plugins;
 pub mod portable;
 pub mod postscript;

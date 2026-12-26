@@ -182,7 +182,7 @@ impl Explorer {
         let Some(location) = self
             .tabs
             .get(&tab)
-            .filter(|t| t.location.is_folder_path() && t.server().is_none())
+            .filter(|t| t.location.is_folder_path() && t.server().is_none() && !t.location.is_shell())
             .map(|t| t.location.clone())
         else {
             return;

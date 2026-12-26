@@ -45,7 +45,9 @@ impl KnownPlace {
             Location::Place(Place::RecycleBin) => theme::Place::RecycleBin,
             Location::Place(Place::Recent) => theme::Place::Recent,
             Location::Place(Place::Gallery) => theme::Place::Gallery,
-            Location::Disk(_) | Location::Archive { .. } => theme::Place::Known(self.of(location, known)?),
+            Location::Disk(_) | Location::Archive { .. } | Location::Shell(_) => {
+                theme::Place::Known(self.of(location, known)?)
+            }
         };
         Some(theme::place_light(place, cx))
     }
@@ -73,7 +75,7 @@ pub(crate) struct GoTo(pub Location);
 /// Where a root's section is: a line stands between two of them.
 fn section(kind: RootKind) -> usize {
     match kind {
-        RootKind::Drive(_) => 0,
+        RootKind::Drive(_) | RootKind::Portable => 0,
         RootKind::Known(_) => 1,
         RootKind::Recent | RootKind::Gallery | RootKind::RecycleBin => 2,
         RootKind::Plugin(_) => 3,
@@ -84,6 +86,7 @@ fn section(kind: RootKind) -> usize {
 fn icon_of(kind: RootKind) -> IconName {
     match kind {
         RootKind::Drive(kind) => drive_icon(kind),
+        RootKind::Portable => drive_icon(DriveKind::Removable),
         RootKind::Known(id) => known_icon(id),
         RootKind::Recent => IconName::Clock,
         RootKind::Gallery => IconName::Images,

@@ -188,8 +188,8 @@ impl ThisPc {
         cx: &Context<Self>,
     ) -> Div {
         let name_line = Self::drive_name_line(index, tile, t, tone);
-        let actions =
-            model::has_actions(tile.kind, tile.total).then(|| Self::tile_actions(index, tile, group, focus_within, cx));
+        let actions = (!tile.portable && model::has_actions(tile.kind, tile.total))
+            .then(|| Self::tile_actions(index, tile, group, focus_within, cx));
         let subtitle = div()
             .min_w_0()
             .truncate()

@@ -121,7 +121,15 @@ pub(crate) async fn reach(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, Error> {
 /// When Windows can't open the file, or the task fails.
 pub async fn open_item(window: Window, path: PathBuf) -> Result<Option<PathBuf>, Error> {
     let owner = owner(&window);
-    spawn_blocking(move || imp::open_item(owner, path)).await?
+    spawn_blocking(move || {
+        let path = if crate::phones::is_phone(&into_text(&path)) {
+            crate::phones::copy_to_temp(&path)?
+        } else {
+            path
+        };
+        imp::open_item(owner, path)
+    })
+    .await?
 }
 
 /// Windows' "Open with" app picker.
@@ -131,7 +139,15 @@ pub async fn open_item(window: Window, path: PathBuf) -> Result<Option<PathBuf>,
 /// When the picker can't be shown, or the task fails.
 pub async fn open_with(window: Window, path: PathBuf) -> Result<(), Error> {
     let owner = owner(&window);
-    spawn_blocking(move || imp::open_with(owner, path)).await?
+    spawn_blocking(move || {
+        let path = if crate::phones::is_phone(&into_text(&path)) {
+            crate::phones::copy_to_temp(&path)?
+        } else {
+            path
+        };
+        imp::open_with(owner, path)
+    })
+    .await?
 }
 
 /// Runs a program or script as administrator, as File Explorer's "Run as administrator" does: Windows

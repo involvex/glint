@@ -397,7 +397,7 @@ impl Explorer {
         // A flat view asks the engine for every file; the run itself has no words.
         let (asked, query) = if flat { (FLAT_QUERY, "") } else { (query, query) };
         // What's in the Recycle Bin, the Gallery or Recent isn't in folders to search: the box filters it as it's typed.
-        if scope.is_recycle_bin() || scope.is_gallery() || scope.is_recent() {
+        if scope.is_recycle_bin() || scope.is_gallery() || scope.is_recent() || scope.is_shell() {
             if scope.is_recycle_bin() {
                 cx.emit(ExplorerEvent::Find(FindNotice::NothingBelowRecycleBin));
             }
@@ -540,7 +540,7 @@ impl Explorer {
     pub fn can_flatten(&self, tab: TabId) -> bool {
         self.tabs
             .get(&tab)
-            .is_some_and(|t| t.ready && t.location.is_folder_path() && t.archive().is_none())
+            .is_some_and(|t| t.ready && t.location.is_folder_path() && !t.location.is_shell() && t.archive().is_none())
     }
 
     /// Ctrl+B, in the active tab: every file of the folder and its subfolders as one list, or, when that is

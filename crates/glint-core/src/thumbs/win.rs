@@ -161,6 +161,19 @@ impl Failed {
     }
 }
 
+/// The shell item at `path`, including a phone's stored path, which has no path on a disk.
+///
+/// # Errors
+///
+/// When Windows cannot open the item.
+fn shell_item(path: &Path) -> Result<ShellItem, CallError> {
+    let text = into_text(path);
+    if let Some((device, names)) = glint_model::shell_path::parts(&text) {
+        return glint_win::shell::portable_item(&device, &names);
+    }
+    ShellItem::from_path(path)
+}
+
 /// The item's thumbnail through `IShellItemImageFactory`, at most `size` pixels on each side: only
 /// from Windows' thumbnail cache with `cached_only` (a millisecond or two, at a smaller size when
 /// that's all the cache has), otherwise made by the file type's thumbnail handler where Windows runs
@@ -178,7 +191,7 @@ pub(crate) fn from_shell(path: &Path, size: u32, cached_only: bool) -> Result<Pi
     };
     // Thumbnails are asked for at 1024 pixels at most.
     let edge = u16::try_from(size).unwrap_or(u16::MAX);
-    let bitmap = ShellItem::from_path(path)?.picture(edge, kind)?;
+    let bitmap = shell_item(path)?.picture(edge, kind)?;
     finish(bitmap.pixels(MAX_SIDE), false)
 }
 
@@ -207,7 +220,7 @@ pub(crate) fn made_here(path: &Path, size: u32) -> Result<Pixels, Failed> {
     let Some(cache) = CACHE.with(|c| c.get_or_init(|| ThumbnailCache::new().ok()).clone()) else {
         return from_shell(path, size, false);
     };
-    let item = ShellItem::from_path(path)?;
+    let item = shell_item(path)?;
     let thumbnail = cache.thumbnail(&item, size)?.ok_or(Failed::NoPixels)?;
     let opaque = thumbnail.opaque();
     finish(thumbnail.pixels(MAX_SIDE), opaque)

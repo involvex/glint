@@ -34,6 +34,12 @@ pub async fn create_entry(parent: String, name: String, item: NewItem) -> Result
 /// When `name` isn't a valid name ([`Error::BadName`]), `parent` is a read-only archive or a server's list of shares, no
 /// free name is left, or Windows can't create it.
 pub fn create_numbered(parent: &str, name: &str, item: NewItem) -> Result<String, Error> {
+    if crate::phones::is_phone(parent) {
+        if !matches!(item, NewItem::Folder) {
+            return Err(Error::BadName);
+        }
+        return crate::phones::new_folder(parent, name);
+    }
     // Made of text, so the text loses nothing.
     create_numbered_in(Path::new(parent), OsStr::new(name), item).map(into_text)
 }

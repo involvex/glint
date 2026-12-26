@@ -17,7 +17,7 @@ use super::rows::{RowCells, RowFileMarks, RowFileMedia, RowSpec, Rows, build_row
 use super::sets::TabSet;
 use super::source::Source;
 use super::tab::Tab;
-use super::types::{Drive, ExplorerEvent, KnownFolder, KnownId, Pane, TabId, ViewMode, tab_name};
+use super::types::{Drive, ExplorerEvent, KnownFolder, KnownId, Pane, Phone, TabId, ViewMode, tab_name};
 use crate::core_bridge::{self, CoreEvent};
 use crate::state::UiState;
 use glint_core::shell::Mover;
@@ -269,6 +269,8 @@ pub struct Explorer {
     /// How the panes of the first list and the second (0 and 1) are laid out while neither shows a set.
     pub(super) beside: Mosaic<usize>,
     pub(super) drives: Arc<[Drive]>,
+    /// Portable devices under This PC, as last read with the drives.
+    pub(super) phones: Arc<[Phone]>,
     /// When the list in `drives` was asked for.
     pub(super) drives_asked: Option<Instant>,
     /// Waits for the drives that weren't quick enough for that list.
@@ -361,6 +363,7 @@ impl Explorer {
             arranged: Mosaic::of(0),
             beside: side_by_side(2),
             drives: Arc::from(Vec::new()),
+            phones: Arc::from(Vec::new()),
             drives_asked: None,
             late_drives: None,
             known: Arc::from(Vec::new()),
@@ -529,6 +532,12 @@ impl Explorer {
     #[must_use]
     pub fn drives(&self) -> &Arc<[Drive]> {
         &self.drives
+    }
+
+    /// The portable devices under This PC, as last read ([`Explorer::refresh_drives`]).
+    #[must_use]
+    pub fn phones(&self) -> &Arc<[Phone]> {
+        &self.phones
     }
 
     /// Home, Desktop… as found at start.

@@ -55,6 +55,7 @@ pub mod po;
 #[cfg(test)]
 mod proptests;
 pub mod rank;
+pub mod shell_path;
 pub mod sidebar;
 pub mod since;
 pub mod store;

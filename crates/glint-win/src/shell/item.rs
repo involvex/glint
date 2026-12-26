@@ -11,8 +11,8 @@ use windows::Win32::Foundation::SIZE;
 use windows::Win32::System::Com::IBindCtx;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, IShellItemImageFactory, SHCreateItemFromIDList,
-    SHCreateItemFromParsingName, SIGDN, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY,
-    SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
+    SHCreateItemFromParsingName, SHGetIDListFromObject, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
+    SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::{HSTRING, Interface as _};
 
@@ -58,6 +58,12 @@ impl ShellItem {
         display_name(&self.0, SIGDN_NORMALDISPLAY)
     }
 
+    /// The name the shell parses the item by, which a phone has even when it has no path on a disk.
+    #[must_use]
+    pub fn parsing_name(&self) -> Option<OsString> {
+        display_name(&self.0, SIGDN_DESKTOPABSOLUTEPARSING)
+    }
+
     /// A picture of the item, at most `size` pixels on each side.
     ///
     /// # Errors
@@ -76,6 +82,23 @@ impl ShellItem {
     /// The item as windows-rs takes it.
     pub(crate) fn get(&self) -> &IShellItem {
         &self.0
+    }
+
+    /// An item the shell already made. The item stays alive for as long as this value does.
+    pub(crate) fn from_com(item: IShellItem) -> Self {
+        Self(item)
+    }
+
+    /// The item's ID list, which a drag or the clipboard hands to another program.
+    ///
+    /// # Errors
+    ///
+    /// When the shell cannot name the item by an ID list.
+    pub(crate) fn id_list(&self) -> Result<IdList, CallError> {
+        // SAFETY: a live item. The list is allocated for the caller to free.
+        let pidl = unsafe { SHGetIDListFromObject(&self.0) }.named("SHGetIDListFromObject")?;
+        // SAFETY: SHGetIDListFromObject allocated the list, and nothing else frees it.
+        unsafe { IdList::from_raw(pidl) }.ok_or_else(|| CallError::last("SHGetIDListFromObject"))
     }
 }
 

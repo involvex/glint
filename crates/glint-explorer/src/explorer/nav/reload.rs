@@ -5,7 +5,7 @@ use super::{Landed, REREAD_PAUSE_MAX, REREAD_SLOW, Refresh, failure_notice};
 use crate::explorer::model::Explorer;
 use crate::explorer::source::{DriveList, Fut};
 use crate::explorer::tab::Rereading;
-use crate::explorer::types::{Drive, DriveKind, ExplorerEvent, ListKind, NavOptions, Notice, TabId};
+use crate::explorer::types::{Drive, DriveKind, ExplorerEvent, ListKind, NavOptions, Notice, Phone, TabId};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{into_text, same_path};
 use gpui_kit::AppContext as _;
@@ -203,7 +203,10 @@ impl Explorer {
         let is_inside = |location: &Location| {
             // The folder comes as text, so the tab's location is compared as text.
             let path = location.text().to_lowercase();
-            path == top || path.strip_prefix(&top).is_some_and(|rest| rest.starts_with('\\'))
+            path == top
+                || path
+                    .strip_prefix(&top)
+                    .is_some_and(|rest| rest.starts_with(['\\', '/']))
         };
         for tab in self.tabs.values_mut() {
             tab.below.take_if(|below| is_inside(below));
@@ -295,13 +298,17 @@ impl Explorer {
     pub fn refresh_drives(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let asked = Some(cx.background_executor().now());
         let reading = self.source.drives();
+        let phones = self.source.phones();
         cx.spawn(async move |this, cx| {
-            if let Ok(DriveList { drives, late }) = reading.await {
+            let listed = reading.await;
+            let phones = phones.await;
+            if let Ok(DriveList { drives, late }) = listed {
                 this.update(cx, |this, cx| {
                     // A drive that is slow to answer holds its list up, and a newer one can be here first.
                     if asked >= this.drives_asked {
                         this.drives_asked = asked;
                         this.show_drives(drives, cx);
+                        this.show_phones(phones, cx);
                         this.late_drives = Some(cx.spawn(async move |this, cx| {
                             while let Ok(drive) = late.recv().await {
                                 this.update(cx, |this, cx| this.drive_answered(drive, cx)).ok();
@@ -310,8 +317,25 @@ impl Explorer {
                     }
                 })
                 .ok();
+            } else {
+                this.update(cx, |this, cx| this.show_phones(phones, cx)).ok();
             }
         })
+    }
+
+    /// Shows the portable devices as Windows has them now. A tab on a phone that went goes to This PC.
+    fn show_phones(&mut self, phones: Vec<Phone>, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.phones, phones.into());
+        if before == self.phones {
+            return;
+        }
+        cx.emit(ExplorerEvent::DrivesChanged);
+        cx.notify();
+        for phone in before.iter() {
+            if self.phones.iter().all(|now| now.path != phone.path) {
+                self.leave(&phone.path, self.visible_tabs(), cx);
+            }
+        }
     }
 
     /// Shows what a drive says that wasn't quick enough for the list.

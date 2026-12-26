@@ -461,6 +461,20 @@ fn what_is_on_a_drive_that_isnt_there_isnt_gone() {
 }
 
 #[test]
+fn a_phone_path_stays_as_it_is_and_is_not_treated_as_a_missing_disk_file() {
+    let path = glint_model::shell_path::identity("not-a-connected-device", &["No Phone", "Storage"]);
+    assert_eq!(normalize_exact(&path).expect("kept"), path);
+    assert_eq!(folder_stamp(&path).expect("no stamp"), 0.0);
+    assert_eq!(gone(vec![PathBuf::from(&path)]), [] as [PathBuf; 0]);
+    let error = read_listing(&path).expect_err("this stored path is not the connected phone");
+    assert!(
+        error.message.to_lowercase().contains("phone"),
+        "FindFirstFile would not mention the phone: {}",
+        error.message
+    );
+}
+
+#[test]
 fn what_is_in_a_folder_among_the_paths_goes_along_with_it() {
     let scratch = Scratch::new("outermost");
     let paths = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| scratch.path().join(name)).collect() };

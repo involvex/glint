@@ -566,7 +566,7 @@ impl Tab {
     }
 
     /// Whether it shows a real folder: not This PC, the Recycle Bin, Recent, a server's list of shares, or a search's
-    /// results.
+    /// results. A folder on a portable device is one.
     pub fn shows_a_folder(&self) -> bool {
         self.find.is_none() && self.location.is_folder_path() && self.server().is_none()
     }
@@ -883,7 +883,7 @@ impl Tab {
         match &self.location {
             Location::Disk(path) => self.server().is_none().then_some(path),
             Location::Archive { file, .. } => file.parent(),
-            Location::Place(_) => None,
+            Location::Place(_) | Location::Shell(_) => None,
         }
     }
 

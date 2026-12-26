@@ -2,7 +2,7 @@
 
 use super::{BIN_STORE, FakeDisk, Folder, empty_folder, key};
 use crate::explorer::source::{Effect, Resolved, Source};
-use crate::explorer::types::{Drive, KnownFolder, ListKind};
+use crate::explorer::types::{Drive, KnownFolder, ListKind, Phone};
 use glint_core::index::Elsewhere;
 use glint_model::better_names::Told;
 use glint_model::entries::{FileEntry, Sort, SortKey, sort_entries};
@@ -167,6 +167,11 @@ impl FakeDisk {
     /// Sets the drives that reading the drives answers.
     pub fn set_drives(&self, drives: Vec<Drive>) {
         self.state.borrow_mut().drives = drives;
+    }
+
+    /// Sets the portable devices that reading them answers.
+    pub fn set_phones(&self, phones: Vec<Phone>) {
+        self.state.borrow_mut().phones = phones;
     }
 
     /// Holds reading the drives back until the returned sender sends (or is dropped).

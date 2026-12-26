@@ -7,7 +7,7 @@
 use super::tree::{Kids, Tree};
 use crate::components::plugin_pages::Way;
 use crate::components::this_pc::is_ejectable;
-use crate::explorer::{Drive, DriveKind, KnownFolder, KnownId, drive_name};
+use crate::explorer::{Drive, DriveKind, KnownFolder, KnownId, Phone, drive_name};
 use glint_core::fsx::CloudDrive;
 use glint_model::file_dialog::Offered;
 use glint_model::location::{self, Location};
@@ -457,6 +457,8 @@ pub(super) struct Inputs<'a> {
     pub location: &'a Location,
     pub known: &'a [KnownFolder],
     pub drives: &'a [Drive],
+    /// The portable devices under This PC.
+    pub phones: &'a [Phone],
     /// The cloud drives, none unless they are wanted (`settings.clouds.in_sidebar`).
     pub clouds: &'a [CloudDrive],
     pub pinned: &'a [Location],
@@ -886,6 +888,9 @@ fn push_this_pc(rows: &mut Vec<Row>, i: &Inputs) {
     for d in i.drives_of(SidebarSection::ThisPc) {
         push_drive(rows, i, d);
     }
+    for phone in i.phones {
+        push_phone(rows, i, phone);
+    }
     for cloud in i.clouds {
         push_cloud(rows, i, cloud);
     }
@@ -944,6 +949,29 @@ fn push_drive(rows: &mut Vec<Row>, i: &Inputs, d: &Drive) {
     if tree.is_some() {
         push_kids(rows, i, &place, 0);
     }
+}
+
+/// A portable device under This PC. Its folders stay in the list, not in the tree: listing them asks the phone.
+fn push_phone(rows: &mut Vec<Row>, i: &Inputs, phone: &Phone) {
+    let place = Location::parse(&phone.path);
+    let free = crate::kit::free_of(phone.total, phone.free);
+    rows.push(Row::Place(Place {
+        glyph: Glyph::Drive(DriveKind::Removable),
+        label: Label::Plain(phone.name.clone().into()),
+        location: place.clone(),
+        active: i.here(&place),
+        detail: if free.is_empty() {
+            crate::t!("Portable device")
+        } else {
+            free
+        },
+        tree: None,
+        capacity: (phone.total != 0).then_some((phone.total, phone.free)),
+        eject: None,
+        added: None,
+        gutter: i.folder_tree,
+        tile: false,
+    }));
 }
 
 /// A cloud drive's folder, with the folders open in its tree.
@@ -1269,6 +1297,7 @@ mod tests {
     struct World {
         known: Vec<KnownFolder>,
         drives: Vec<Drive>,
+        phones: Vec<Phone>,
         clouds: Vec<CloudDrive>,
         pinned: Vec<String>,
         files: Vec<Location>,
@@ -1302,6 +1331,7 @@ mod tests {
                     drive("E:\\", "Photos", DriveKind::Removable, 0, 0),
                     drive("\\\\wsl.localhost\\Ubuntu", "Ubuntu", DriveKind::Wsl, 0, 0),
                 ],
+                phones: Vec::new(),
                 clouds: Vec::new(),
                 pinned: vec!["D:\\Work\\تقارير".to_string()],
                 files: Vec::new(),
@@ -1341,6 +1371,7 @@ mod tests {
                 location: &Location::parse(path),
                 known: &self.known,
                 drives: &self.drives,
+                phones: &self.phones,
                 clouds: &self.clouds,
                 pinned: &pinned,
                 files: &self.files,
@@ -2213,6 +2244,27 @@ mod tests {
             rows.iter()
                 .any(|r| matches!(r, Row::Place(p) if p.glyph == Glyph::RecycleBin && p.active))
         );
+    }
+
+    #[test]
+    fn a_phone_is_listed_under_this_pc_after_the_drives() {
+        let mut world = World::new();
+        let path = glint_model::shell_path::identity("device", &["POCO X8 Pro Max"]);
+        world.phones.push(Phone {
+            path: path.clone(),
+            name: "POCO X8 Pro Max".into(),
+            total: 0,
+            free: 0,
+        });
+        let rows = world.rows("", true);
+        let phone = rows.iter().find_map(|row| match row {
+            Row::Place(place) if place.location == Location::parse(&path) => Some(place),
+            _ => None,
+        });
+        let phone = phone.expect("the phone is a row");
+        assert!(matches!(phone.label, Label::Plain(ref name) if name == "POCO X8 Pro Max"));
+        assert!(phone.eject.is_none());
+        assert!(phone.tree.is_none());
     }
 
     #[test]

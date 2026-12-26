@@ -160,6 +160,11 @@ impl Source for CoreSource {
         })
     }
 
+    fn phones(&self) -> Fut<Vec<glint_core::phones::Phone>> {
+        let running = async_runtime::spawn_blocking(glint_core::phones::devices);
+        Box::pin(async move { running.await.unwrap_or_default() })
+    }
+
     fn known_folders(&self) -> Fut<Vec<KnownFolder>> {
         let running = async_runtime::spawn_blocking(known_folders);
         Box::pin(async move { running.await.unwrap_or_default() })
@@ -171,7 +176,7 @@ impl Source for CoreSource {
             let typed = text.clone();
             let place = async_runtime::spawn_blocking(move || launch::typed_path(&typed)).await;
             let path = place.ok().flatten().unwrap_or(text);
-            if path == THIS_PC {
+            if path == THIS_PC || glint_model::aware::path::this_pc_name(path.trim()) {
                 return Ok(None);
             }
             glint_core::fsx::resolve_path(path).await.map(Some)

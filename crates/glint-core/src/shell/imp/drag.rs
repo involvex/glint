@@ -52,12 +52,21 @@ pub(crate) fn drop_on(target: &Path, files: &[PathBuf]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The shell item at `path`, including a phone's stored path.
+fn drag_item(path: &Path) -> Option<ShellItem> {
+    let text = glint_model::paths::into_text(path);
+    if let Some((device, names)) = glint_model::shell_path::parts(&text) {
+        return glint_win::shell::portable_item(&device, &names).ok();
+    }
+    ShellItem::from_path(path).ok()
+}
+
 /// A Windows 11-style translucent drag preview card, 96 pixels square: the first item's cached thumbnail or icon, a
 /// stacked card behind it when dragging several items, and a count badge. Only the thumbnail cache is asked, and then
 /// the icon, so that the UI thread never waits on a thumbnail handler.
 fn drag_picture(first: &Path, count: usize) -> Option<DragPicture> {
     const SIDE: u16 = 96;
-    let item = ShellItem::from_path(first).ok()?;
+    let item = drag_item(first)?;
     let mut icon = item
         .picture(56, PictureKind::IN_CACHE_ONLY)
         .or_else(|_| item.picture(56, PictureKind::ICON_ONLY))

@@ -35,8 +35,9 @@ impl Track {
         if result.is_err() {
             return;
         }
-        if let Some(from) = path(item, SIGDN_FILESYSPATH) {
-            let to = path(created, name);
+        // A phone has no path on a disk: its shell parsing name is what the caller holds.
+        if let Some(from) = path(item, SIGDN_FILESYSPATH).or_else(|| path(item, SIGDN_DESKTOPABSOLUTEPARSING)) {
+            let to = path(created, name).or_else(|| path(created, SIGDN_DESKTOPABSOLUTEPARSING));
             self.done
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -139,9 +140,17 @@ impl IFileOperationProgressSink_Impl for Track_Impl {
         _: &PCWSTR,
         _: &PCWSTR,
         _: u32,
-        _: HRESULT,
-        _: Ref<'_, IShellItem>,
+        result: HRESULT,
+        created: Ref<'_, IShellItem>,
     ) -> windows::core::Result<()> {
+        if result.is_ok()
+            && let Some(to) = path(&created, SIGDN_FILESYSPATH).or_else(|| path(&created, SIGDN_DESKTOPABSOLUTEPARSING))
+        {
+            self.done.lock().unwrap_or_else(PoisonError::into_inner).push(Done {
+                from: to.clone(),
+                to: Some(to),
+            });
+        }
         Ok(())
     }
     fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {

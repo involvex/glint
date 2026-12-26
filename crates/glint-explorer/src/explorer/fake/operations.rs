@@ -196,7 +196,27 @@ pub(super) fn is_away(state: &State, path: &Path) -> bool {
 
 /// The last part of the entry's path: its name with every unit (a recycled item's path is its `$R` copy).
 pub(super) fn own_name(entry: &FileEntry) -> &OsStr {
+    if glint_model::shell_path::is_shell_path(&into_text(&entry.path)) {
+        return entry.name.as_ref();
+    }
     name_there(&entry.path).unwrap_or_default()
+}
+
+/// The stored path of `name` in a phone folder, or `None` when `folder` is not a phone path.
+fn shell_child(folder: &Path, name: &OsStr) -> Option<PathBuf> {
+    let text = into_text(folder);
+    glint_model::shell_path::is_shell_path(&text).then(|| item_in(folder, name))
+}
+
+/// The path of `name` in `folder`. A phone folder joins with `/` and percent-encodes the name, as a listing does.
+fn item_in(folder: &Path, name: &OsStr) -> PathBuf {
+    let text = into_text(folder);
+    if glint_model::shell_path::is_shell_path(&text)
+        && let Some(joined) = glint_model::shell_path::join(&text, &into_text(name))
+    {
+        return PathBuf::from(joined);
+    }
+    folder.join(name)
 }
 
 pub(super) fn taken(state: &State, folder: &Path, name: &OsStr) -> bool {
@@ -213,6 +233,7 @@ pub(super) fn copy_tree(state: &mut State, source: &FileEntry, folder: &Path, na
     let made = with_details(
         RawEntry {
             name: name.to_os_string(),
+            path: shell_child(folder, name),
             dir: source.dir,
             size: source.size,
             modified: source.modified + i64::from(anew),
@@ -255,7 +276,10 @@ pub(super) fn remove_tree(state: &mut State, path: &Path) {
     }
     let own = key(path);
     let below = format!("{own}\\");
-    state.folders.retain(|k, _| *k != own && !k.starts_with(&below));
+    let under = format!("{own}/");
+    state
+        .folders
+        .retain(|k, _| *k != own && !k.starts_with(&below) && !k.starts_with(&under));
 }
 
 /// "name (2).ext", the way Explorer numbers a name that is taken, and "v1.2 (2)" for a folder, whose whole name is
@@ -292,7 +316,8 @@ pub(super) fn make_numbered(
         .ok_or(DiskError::NoFreeName)?;
     let made = with_details(
         RawEntry {
-            name: free.into(),
+            name: free.clone().into(),
+            path: shell_child(folder, OsStr::new(&free)),
             dir,
             attrs: if dir { attr::DIRECTORY } else { 0 },
             modified: 100,
@@ -468,7 +493,7 @@ pub(super) fn transfer(
         if kind == JobKind::Move && in_use(state, from) {
             continue;
         }
-        let there = entry_of(state, dest.join(own_name(&entry)));
+        let there = entry_of(state, item_in(dest, own_name(&entry)));
         let another = there.filter(|there| there.dir && entry.dir && !same_item(&there.path, from));
         if let Some(there) = another {
             let inside = state.folders.get(&key(from)).map(|folder| &folder.entries[..]);

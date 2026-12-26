@@ -3,7 +3,7 @@
 use super::id_list::{IdList, InFolder};
 use super::open::folder_of;
 use crate::error::{CallError, Named};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{IShellItemArray, SHCreateShellItemArrayFromIDLists};
 use windows::core::{AgileReference, HSTRING};
@@ -87,10 +87,23 @@ fn id_lists(paths: &[PathBuf]) -> Result<Vec<IdList>, ItemsError> {
             .zip(path.file_name())
             .and_then(|(folder, name)| folder.item(name));
         // What the folder doesn't find is asked for by its whole path, which has the last word.
-        let list = named.or_else(|| IdList::from_path(path));
+        // A phone has no path on a disk: its stored path is walked to the shell item, and that item's ID list.
+        let list = named.or_else(|| IdList::from_path(path)).or_else(|| phone_list(path));
         lists.push(list.ok_or_else(|| ItemsError::NotFound(path.clone()))?);
     }
     Ok(lists)
+}
+
+/// The ID list of a stored phone path, or `None` when `path` is not one or the shell cannot find it.
+fn phone_list(path: &Path) -> Option<IdList> {
+    let stored = path.to_str()?;
+    if !stored
+        .get(.."shell:mtp:".len())
+        .is_some_and(|start| start.eq_ignore_ascii_case("shell:mtp:"))
+    {
+        return None;
+    }
+    super::portable::item_stored(stored).ok()?.id_list().ok()
 }
 
 /// Items of the shell that any thread may ask for.
@@ -158,7 +171,7 @@ mod tests {
             std::fs::write(path, "x").expect("a file");
         }
         // Only a path that Windows takes as it is makes these.
-        let whole = |path: &std::path::Path| PathBuf::from(format!(r"\\?\{}", path.display()));
+        let whole = |path: &Path| PathBuf::from(format!(r"\\?\{}", path.display()));
         let ends = ["dots...", "a space ", "a."].map(|name| two.join(name));
         for path in &ends {
             std::fs::write(whole(path), "x").expect("a file");

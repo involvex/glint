@@ -163,6 +163,25 @@ impl CopyEngine {
         unsafe { self.engine.DeleteItem(item.get(), NO_SINK) }.named("IFileOperation::DeleteItem")
     }
 
+    /// Queues a new folder named `name` in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// When the engine refuses the operation.
+    pub fn new_folder(&self, folder: &ShellItem, name: &OsStr) -> Result<(), CallError> {
+        // SAFETY: a method of the engine, with a live folder and a name that outlives the call.
+        unsafe {
+            self.engine.NewItem(
+                folder.get(),
+                windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0,
+                &HSTRING::from(name),
+                PCWSTR::null(),
+                NO_SINK,
+            )
+        }
+        .named("IFileOperation::NewItem")
+    }
+
     /// Queues the renaming of `item` to `name`.
     ///
     /// # Errors

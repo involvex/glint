@@ -481,7 +481,7 @@ pub(super) fn tools_menu(f: &Facts, selected: &[FileEntry], fold: Fold, sizing: 
         applies.then(|| Node::Item(Entry::ask(label, icon, event)))
     };
     let mut nodes = folded_in(f, fold, sizing);
-    if in_folder {
+    if in_folder && !f.location.is_shell() {
         nodes.push(Node::Item(Entry::new(
             t!("Open in Terminal"),
             IconName::SquareTerminal,

@@ -140,6 +140,7 @@ impl AddressBar {
             .map(|root| {
                 let look = match root.kind {
                     RootKind::Drive(kind) => Look::Drive(kind),
+                    RootKind::Portable => Look::Drive(explorer::DriveKind::Removable),
                     RootKind::Known(id) => Look::Known(id),
                     RootKind::Recent => Look::Recent,
                     RootKind::Gallery => Look::Gallery,
@@ -199,7 +200,7 @@ impl AddressBar {
             Location::Place(Place::Recent) => Look::Recent,
             Location::Place(Place::Gallery) => Look::Gallery,
             Location::Place(Place::Plugin(place)) => Look::Plugin(icon_at(explorer, *place)),
-            Location::Disk(_) | Location::Archive { .. } => {
+            Location::Disk(_) | Location::Archive { .. } | Location::Shell(_) => {
                 if let Some(drive) = explorer::drive_at(&self.seen.drives, location) {
                     Look::Drive(drive.kind)
                 } else if let Some(known) = self

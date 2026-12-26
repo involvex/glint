@@ -81,11 +81,21 @@ impl Drop for Raising {
 /// `Error::Item` when Windows can't make an item of `path` (it isn't there, say), and `Error::LooseEnding` when it would
 /// make one of another item: it drops the dots and spaces that end a name.
 fn item(path: &Path) -> Result<ShellItem, Error> {
+    let text = into_text(path);
+    if crate::phones::is_phone(&text) {
+        let Some((device, names)) = glint_model::shell_path::parts(&text) else {
+            return Err(Error::NotFound);
+        };
+        return glint_win::shell::portable_item(&device, &names).map_err(|e| Error::Item {
+            path: text,
+            error: e.into(),
+        });
+    }
     if is_misread(path) {
         return Err(Error::LooseEnding(loose_name(path)));
     }
     ShellItem::from_path(path).map_err(|e| Error::Item {
-        path: into_text(path),
+        path: text,
         error: e.into(),
     })
 }
@@ -153,7 +163,11 @@ impl Asked {
     /// `Error::Item` when Windows can't make an item of `path`.
     fn item(&mut self, path: &Path) -> Result<ShellItem, Error> {
         let made = item(path)?;
-        self.note(path, made.file_system_path().as_deref());
+        // A phone has no path on a disk: the sink reports the name the shell parses, and that name finds the path asked for.
+        let shell = made
+            .file_system_path()
+            .or_else(|| made.parsing_name().map(PathBuf::from));
+        self.note(path, shell.as_deref());
         Ok(made)
     }
 
@@ -484,7 +498,11 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
             }
         }
         FileOp::Delete { paths, how, confirm } => {
-            engine.set_flags(delete_flags(how, confirm))?;
+            let mut flags = delete_flags(how, confirm);
+            if crate::phones::any_phone(&paths) {
+                flags = flags | Flags::WANT_NUKE_WARNING;
+            }
+            engine.set_flags(flags)?;
             for path in &paths {
                 engine.delete_item(&asked.item(path)?)?;
             }

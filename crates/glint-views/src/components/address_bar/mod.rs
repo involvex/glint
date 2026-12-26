@@ -152,6 +152,8 @@ fn path_views(explorer: &Explorer, location: &Location, is_archive: impl Fn(&Loc
                 place_name(&crumb.name)
             } else if let Some(drive) = drive {
                 explorer::drive_name(drive)
+            } else if crumb.location.is_shell() {
+                crumb.name
             } else {
                 // A root that is no drive is shown by its path.
                 crumb.location.text().into_owned()
@@ -616,7 +618,13 @@ impl AddressBar {
     /// `window` that it wasn't copied.
     fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The clipboard takes the path as text.
-        self.copied = clipboard::copy_text(cx, self.seen.location.text().into_owned()).is_ok();
+        let shown = if self.seen.location.is_shell() {
+            glint_model::shell_path::display_path(&self.seen.location.text(), &t!("This PC"))
+                .unwrap_or_else(|| self.seen.location.text().into_owned())
+        } else {
+            self.seen.location.text().into_owned()
+        };
+        self.copied = clipboard::copy_text(cx, shown).is_ok();
         if !self.copied {
             // No mark from an earlier copy stays to say otherwise.
             cx.notify();
@@ -753,7 +761,7 @@ impl AddressBar {
 /// the Recycle Bin, Recent or the Gallery.
 fn crumb_folder(crumb: &CrumbView) -> Option<&Path> {
     match &crumb.location {
-        Location::Disk(folder) if !crumb.archive => Some(folder),
+        Location::Disk(folder) | Location::Shell(folder) if !crumb.archive => Some(folder),
         _ => None,
     }
 }

@@ -295,7 +295,7 @@ impl Explorer {
             .filter_map(|id| self.tabs.get(&id))
             .filter_map(|t| match &t.location {
                 Location::Disk(path) => Some(into_text(path)),
-                Location::Archive { .. } | Location::Place(_) => None,
+                Location::Archive { .. } | Location::Place(_) | Location::Shell(_) => None,
             })
             .collect();
         let key = paths.join("\n");

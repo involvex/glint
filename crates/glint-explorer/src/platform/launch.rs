@@ -174,6 +174,13 @@ pub(crate) fn says_where(text: &str) -> bool {
         || text.starts_with("//")
         || text.starts_with('%')
         || text.strip_prefix('~').is_some_and(from_home)
+        || glint_model::shell_path::is_shell_path(text)
+        || glint_model::aware::path::copied_path(text).is_some_and(|path| {
+            glint_model::shell_path::is_shell_path(path)
+                || path
+                    .split_once(['\\', '/'])
+                    .is_some_and(|(first, rest)| glint_model::aware::path::this_pc_name(first) && !rest.is_empty())
+        })
         || is_shell_location(text)
 }
 
@@ -183,6 +190,9 @@ pub(crate) fn typed_path(text: &str) -> Option<String> {
     let text = text.trim().trim_matches('"');
     if let Some(place) = resolve_virtual_location(text) {
         return Some(place.path);
+    }
+    if glint_model::shell_path::is_shell_path(text) {
+        return Some(text.to_string());
     }
     if after_prefix(text, "shell:").is_some() {
         let _apartment = Sta::enter().ok();
@@ -206,6 +216,23 @@ fn target_with_mode(arg: &str, cwd: &Path, force_select: bool) -> Goes {
     }
     let resolved_file_url = file_url_to_path(arg);
     let arg = resolved_file_url.as_deref().unwrap_or(arg);
+    if glint_model::shell_path::is_shell_path(arg) || glint_core::phones::is_display_path(arg) {
+        return match glint_core::phones::resolve(arg) {
+            Ok(found) if found.dir && !force_select => Goes::Here(Target {
+                path: found.path,
+                select: None,
+            }),
+            Ok(found) => {
+                let parent = glint_model::shell_path::parent(&found.path).unwrap_or_default();
+                let path = if parent.is_empty() { found.path.clone() } else { parent };
+                Goes::Here(Target {
+                    path,
+                    select: Some(found.path),
+                })
+            }
+            Err(_) => Goes::ToExplorer(arg.to_string()),
+        };
+    }
     if is_shell_location(arg) {
         return Goes::ToExplorer(arg.to_string());
     }

@@ -189,6 +189,8 @@ mod ops_tests;
 #[cfg(test)]
 mod pages_tests;
 #[cfg(test)]
+mod phone_tests;
+#[cfg(test)]
 mod sets_tests;
 #[cfg(test)]
 mod sizes_tests;

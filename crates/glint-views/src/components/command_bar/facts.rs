@@ -195,13 +195,13 @@ impl Facts {
     /// Disk usage's map and Folder sizes are for a folder on disk you may read.
     #[must_use]
     pub fn can_map(&self) -> bool {
-        self.writable_folder() || (self.shows.mapped && self.folder.in_folder)
+        !self.location.is_shell() && (self.writable_folder() || (self.shows.mapped && self.folder.in_folder))
     }
 
     /// Folder sizes: a folder with folders in it (or sizes being measured, so they can be stopped).
     #[must_use]
     pub fn can_size(&self, sizing: bool) -> bool {
-        self.writable_folder() && (self.folder.has_folders || sizing)
+        !self.location.is_shell() && self.writable_folder() && (self.folder.has_folders || sizing)
     }
 
     /// The views can be chosen here.

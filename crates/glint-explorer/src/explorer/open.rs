@@ -246,7 +246,7 @@ impl Explorer {
     #[must_use = "dropping the task cancels the navigation; `.detach()` it to let it run"]
     pub fn go_to(&mut self, text: &str, cx: &mut Context<Self>) -> Task<bool> {
         let value = text.trim();
-        if value.is_empty() || value.eq_ignore_ascii_case("this pc") {
+        if value.is_empty() || glint_model::aware::path::this_pc_name(value) {
             return self.navigate_task(Location::Place(Place::ThisPc), NavOptions::default(), cx);
         }
         if value.eq_ignore_ascii_case("recycle bin") || is_recycle_bin(value) {

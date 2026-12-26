@@ -38,7 +38,7 @@ pub(crate) fn labeled_in(color: Hsla) -> ElementId {
 pub(crate) fn open_folder(place: &Location, across: Pixels, cx: &mut App) -> Div {
     let label = match place {
         Location::Disk(path) => label_of(path, cx),
-        Location::Archive { .. } | Location::Place(_) => None,
+        Location::Archive { .. } | Location::Place(_) | Location::Shell(_) => None,
     };
     labeled_folder(label, &[], across, cx)
 }

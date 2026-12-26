@@ -316,6 +316,7 @@ pub(crate) fn glyph_at(explorer: &Explorer, location: &Location) -> Glyph {
                 }
             }
         }
+        Location::Shell(_) => Glyph::Folder,
     }
 }
 

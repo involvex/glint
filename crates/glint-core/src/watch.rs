@@ -108,6 +108,9 @@ pub fn watch_dirs(window: Window, mut paths: Vec<String>, again: bool) -> impl F
         on_screen.folders.retain(|k, _| wanted.contains(k));
         // Only those to look at now.
         paths.retain(|path| {
+            if crate::phones::is_phone(path) {
+                return false;
+            }
             let folder = on_screen.folders.entry(path_key(path));
             let folder = folder.or_insert_with(|| Folder {
                 path: path.clone(),

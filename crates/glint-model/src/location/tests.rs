@@ -384,6 +384,24 @@ fn json_reads_a_place_in_any_case_and_writes_it_as_glint_spells_it() {
 }
 
 #[test]
+fn a_phone_path_is_a_shell_location_whose_parent_is_this_pc_or_the_folder_above() {
+    let device = shell_path::identity(
+        r"\\?\usb#vid_2717&pid_ff48#serial#{6ac27878-a6fa-4155-ba85-f98f491d4f33}",
+        &["POCO X8 Pro Max"],
+    );
+    let storage = shell_path::join(&device, "Interner gemeinsamer Speicher").expect("storage");
+    let location = Location::parse(&storage);
+    assert!(location.is_shell());
+    assert!(!location.is_root());
+    assert_eq!(location.base_name(), "Interner gemeinsamer Speicher");
+    assert_eq!(location.parent(), Location::parse(&device));
+    assert!(Location::parse(&device).is_root());
+    assert_eq!(Location::parse(&device).parent(), Location::Place(Place::ThisPc));
+    let names: Vec<_> = location.crumbs().into_iter().map(|crumb| crumb.name).collect();
+    assert_eq!(names, ["POCO X8 Pro Max", "Interner gemeinsamer Speicher"]);
+}
+
+#[test]
 fn a_map_key_is_the_text_or_the_units_in_hex() {
     let folder = Location::parse(r"C:\Users");
     assert_eq!(folder.map_key(), r"C:\Users");
