@@ -12516,6 +12516,20 @@ msgstr ""
 "bir şey olduğunda sepet yine görünür"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the loading times"
+msgstr "Yükleme sürelerini gizle"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"How long folders, thumbnails and searches took, at the end of the status "
+"bar. The folder's details, which open with a click there, still show them"
+msgstr ""
+"Durum çubuğunun sonundaki, klasörlerin, küçük resimlerin ve aramaların ne "
+"kadar sürdüğü bilgisi. Oraya tıklayınca açılan klasör ayrıntıları bunları "
+"göstermeye devam eder"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Dosyalara daha çok yer"
 
@@ -13028,6 +13042,36 @@ msgstr "Dosya simgeleri"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Rename with a second click"
+msgstr "İkinci tıklamayla yeniden adlandır"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Click the name of the selected item to rename it, as in File Explorer. A "
+"double-click still opens it"
+msgstr ""
+"Dosya Gezgini’ndeki gibi, seçili öğenin adına tıklayarak onu yeniden "
+"adlandırın. Çift tıklama öğeyi yine açar"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Name a new archive right away"
+msgstr "Yeni arşivi hemen adlandır"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Once it is made you can type its name, as with a new folder. Off, it is only "
+"selected"
+msgstr ""
+"Oluşturulur oluşturulmaz adını yazabilirsiniz, yeni klasörde olduğu gibi. "
+"Kapalıyken yalnızca seçilir"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Renaming"
+msgstr "Yeniden adlandırma"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Expand the sidebar on hover"
 msgstr "Üzerine gelindiğinde kenar çubuğunu genişlet"
 
@@ -13148,6 +13192,26 @@ msgstr "Dosya Gezgini'nde sabitlenen klasörler"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Pins them in the sidebar as well, after your own"
 msgstr "Onları kenar çubuğuna da, sizinkilerden sonra sabitler"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Switch to new tabs"
+msgstr "Yeni sekmelere geç"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A folder that you open in a new tab is shown at once. Off, its tab waits "
+"beside the one you are in"
+msgstr ""
+"Yeni sekmede açtığınız klasör hemen gösterilir. Kapalıyken sekmesi, "
+"bulunduğunuz sekmenin yanında bekler"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/knobs.rs
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Tabs"
+msgstr "Sekmeler"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -14547,12 +14611,6 @@ msgstr "Hava durumu"
 #: crates/glint-views/src/components/style/knobs.rs
 msgid "Over everything"
 msgstr "Her şeyin üstünde"
-
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/style/knobs.rs
-#: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Tabs"
-msgstr "Sekmeler"
 
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/knobs.rs
@@ -16176,6 +16234,10 @@ msgstr "aranıyor… {found} bulundu"
 #: crates/glint-views/src/components/status_bar/summary.rs
 msgid "fuzzy"
 msgstr "bulanık"
+
+#: crates/glint-views/src/components/status_bar/summary.rs
+msgid "{found} found"
+msgstr "{found} bulundu"
 
 #: crates/glint-views/src/components/status_bar/summary.rs
 #: crates/glint-views/src/dialogs/timeline/cards.rs

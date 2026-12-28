@@ -236,6 +236,33 @@ impl SettingsView {
         widgets::section("file-icons", t!("File icons"), None, rows, t)
     }
 
+    /// When the box for an item's name opens without F2.
+    pub(super) fn renaming(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![
+            Self::flag(
+                "slow-click-renames",
+                t!("Rename with a second click"),
+                Some(t!(
+                    "Click the name of the selected item to rename it, as in File Explorer. A double-click still opens it"
+                )),
+                s.naming.slow_click,
+                |s, v| s.naming.slow_click = v,
+                t,
+            ),
+            Self::flag(
+                "name-new-archives",
+                t!("Name a new archive right away"),
+                Some(t!(
+                    "Once it is made you can type its name, as with a new folder. Off, it is only selected"
+                )),
+                s.naming.new_archives,
+                |s, v| s.naming.new_archives = v,
+                t,
+            ),
+        ];
+        widgets::section("renaming", t!("Renaming"), None, rows, t)
+    }
+
     /// The sidebar's places, folders and tiles.
     pub(super) fn sidebar(s: &Settings, t: &theme::Tokens) -> AnyElement {
         let rows = vec![
@@ -361,6 +388,21 @@ impl SettingsView {
             vec![add.into_any_element()],
             t,
         )
+    }
+
+    /// What becomes of a folder's new tab.
+    pub(super) fn tabs(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![Self::flag(
+            "new-tabs-in-front",
+            t!("Switch to new tabs"),
+            Some(t!(
+                "A folder that you open in a new tab is shown at once. Off, its tab waits beside the one you are in"
+            )),
+            s.tabs.new_in_front,
+            |s, v| s.tabs.new_in_front = v,
+            t,
+        )];
+        widgets::section("tabs", t!("Tabs"), None, rows, t)
     }
 
     /// Folders side by side.

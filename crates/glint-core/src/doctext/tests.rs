@@ -3,6 +3,8 @@ use super::formats::unescape_url;
 use super::search::{counted_by_place, text_match};
 use super::walk::{glob, is_document, walk};
 use super::*;
+use crate::TextSearch;
+use crate::text_search::{SEARCH_TEST, next_ticket};
 use glint_model::cut::Cut;
 use glint_model::paths::into_text;
 use glint_model::store::MatchOptions;
@@ -140,20 +142,38 @@ fn reads_word_powerpoint_opendocument_and_epub() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Office writes a text box twice, the second time for older versions of it.
+#[test]
+fn the_words_in_a_text_box_are_found_once() {
+    let dir = std::env::temp_dir().join(format!("glint-text-box-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text_box = "<w:txbxContent><w:p><w:r><w:t>In a box</w:t></w:r></w:p></w:txbxContent>";
+    let body = format!(
+        "<w:p><w:r><mc:AlternateContent><mc:Choice>{text_box}</mc:Choice><mc:Fallback><w:pict>{text_box}</w:pict></mc:Fallback>
+            </mc:AlternateContent></w:r></w:p><w:p><w:r><w:t>After it</w:t></w:r></w:p>"
+    );
+    let path = dir.join("a.docx");
+    zip(
+        &path,
+        &[(
+            "word/document.xml",
+            &format!("<w:document><w:body>{body}</w:body></w:document>"),
+        )],
+    );
+    assert_eq!(read(&path).unwrap(), pairs(&[("¶ 1", "In a box"), ("¶ 2", "After it")]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn matches_as_ripgrep_would() {
-    let search = |query: &str, case_sensitive, whole_word, regex| DocSearch {
+    let search = |query: &str, case_sensitive, whole_word, regex| TextSearch {
         query: query.into(),
-        path: String::new(),
         matching: MatchOptions {
             case_sensitive,
             whole_word,
             regex,
         },
-        exclusions: vec![],
-        hidden: false,
-        everything: false,
-        ocr: false,
+        ..TextSearch::default()
     };
     assert!(
         pattern(&search("glint", false, false, false))
@@ -253,19 +273,7 @@ fn long_lines_are_cut_and_exclusions_match_names() {
         "cut between characters"
     );
 
-    let plain = DocSearch {
-        query: String::new(),
-        path: String::new(),
-        matching: MatchOptions::default(),
-        exclusions: vec![],
-        hidden: false,
-        everything: false,
-        ocr: false,
-    };
-    let ocr = DocSearch {
-        ocr: true,
-        ..plain.clone()
-    };
+    let (plain, pictures) = (kinds(false), kinds(true));
     assert!(
         is_document("Report.PDF", &plain)
             && is_document("a.b.xlsx", &plain)
@@ -274,7 +282,7 @@ fn long_lines_are_cut_and_exclusions_match_names() {
             && !is_document("notes.txt", &plain)
     );
     assert!(
-        !is_document("scan.png", &plain) && is_document("scan.PNG", &ocr) && !is_document("notes.txt", &ocr),
+        !is_document("scan.png", &plain) && is_document("scan.PNG", &pictures) && !is_document("notes.txt", &pictures),
         "pictures with OCR only"
     );
     assert!(glob("node_modules", "Node_Modules"));
@@ -288,8 +296,7 @@ fn long_lines_are_cut_and_exclusions_match_names() {
 
 #[test]
 fn walks_to_documents_only() {
-    // `begin` counts for the whole process, so no other test may start a search meanwhile.
-    let _search = SEARCH_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _alone = SEARCH_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = std::env::temp_dir().join(format!("glint-docwalk-{}", std::process::id()));
     for folder in ["sub", "node_modules", ".hidden"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -305,19 +312,16 @@ fn walks_to_documents_only() {
     ] {
         std::fs::write(dir.join(file), b"x").unwrap();
     }
-    let request = |hidden, everything| DocSearch {
-        query: String::new(),
-        path: String::new(),
-        matching: MatchOptions::default(),
+    let request = |hidden, everything| TextSearch {
         exclusions: vec!["node_modules".into(), "*.pdf".into(), "skip.xlsx".into()],
         hidden,
         everything,
-        ocr: false,
+        documents: kinds(false),
+        ..TextSearch::default()
     };
     let found = |hidden, everything| {
-        let run = begin();
         let (tx, rx) = mpsc::sync_channel(64);
-        walk(&[into_text(&dir)], &request(hidden, everything), run, &tx);
+        walk(&[into_text(&dir)], &request(hidden, everything), next_ticket(), &tx);
         drop(tx);
         let mut names: Vec<String> = rx
             .iter()

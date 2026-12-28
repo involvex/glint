@@ -334,10 +334,14 @@ pub struct Settings {
     pub grid: GridSettings,
     /// How the list's rows look.
     pub list: ListSettings,
+    /// When the box for an item's name opens by itself.
+    pub naming: NamingSettings,
     /// What Quick Look does when it opens.
     pub quick_look: QuickLookSettings,
     /// How the two panes look side by side.
     pub panes: PanesSettings,
+    /// What becomes of a tab that is opened from a folder.
+    pub tabs: TabSettings,
     /// What This PC shows.
     pub this_pc: ThisPcSettings,
     /// How Glint starts and stays.
@@ -356,6 +360,8 @@ pub struct Settings {
     pub rail: RailSettings,
     /// What of the window is hidden, whatever the theme has there.
     pub hides: HiddenSettings,
+    /// What the bar under the files says.
+    pub status: StatusSettings,
     /// What the title bar has besides.
     pub title_bar: TitleBarSettings,
     /// Which files are shown by Windows' icons.
@@ -458,6 +464,24 @@ pub struct ListSettings {
     pub double_click_up: bool,
 }
 
+/// When the box for an item's name opens without a command for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamingSettings {
+    /// Whether it does on an archive that was just made, on by default. Off, the archive is only selected.
+    pub new_archives: bool,
+    /// Whether it does on a slow second click on the name of the one item selected, on by default.
+    pub slow_click: bool,
+}
+
+impl Default for NamingSettings {
+    fn default() -> Self {
+        Self {
+            new_archives: true,
+            slow_click: true,
+        }
+    }
+}
+
 /// What Quick Look does when Space opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuickLookSettings {
@@ -470,6 +494,13 @@ pub struct QuickLookSettings {
 pub struct PanesSettings {
     /// Whether each pane has its folder's path over its files, off by default.
     pub paths: bool,
+}
+
+/// A tab that is opened from a folder: with the middle button, by a key or from a menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TabSettings {
+    /// Whether it is shown at once rather than beside the one in front, off by default.
+    pub new_in_front: bool,
 }
 
 /// What This PC shows.
@@ -562,6 +593,13 @@ pub struct HiddenSettings {
     pub column_heads: bool,
     /// Whether the toolbar is, off by default.
     pub toolbar: bool,
+}
+
+/// What the bar under the files says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusSettings {
+    /// Whether it leaves out how long things took, off by default.
+    pub hide_times: bool,
 }
 
 /// What the title bar has besides the address or the tabs.
@@ -821,8 +859,10 @@ impl Default for Settings {
             },
             grid: GridSettings::default(),
             list: ListSettings::default(),
+            naming: NamingSettings::default(),
             quick_look: QuickLookSettings { plays: true },
             panes: PanesSettings::default(),
+            tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
             startup: StartupSettings {
                 restore_tabs: true,
@@ -836,6 +876,7 @@ impl Default for Settings {
             clouds: CloudSettings::default(),
             rail: RailSettings::default(),
             hides: HiddenSettings::default(),
+            status: StatusSettings::default(),
             title_bar: TitleBarSettings::default(),
             windows_icons: WindowsIcons::default(),
             pinned: PinnedSettings::default(),
@@ -936,6 +977,7 @@ impl Settings {
             self.hides.head,
             self.hides.column_heads,
             self.hides.toolbar,
+            self.status.hide_times,
             self.title_bar.mode_switch,
             self.windows_icons.on,
             is_chosen(&self.windows_icons.types),
@@ -949,13 +991,35 @@ impl Settings {
             self.list.stripes,
             !self.quick_look.plays,
             self.panes.paths,
+            self.tabs.new_in_front,
             !self.this_pc.folders,
             !self.for_good.confirm,
             self.list.double_click_up,
+            !self.naming.new_archives,
+            !self.naming.slow_click,
             self.tray.hide_icon,
             is_chosen(&self.file_dialogs),
         ];
         chosen.iter().filter(|chosen| **chosen).count()
+    }
+
+    /// The sidebar's part of the file: what it shows, in which order, and how it looks.
+    ///
+    /// # Errors
+    ///
+    /// When `out` can't take a field.
+    fn write_sidebar<S>(&self, out: &mut S) -> Result<(), S::Error>
+    where
+        S: serde::ser::SerializeStruct,
+    {
+        out.serialize_field("sidebarTiles", &self.sidebar.sidebar_tiles)?;
+        out.serialize_field("sidebarFolded", &self.sidebar_folded)?;
+        write_chosen(out, "sidebarHidden", &self.sidebar_hidden)?;
+        write_chosen(out, "sidebarOrder", &self.sidebar_order)?;
+        write_chosen(out, "sidebarFootOrder", &self.sidebar_foot_order)?;
+        write_switched_off(out, "compactFooter", self.rail.compact_footer)?;
+        write_chosen(out, "sidebarClouds", &self.clouds.in_sidebar)?;
+        write_chosen(out, "sidebarOpensOnHover", &self.rail.opens_on_hover)
     }
 }
 
@@ -1006,6 +1070,7 @@ impl Serialize for Settings {
         write_chosen(&mut out, "listStripes", &self.list.stripes)?;
         write_switched_off(&mut out, "quickLookPlays", self.quick_look.plays)?;
         write_chosen(&mut out, "panePaths", &self.panes.paths)?;
+        write_chosen(&mut out, "newTabsInFront", &self.tabs.new_in_front)?;
         write_switched_off(&mut out, "thisPcFolders", self.this_pc.folders)?;
         out.serialize_field("confirmDelete", &self.file_ops.confirm_delete)?;
         write_switched_off(&mut out, "confirmDeleteForGood", self.for_good.confirm)?;
@@ -1032,21 +1097,17 @@ impl Serialize for Settings {
         out.serialize_field("showReadme", &self.folder.show_readme)?;
         out.serialize_field("readmeOpen", &self.folder.readme_open)?;
         write_chosen(&mut out, "doubleClickUp", &self.list.double_click_up)?;
+        write_switched_off(&mut out, "nameNewArchives", self.naming.new_archives)?;
+        write_switched_off(&mut out, "slowClickRenames", self.naming.slow_click)?;
         out.serialize_field("autoUpdate", &self.app.auto_update)?;
         out.serialize_field("haptics", &self.app.haptics)?;
         out.serialize_field("labels", &self.labels)?;
         out.serialize_field("followXyplorer", &self.app.follow_xyplorer)?;
-        out.serialize_field("sidebarTiles", &self.sidebar.sidebar_tiles)?;
-        out.serialize_field("sidebarFolded", &self.sidebar_folded)?;
-        write_chosen(&mut out, "sidebarHidden", &self.sidebar_hidden)?;
-        write_chosen(&mut out, "sidebarOrder", &self.sidebar_order)?;
-        write_chosen(&mut out, "sidebarFootOrder", &self.sidebar_foot_order)?;
-        write_switched_off(&mut out, "compactFooter", self.rail.compact_footer)?;
-        write_chosen(&mut out, "sidebarClouds", &self.clouds.in_sidebar)?;
-        write_chosen(&mut out, "sidebarOpensOnHover", &self.rail.opens_on_hover)?;
+        self.write_sidebar(&mut out)?;
         write_chosen(&mut out, "hideHead", &self.hides.head)?;
         write_chosen(&mut out, "hideColumnHeads", &self.hides.column_heads)?;
         write_chosen(&mut out, "hideToolbar", &self.hides.toolbar)?;
+        write_chosen(&mut out, "hideTimes", &self.status.hide_times)?;
         write_chosen(&mut out, "modeSwitch", &self.title_bar.mode_switch)?;
         write_chosen(&mut out, "windowsIcons", &self.windows_icons.on)?;
         write_chosen(&mut out, "windowsIconTypes", &self.windows_icons.types)?;
@@ -1125,6 +1186,7 @@ lenient_deserialize!(Settings {
     "listStripes" => list.stripes,
     "quickLookPlays" => quick_look.plays,
     "panePaths" => panes.paths,
+    "newTabsInFront" => tabs.new_in_front,
     "thisPcFolders" => this_pc.folders,
     "confirmDelete" => file_ops.confirm_delete,
     "confirmDeleteForGood" => for_good.confirm,
@@ -1151,6 +1213,8 @@ lenient_deserialize!(Settings {
     "showReadme" => folder.show_readme,
     "readmeOpen" => folder.readme_open,
     "doubleClickUp" => list.double_click_up,
+    "nameNewArchives" => naming.new_archives,
+    "slowClickRenames" => naming.slow_click,
     "autoUpdate" => app.auto_update,
     "haptics" => app.haptics,
     "labels" => labels,
@@ -1166,6 +1230,7 @@ lenient_deserialize!(Settings {
     "hideHead" => hides.head,
     "hideColumnHeads" => hides.column_heads,
     "hideToolbar" => hides.toolbar,
+    "hideTimes" => status.hide_times,
     "modeSwitch" => title_bar.mode_switch,
     "windowsIcons" => windows_icons.on,
     "windowsIconTypes" => windows_icons.types,

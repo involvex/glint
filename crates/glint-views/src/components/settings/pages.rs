@@ -237,7 +237,9 @@ impl Page {
                 "listing",
                 "grid",
                 "file-icons",
+                "renaming",
                 "sidebar",
+                "tabs",
                 "panes",
                 "this-pc",
                 "gallery",
@@ -593,6 +595,11 @@ pub const SEARCH: &[Entry] = &[
         glint_model::english!("Hide the toolbar"),
         "command bar buttons bottom island dock remove off space room",
     ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Hide the loading times"),
+        "status bar bottom corner speed milliseconds ms seconds read in shown in found in time count remove off",
+    ),
     entry(Page::Layout, glint_model::english!("Corners"), "rounded square radius"),
     entry(
         Page::Layout,
@@ -895,6 +902,21 @@ pub const SEARCH: &[Entry] = &[
         Page::Files,
         glint_model::english!("Double-click an empty part to go up"),
         "double click background blank space parent folder back mouse",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Rename with a second click"),
+        "slow double click twice single name edit f2 mouse pen file explorer",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Name a new archive right away"),
+        "compress zip 7z rename after compressing select only",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Switch to new tabs"),
+        "open in new tab front foreground background behind middle click go to follow immediately at once browser",
     ),
     entry(
         Page::Files,

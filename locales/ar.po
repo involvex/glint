@@ -13368,6 +13368,19 @@ msgstr ""
 "تظهر حين يكون فيها شيء"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the loading times"
+msgstr "إخفاء أزمنة التحميل"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"How long folders, thumbnails and searches took, at the end of the status "
+"bar. The folder's details, which open with a click there, still show them"
+msgstr ""
+"كم استغرقت المجلدات والصور المصغرة وعمليات البحث، في نهاية شريط الحالة. "
+"وتبقى ظاهرة في تفاصيل المجلد التي تفتحها نقرة هناك"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "مساحة أكبر للملفات"
 
@@ -13860,6 +13873,36 @@ msgstr "أيقونات الملفات"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Rename with a second click"
+msgstr "إعادة التسمية بنقرة ثانية"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Click the name of the selected item to rename it, as in File Explorer. A "
+"double-click still opens it"
+msgstr ""
+"انقر اسم العنصر المحدد لإعادة تسميته، كما في مستكشف الملفات. ويبقى النقر "
+"المزدوج لفتحه"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Name a new archive right away"
+msgstr "تسمية الأرشيف الجديد فورًا"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Once it is made you can type its name, as with a new folder. Off, it is only "
+"selected"
+msgstr ""
+"ما إن يُنشأ حتى يمكنك كتابة اسمه، كما مع المجلد الجديد. عند الإيقاف، يُحدَّد "
+"فقط"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Renaming"
+msgstr "إعادة التسمية"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Expand the sidebar on hover"
 msgstr "توسيع الشريط الجانبي عند تمرير المؤشر فوقه"
 
@@ -13977,6 +14020,26 @@ msgstr "المجلدات المثبّتة في مستكشف الملفات"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Pins them in the sidebar as well, after your own"
 msgstr "يثبّتها في الشريط الجانبي أيضًا، بعد ما ثبّتّه بنفسك"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Switch to new tabs"
+msgstr "الانتقال إلى علامات التبويب الجديدة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A folder that you open in a new tab is shown at once. Off, its tab waits "
+"beside the one you are in"
+msgstr ""
+"يظهر المجلد الذي تفتحه في علامة تبويب جديدة على الفور. عند الإيقاف، تنتظر "
+"علامته بجانب العلامة التي أنت فيها"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/knobs.rs
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Tabs"
+msgstr "علامات التبويب"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -15409,12 +15472,6 @@ msgstr "الطقس"
 #: crates/glint-views/src/components/style/knobs.rs
 msgid "Over everything"
 msgstr "فوق كل شيء"
-
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/style/knobs.rs
-#: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Tabs"
-msgstr "علامات التبويب"
 
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/knobs.rs
@@ -17312,6 +17369,10 @@ msgstr "جارٍ البحث… عُثر على {found}"
 #: crates/glint-views/src/components/status_bar/summary.rs
 msgid "fuzzy"
 msgstr "تقريبي"
+
+#: crates/glint-views/src/components/status_bar/summary.rs
+msgid "{found} found"
+msgstr "عُثر على {found}"
 
 #: crates/glint-views/src/components/status_bar/summary.rs
 #: crates/glint-views/src/dialogs/timeline/cards.rs

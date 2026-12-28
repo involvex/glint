@@ -263,6 +263,46 @@ fn a_double_click_that_goes_up_is_off_and_kept_once_it_was_chosen() {
 }
 
 #[test]
+fn a_name_that_opens_by_itself_is_on_and_kept_once_it_was_switched_off() {
+    let mut state = AppState::default();
+    let naming = state.settings.naming;
+    assert!(naming.new_archives && naming.slow_click);
+    let json = persisted_json(&state).unwrap();
+    assert!(
+        !json.contains("nameNewArchives") && !json.contains("slowClickRenames"),
+        "{json}"
+    );
+    state.settings.naming.new_archives = false;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""nameNewArchives":false"#), "{json}");
+    assert!(!json.contains("slowClickRenames"), "each for itself: {json}");
+    assert_eq!(load_persisted(&json), state);
+    state.settings.naming.slow_click = false;
+    let json = persisted_json(&state).unwrap();
+    let kept = r#""nameNewArchives":false,"slowClickRenames":false,"#;
+    assert!(json.contains(kept), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn a_new_tab_opens_behind_and_the_bar_says_the_times_until_that_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.tabs.new_in_front);
+    assert!(!state.settings.status.hide_times);
+    let json = persisted_json(&state).unwrap();
+    assert!(
+        !json.contains("newTabsInFront") && !json.contains("hideTimes"),
+        "{json}"
+    );
+    state.settings.tabs.new_in_front = true;
+    state.settings.status.hide_times = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""newTabsInFront":true"#), "{json}");
+    assert!(json.contains(r#""hideTimes":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn deleting_for_good_asks_and_is_saved_once_it_doesnt() {
     let mut state = AppState::default();
     assert!(state.settings.for_good.confirm);

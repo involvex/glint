@@ -12670,6 +12670,20 @@ msgstr ""
 "({0}). Der Korb erscheint weiterhin, sobald etwas darin ist"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the loading times"
+msgstr "Ladezeiten ausblenden"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"How long folders, thumbnails and searches took, at the end of the status "
+"bar. The folder's details, which open with a click there, still show them"
+msgstr ""
+"Wie lange Ordner, Miniaturansichten und Suchen gedauert haben, am Ende der "
+"Statusleiste. Die Ordnerdetails, die dort per Klick aufgehen, zeigen es "
+"weiterhin"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Mehr Platz für die Dateien"
 
@@ -13187,6 +13201,36 @@ msgstr "Dateisymbole"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Rename with a second click"
+msgstr "Mit einem zweiten Klick umbenennen"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Click the name of the selected item to rename it, as in File Explorer. A "
+"double-click still opens it"
+msgstr ""
+"Klicken Sie auf den Namen des ausgewählten Elements, um es umzubenennen, wie "
+"im Datei-Explorer. Ein Doppelklick öffnet es weiterhin"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Name a new archive right away"
+msgstr "Ein neues Archiv gleich benennen"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Once it is made you can type its name, as with a new folder. Off, it is only "
+"selected"
+msgstr ""
+"Sobald es erstellt ist, können Sie seinen Namen eingeben, wie bei einem "
+"neuen Ordner. Wenn aus, wird es nur ausgewählt"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Renaming"
+msgstr "Umbenennen"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Expand the sidebar on hover"
 msgstr "Seitenleiste beim Darüberfahren ausklappen"
 
@@ -13306,6 +13350,26 @@ msgstr "Im Datei-Explorer angeheftete Ordner"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Pins them in the sidebar as well, after your own"
 msgstr "Heftet sie auch an die Seitenleiste an, hinter die eigenen"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Switch to new tabs"
+msgstr "Zu neuen Registerkarten wechseln"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A folder that you open in a new tab is shown at once. Off, its tab waits "
+"beside the one you are in"
+msgstr ""
+"Ein Ordner, den Sie in einer neuen Registerkarte öffnen, wird sofort "
+"angezeigt. Wenn aus, wartet seine Registerkarte neben der aktuellen"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/knobs.rs
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Tabs"
+msgstr "Registerkarten"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -14722,12 +14786,6 @@ msgstr "Wetter"
 #: crates/glint-views/src/components/style/knobs.rs
 msgid "Over everything"
 msgstr "Über allem"
-
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/style/knobs.rs
-#: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Tabs"
-msgstr "Registerkarten"
 
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/knobs.rs
@@ -16371,6 +16429,10 @@ msgstr "Suche läuft… {found} gefunden"
 #: crates/glint-views/src/components/status_bar/summary.rs
 msgid "fuzzy"
 msgstr "unscharf"
+
+#: crates/glint-views/src/components/status_bar/summary.rs
+msgid "{found} found"
+msgstr "{found} gefunden"
 
 #: crates/glint-views/src/components/status_bar/summary.rs
 #: crates/glint-views/src/dialogs/timeline/cards.rs

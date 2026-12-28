@@ -15,11 +15,11 @@ use glint_model::shortcuts::Shortcuts;
 use glint_model::store::{
     Accent, AppSettings, AppState, Backdrop, CleanupSettings, CloudSettings, ColumnWidths, CompareSettings,
     FileOpSettings, FolderSettings, FolderView, FontSize, ForGoodSettings, GridSettings, HiddenSettings, HistoryItem,
-    InterfaceSize, ListSettings, MatchOptions, Mode, OrderedMap, PanesSettings, PinnedSettings, PreviewPlace,
-    PreviewSettings, QuickLookSettings, RailSettings, RemoteConnection, SavedSearch, SearchOptions, Session,
-    SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings, StripSettings, TabScroll, TextSearchSettings,
-    TextWeight, Theme, ThisPcSettings, TitleBarSettings, TransferSettings, TraySettings, TreeSettings, ViewMode,
-    WindowsIcons, Workspace, parse_persisted, persisted_json,
+    InterfaceSize, ListSettings, MatchOptions, Mode, NamingSettings, OrderedMap, PanesSettings, PinnedSettings,
+    PreviewPlace, PreviewSettings, QuickLookSettings, RailSettings, RemoteConnection, SavedSearch, SearchOptions,
+    Session, SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings, StatusSettings, StripSettings,
+    TabScroll, TabSettings, TextSearchSettings, TextWeight, Theme, ThisPcSettings, TitleBarSettings, TransferSettings,
+    TraySettings, TreeSettings, ViewMode, WindowsIcons, Workspace, parse_persisted, persisted_json,
 };
 use glint_model::{Location, Place};
 use serde::{Deserialize, Serialize};
@@ -205,8 +205,13 @@ fn expected() -> AppState {
                 wide_folders: false,
             },
             list: ListSettings::default(),
+            naming: NamingSettings {
+                new_archives: true,
+                slow_click: true,
+            },
             quick_look: QuickLookSettings { plays: true },
             panes: PanesSettings::default(),
+            tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
             folder: FolderSettings {
                 per_folder_views: false,
@@ -231,6 +236,7 @@ fn expected() -> AppState {
             clouds: CloudSettings::default(),
             rail: RailSettings::default(),
             hides: HiddenSettings::default(),
+            status: StatusSettings::default(),
             title_bar: TitleBarSettings::default(),
             windows_icons: WindowsIcons::default(),
             pinned: PinnedSettings::default(),

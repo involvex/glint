@@ -299,6 +299,24 @@ fn patterns_are_added_trimmed_once_and_taken_out_with_their_cross(cx: &mut TestA
     assert!(has(&mut visual, "Stop excluding مجلد_قديم"));
 }
 
+/// Issues #142 and #145, and the second click on a name.
+#[gpui_kit::test]
+fn when_a_name_opens_and_where_a_new_tab_goes_can_be_chosen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    let chosen = |visual: &mut VisualTestContext| {
+        let s = settings(visual);
+        (s.naming.slow_click, s.naming.new_archives, s.tabs.new_in_front)
+    };
+    assert_eq!(chosen(&mut visual), (true, true, false));
+    go_to(&mut visual, "renaming");
+    click(&mut visual, "settings-switch-slow-click-renames");
+    click(&mut visual, "settings-switch-name-new-archives");
+    go_to(&mut visual, "tabs");
+    click(&mut visual, "settings-switch-new-tabs-in-front");
+    assert_eq!(chosen(&mut visual), (false, false, true));
+}
+
 /// Issue #117.
 #[gpui_kit::test]
 fn the_types_with_windows_icons_are_there_with_their_switch_and_can_be_typed_in_one_go(cx: &mut TestAppContext) {

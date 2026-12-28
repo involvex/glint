@@ -12879,6 +12879,19 @@ msgstr ""
 "nadal się pojawia, gdy coś w nim jest"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the loading times"
+msgstr "Ukryj czasy wczytywania"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"How long folders, thumbnails and searches took, at the end of the status "
+"bar. The folder's details, which open with a click there, still show them"
+msgstr ""
+"Ile trwało wczytanie folderów i miniatur oraz wyszukiwanie, na końcu paska "
+"stanu. Szczegóły folderu, które otwiera tam kliknięcie, nadal je pokazują"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Więcej miejsca na pliki"
 
@@ -13387,6 +13400,36 @@ msgstr "Ikony plików"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Rename with a second click"
+msgstr "Zmieniaj nazwę drugim kliknięciem"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Click the name of the selected item to rename it, as in File Explorer. A "
+"double-click still opens it"
+msgstr ""
+"Kliknij nazwę zaznaczonego elementu, aby ją zmienić, jak w Eksploratorze "
+"plików. Dwukrotne kliknięcie nadal otwiera element"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Name a new archive right away"
+msgstr "Od razu nazywaj nowe archiwum"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Once it is made you can type its name, as with a new folder. Off, it is only "
+"selected"
+msgstr ""
+"Gdy tylko powstanie, możesz wpisać jego nazwę, jak przy nowym folderze. Po "
+"wyłączeniu jest tylko zaznaczane"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Renaming"
+msgstr "Zmiana nazwy"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Expand the sidebar on hover"
 msgstr "Rozwijaj pasek boczny po najechaniu kursorem"
 
@@ -13505,6 +13548,26 @@ msgstr "Foldery przypięte w Eksploratorze plików"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Pins them in the sidebar as well, after your own"
 msgstr "Przypina je także do paska bocznego, za Twoimi"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Switch to new tabs"
+msgstr "Przechodź do nowych kart"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A folder that you open in a new tab is shown at once. Off, its tab waits "
+"beside the one you are in"
+msgstr ""
+"Folder otwarty w nowej karcie pojawia się od razu. Po wyłączeniu jego karta "
+"czeka obok bieżącej"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/knobs.rs
+#: crates/glint-views/src/components/tab_strip/draw.rs
+msgid "Tabs"
+msgstr "Karty"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -14916,12 +14979,6 @@ msgstr "Pogoda"
 #: crates/glint-views/src/components/style/knobs.rs
 msgid "Over everything"
 msgstr "Nad wszystkim"
-
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/style/knobs.rs
-#: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Tabs"
-msgstr "Karty"
 
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/knobs.rs
@@ -16634,6 +16691,10 @@ msgstr "wyszukiwanie… znaleziono: {found}"
 #: crates/glint-views/src/components/status_bar/summary.rs
 msgid "fuzzy"
 msgstr "rozmyte"
+
+#: crates/glint-views/src/components/status_bar/summary.rs
+msgid "{found} found"
+msgstr "znaleziono: {found}"
 
 #: crates/glint-views/src/components/status_bar/summary.rs
 #: crates/glint-views/src/dialogs/timeline/cards.rs
