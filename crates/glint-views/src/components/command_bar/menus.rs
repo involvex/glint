@@ -6,8 +6,8 @@
 //! back. The bar draws these menus itself, not the shared `MenuHost`, which leaves a pick alone.
 
 use super::facts::{Facts, Fold, Pair};
-use crate::actions::BINDINGS;
-use crate::components::menus::{Command, Entry, MenuEvent, NoCleanup, Node, Run, Task, key_text, why_not_clean_up};
+use crate::components::keyed::keys_of;
+use crate::components::menus::{Command, Entry, MenuEvent, NoCleanup, Node, Run, Task, on_disk, why_not_clean_up};
 use crate::components::settings::side_names;
 use crate::explorer::NewKind;
 use crate::kit::prelude::*;
@@ -19,42 +19,10 @@ use glint_model::paths::{base_name, into_text};
 use glint_model::store::ViewMode;
 use glint_model::style::{Bar, BarAlign, BarEdge, BarFill, BarPart, BarShape, BarWords};
 
-/// The first key bound to `action`, as menus word it ("Ctrl+Shift+N"; Delete is "Del"), from `actions::BINDINGS`.
-pub fn keys_of(action: &dyn Action) -> Option<String> {
-    BINDINGS
-        .iter()
-        .find(|binding| action.partial_eq(&*(binding.action)()))
-        .map(|binding| key_text(binding.keys))
-}
-
-/// A tooltip: `template` translated ("Cut ({0})" is a catalog's text, so the shortcut can sit where the language
-/// puts it), then `{0}`, `{1}`… replaced by the keys `BINDINGS` gives the actions.
-pub fn keyed(template: &'static str, actions: &[&dyn Action]) -> SharedString {
-    keyed_with(template, actions, &[])
-}
-
-/// [`keyed`] with `{name}` placeholders (a count, a file's name) too. Keys and values are filled in one pass, as `t!`
-/// fills them, so a value with braces in it (a file named `x{b}.txt`) is never filled in again.
-pub fn keyed_with(template: &'static str, actions: &[&dyn Action], vars: &[(&str, &str)]) -> SharedString {
-    let keys: Vec<(String, String)> = actions
-        .iter()
-        .enumerate()
-        .map(|(i, action)| (i.to_string(), keys_of(*action).unwrap_or_default()))
-        .collect();
-    let all: Vec<(&str, &str)> = keys
-        .iter()
-        .map(|(i, keys)| (i.as_str(), keys.as_str()))
-        .chain(vars.iter().copied())
-        .collect();
-    glint_model::i18n::t(i18n::language(), template, &all)
-        .into_owned()
-        .into()
-}
-
 /// A row that runs a workspace action by `Pick`, showing the key the action has.
 fn picked(label: SharedString, icon: IconName, pick: Pick, keys: Option<&dyn Action>) -> Entry {
     let mut entry = Entry::pick(label, icon, pick);
-    entry.hint = keys.and_then(keys_of).map(SharedString::from);
+    entry.hint = keys.and_then(keys_of);
     entry
 }
 
@@ -236,8 +204,8 @@ fn tile_rows(tile: TileSize) -> Vec<Node> {
         .collect()
 }
 
-/// The window's switches, all of them whatever the bar still shows beside the menu's button (and narrower still, list
-/// or grid too).
+/// The window's switches, all of them whatever the bar still shows beside the menu's button (and narrower still, the
+/// views too).
 pub(super) fn view_menu(f: &Facts, fold: Fold) -> Vec<Node> {
     let mut nodes = Vec::new();
     // Where views can't be chosen (This PC) they are not offered.
@@ -254,6 +222,11 @@ pub(super) fn view_menu(f: &Facts, fold: Fold) -> Vec<Node> {
                 Some::<&dyn Action>(&crate::actions::GridView),
             ),
             (
+                ViewMode::Photos,
+                t!("Photos"),
+                Some::<&dyn Action>(&crate::actions::PhotosView),
+            ),
+            (
                 ViewMode::Columns,
                 t!("Columns"),
                 Some::<&dyn Action>(&crate::actions::ColumnsView),
@@ -264,8 +237,8 @@ pub(super) fn view_menu(f: &Facts, fold: Fold) -> Vec<Node> {
             nodes.push(Node::Item(entry));
         }
     }
-    // The grid's sizes, which the arrow by the views holds while the bar is wider.
-    if fold >= Fold::Sizes && f.can_view() && f.view == Some(ViewMode::Grid) {
+    // The sizes of tiles, which the arrow by the views holds while the bar is wider.
+    if fold >= Fold::Sizes && f.can_view() && f.view.is_some_and(ViewMode::is_tiles) {
         nodes.push(Node::Menu {
             label: t!("Tile size"),
             icon: Some(IconName::LayoutGrid.into()),
@@ -326,7 +299,7 @@ fn compare_row(pair: Option<&Pair>) -> Option<Node> {
             right: pair.right.clone(),
         },
     );
-    entry.hint = keys_of(&crate::actions::CompareFiles).map(SharedString::from);
+    entry.hint = keys_of(&crate::actions::CompareFiles);
     Some(Node::Item(entry))
 }
 
@@ -470,10 +443,10 @@ pub(super) fn tools_menu(f: &Facts, selected: &[FileEntry], fold: Fold, sizing: 
     // The menus' events carry paths as text.
     let paths: Vec<String> = selected.iter().map(|e| into_text(e.path.clone())).collect();
     let file = match selected {
-        [one] if !one.dir => Some(into_text(one.path.clone())),
+        [one] if !one.dir && on_disk(one) => Some(into_text(one.path.clone())),
         _ => None,
     };
-    let (in_folder, read_only) = (f.folder.in_folder, f.access.read_only);
+    let (in_folder, read_only) = (f.folder.in_folder && !f.on_device(), f.access.read_only);
     // The window's events name the folder as text.
     let folder = f.location.text().into_owned();
     // A row that can't apply here is left out, not greyed.
@@ -481,7 +454,7 @@ pub(super) fn tools_menu(f: &Facts, selected: &[FileEntry], fold: Fold, sizing: 
         applies.then(|| Node::Item(Entry::ask(label, icon, event)))
     };
     let mut nodes = folded_in(f, fold, sizing);
-    if in_folder && !f.location.is_shell() {
+    if in_folder {
         nodes.push(Node::Item(Entry::new(
             t!("Open in Terminal"),
             IconName::SquareTerminal,
@@ -524,12 +497,12 @@ pub(super) fn tools_menu(f: &Facts, selected: &[FileEntry], fold: Fold, sizing: 
         ));
     }
     // Windows' Share takes files, not folders.
-    if !f.access.bin && !selected.is_empty() && selected.iter().all(|e| !e.dir) {
+    if !f.access.bin && !selected.is_empty() && selected.iter().all(|e| !e.dir && on_disk(e)) {
         nodes.push(Node::Heading(t!("Share")));
         nodes.push(Node::Item(Entry::ask(
             t!("Share the selection…"),
             IconName::Share2,
-            MenuEvent::Share { paths },
+            MenuEvent::Share { paths: paths.into() },
         )));
     }
     without_empty_headings(&nodes)

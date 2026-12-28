@@ -512,11 +512,11 @@ impl RemoteDialog {
         for field in Field::ALL {
             let placeholder: SharedString = Self::placeholder(field, form.read(cx));
             let initial = form.read(cx).text(field).to_string();
-            let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(field == Field::Secret)
-                    .placeholder(placeholder)
-            });
+            let input = if field == Field::Secret {
+                password_box(placeholder, window, cx)
+            } else {
+                cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+            };
             if !initial.is_empty() {
                 input.update(cx, |input, cx| input.set_value(initial, window, cx));
             }
@@ -635,7 +635,7 @@ impl RemoteDialog {
             fields = fields.child(Self::test_row(test, t));
         }
 
-        let safe = if glint_core::portable::is_portable() {
+        let safe = if glint_core::remote::forgets_passwords() {
             t!(
                 "Windows' own SMB client opens it, without a drive letter or a place in File Explorer. Windows Credential Manager keeps the password until you sign out of Windows. It's never in Glint's folder."
             )

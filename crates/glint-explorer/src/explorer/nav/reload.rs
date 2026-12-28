@@ -5,7 +5,7 @@ use super::{Landed, REREAD_PAUSE_MAX, REREAD_SLOW, Refresh, failure_notice};
 use crate::explorer::model::Explorer;
 use crate::explorer::source::{DriveList, Fut};
 use crate::explorer::tab::Rereading;
-use crate::explorer::types::{Drive, DriveKind, ExplorerEvent, ListKind, NavOptions, Notice, Phone, TabId};
+use crate::explorer::types::{Drive, DriveKind, ExplorerEvent, Late, ListKind, NavOptions, Notice, TabId};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{into_text, same_path};
 use gpui_kit::AppContext as _;
@@ -14,17 +14,41 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// How long after a phone showed nothing of what is on it that it is asked again.
+const ASK_A_DEVICE_AGAIN: Duration = Duration::from_secs(3);
+
 thread_local! {
-    /// The tab and place a server is watched for (Try again lands on the same page again: one watch is enough). Per
-    /// thread because the explorer lives on the UI thread only, and `watch_server` is an associated function with no
-    /// explorer to hold it.
+    /// The tab and place that a server or a phone is watched for (Try again lands on the same page again: one watch is
+    /// enough). Per thread because the explorer lives on the UI thread only, and `watch_server` is an associated function
+    /// with no explorer to hold it.
     static WATCHED: std::cell::RefCell<HashSet<(TabId, String)>> = std::cell::RefCell::default();
 }
 
-/// How many server watches run now, for a test that checks another place of a tab is watched too.
+/// How many watches run now, for a test that checks another place of a tab is watched too.
 #[cfg(test)]
 pub(super) fn watched() -> usize {
     WATCHED.with(|w| w.borrow().len())
+}
+
+/// A watch of a place that a tab shows, which ends as it is dropped.
+struct Watch((TabId, String));
+
+impl Watch {
+    /// How long a place is watched before the tab is left as it is.
+    const PATIENCE: Duration = Duration::from_mins(10);
+
+    /// None when the place is watched for the tab already.
+    fn begin(id: TabId, location: &Location) -> Option<Self> {
+        let watched = (id, location.fold_key());
+        let is_new = WATCHED.with(|w| w.borrow_mut().insert(watched.clone()));
+        is_new.then(|| Self(watched))
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        WATCHED.with(|w| w.borrow_mut().remove(&self.0));
+    }
 }
 
 impl Explorer {
@@ -196,24 +220,12 @@ impl Explorer {
 
     /// Sends those of `tabs` that show `folder` or a folder in it to This PC. No tab has a way back down to there.
     fn leave(&mut self, folder: &str, tabs: Vec<TabId>, cx: &mut Context<Self>) {
-        let top = folder.trim_end_matches('\\').to_lowercase();
-        if top.is_empty() {
-            return;
-        }
-        let is_inside = |location: &Location| {
-            // The folder comes as text, so the tab's location is compared as text.
-            let path = location.text().to_lowercase();
-            path == top
-                || path
-                    .strip_prefix(&top)
-                    .is_some_and(|rest| rest.starts_with(['\\', '/']))
-        };
         for tab in self.tabs.values_mut() {
-            tab.below.take_if(|below| is_inside(below));
+            tab.below.take_if(|below| below.is_in(folder));
         }
         cx.notify();
         for tab in tabs {
-            let Some(inside) = self.tabs.get_mut(&tab).filter(|t| is_inside(&t.location)) else {
+            let Some(inside) = self.tabs.get_mut(&tab).filter(|t| t.location.is_in(folder)) else {
                 continue;
             };
             inside.nav.gone = true;
@@ -229,23 +241,16 @@ impl Explorer {
     /// A share whose server doesn't answer: knocked on every few seconds while the tab shows it so, and read again as
     /// soon as it answers (asleep, it may take a minute or two to wake). Gives up after ten minutes.
     pub fn watch_server(id: TabId, location: Location, cx: &mut Context<Self>) {
-        let watched = (id, location.fold_key());
-        if !WATCHED.with(|w| w.borrow_mut().insert(watched.clone())) {
+        let Some(watch) = Watch::begin(id, &location) else {
             return;
-        }
+        };
         // glint-core finds a share's server in the share's path as text.
         let server = glint_core::remote::smb::server_of(&location.text()).to_string();
         cx.spawn(async move |this, cx| {
-            struct Done((TabId, String));
-            impl Drop for Done {
-                fn drop(&mut self) {
-                    WATCHED.with(|w| w.borrow_mut().remove(&self.0));
-                }
-            }
-            let _done = Done(watched);
+            let _watch = watch;
             let clock = cx.background_executor().clone();
             let started = clock.now();
-            while clock.now().saturating_duration_since(started) < Duration::from_secs(600) {
+            while clock.now().saturating_duration_since(started) < Watch::PATIENCE {
                 clock.timer(Duration::from_secs(4)).await;
                 let still = this
                     .update(cx, |e, _| {
@@ -276,6 +281,51 @@ impl Explorer {
         .detach();
     }
 
+    /// A phone that shows nothing of what is on it: it is locked, or only charges. It is asked again every few seconds
+    /// while a tab on screen shows it, and read again when it has something, which it tells nobody. It may tell of its
+    /// storages one after another, so it is asked until it says the same twice. Gives up after ten minutes.
+    pub(super) fn watch_device(id: TabId, location: Location, cx: &mut Context<Self>) {
+        let Some(watch) = Watch::begin(id, &location) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let _watch = watch;
+            let clock = cx.background_executor().clone();
+            let started = clock.now();
+            while clock.now().saturating_duration_since(started) < Watch::PATIENCE {
+                clock.timer(ASK_A_DEVICE_AGAIN).await;
+                let asking = this.read_with(cx, |this, _| {
+                    let tab = this.tabs.get(&id).filter(|tab| tab.location.same(&location))?;
+                    let is_shown = this.visible_tabs().contains(&id);
+                    Some(is_shown.then(|| (this.source.list(&location), tab.entries().len())))
+                });
+                let Ok(Some(asking)) = asking else {
+                    return;
+                };
+                let Some((asking, shown)) = asking else {
+                    continue;
+                };
+                // Unplugged, which sends the tab away.
+                let Ok(listed) = asking.await else {
+                    return;
+                };
+                let found = listed.entries.len();
+                if found != shown {
+                    // An explorer gone with its window has no tab to read again.
+                    this.update(cx, |this, cx| {
+                        this.reload(Some(id), cx).detach();
+                        // How much space it has is told only now.
+                        this.refresh_drives(cx).detach();
+                    })
+                    .ok();
+                } else if found > 0 {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// F5: runs the search again when one is shown, otherwise re-reads the folder, or begins a plugin's page anew.
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> Refresh {
         let id = self.active_tab_id();
@@ -289,62 +339,53 @@ impl Explorer {
             cx.emit(ExplorerEvent::PageRefreshed(id));
         }
         cx.emit(ExplorerEvent::ListAgain);
+        self.folder_icons.look_again();
         Refresh::Folder(self.reload(Some(id), cx))
     }
 
-    /// Reads the drives again. A failure keeps the drives already known. One that is slow to answer gets its name and
-    /// size later.
+    /// Reads the drives again, and the phones that are plugged in. A failure keeps those already known. One that is slow
+    /// to answer gets its name and size later.
     #[must_use = "dropping the task cancels the read; `.detach()` it to let it run"]
     pub fn refresh_drives(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let asked = Some(cx.background_executor().now());
         let reading = self.source.drives();
-        let phones = self.source.phones();
         cx.spawn(async move |this, cx| {
-            let listed = reading.await;
-            let phones = phones.await;
-            if let Ok(DriveList { drives, late }) = listed {
+            if let Ok(DriveList { drives, late }) = reading.await {
                 this.update(cx, |this, cx| {
                     // A drive that is slow to answer holds its list up, and a newer one can be here first.
                     if asked >= this.drives_asked {
                         this.drives_asked = asked;
                         this.show_drives(drives, cx);
-                        this.show_phones(phones, cx);
                         this.late_drives = Some(cx.spawn(async move |this, cx| {
-                            while let Ok(drive) = late.recv().await {
-                                this.update(cx, |this, cx| this.drive_answered(drive, cx)).ok();
+                            while let Ok(late) = late.recv().await {
+                                this.update(cx, |this, cx| this.show_late(late, cx)).ok();
                             }
                         }));
                     }
                 })
                 .ok();
-            } else {
-                this.update(cx, |this, cx| this.show_phones(phones, cx)).ok();
             }
         })
     }
 
-    /// Shows the portable devices as Windows has them now. A tab on a phone that went goes to This PC.
-    fn show_phones(&mut self, phones: Vec<Phone>, cx: &mut Context<Self>) {
-        let before = std::mem::replace(&mut self.phones, phones.into());
-        if before == self.phones {
-            return;
-        }
-        cx.emit(ExplorerEvent::DrivesChanged);
-        cx.notify();
-        for phone in before.iter() {
-            if self.phones.iter().all(|now| now.path != phone.path) {
-                self.leave(&phone.path, self.visible_tabs(), cx);
+    /// Shows what wasn't quick enough for the list of the drives.
+    fn show_late(&mut self, late: Late, cx: &mut Context<Self>) {
+        let mut drives = self.drives.to_vec();
+        match late {
+            Late::Drive(drive) => {
+                if let Some(shown) = drives.iter_mut().find(|shown| shown.path == drive.path) {
+                    *shown = drive;
+                }
+            }
+            Late::Devices(devices) => {
+                drives.retain(|drive| drive.kind != DriveKind::Device);
+                // Where the list has them: after the letters.
+                let after = drives.iter().position(|drive| drive.kind == DriveKind::Wsl);
+                let at = after.unwrap_or(drives.len());
+                drives.splice(at..at, devices);
             }
         }
-    }
-
-    /// Shows what a drive says that wasn't quick enough for the list.
-    fn drive_answered(&mut self, drive: Drive, cx: &mut Context<Self>) {
-        let mut drives = self.drives.to_vec();
-        if let Some(shown) = drives.iter_mut().find(|shown| shown.path == drive.path)
-            && *shown != drive
-        {
-            *shown = drive;
+        if drives[..] != self.drives[..] {
             self.show_drives(drives, cx);
         }
     }
@@ -354,13 +395,15 @@ impl Explorer {
     fn show_drives(&mut self, drives: Vec<Drive>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.drives, drives.into());
         let drives = self.drives.clone();
+        self.folder_icons.look_again();
         cx.emit(ExplorerEvent::DrivesChanged);
         // The drives name their tabs ("Local Disk (C:)").
         cx.notify();
-        // The Linux distributions in the list aren't plugged in. Without any other drive in it, Windows couldn't tell.
-        let plugged_in = |drive: &&Drive| drive.kind != DriveKind::Wsl;
-        if drives.iter().any(|drive| plugged_in(&drive)) {
-            for drive in before.iter().filter(plugged_in) {
+        // Without a drive that has a letter in the list, Windows couldn't tell.
+        let has_letter = |drive: &Drive| !matches!(drive.kind, DriveKind::Device | DriveKind::Wsl);
+        if drives.iter().any(has_letter) {
+            // The Linux distributions aren't plugged in.
+            for drive in before.iter().filter(|drive| drive.kind != DriveKind::Wsl) {
                 if drives.iter().all(|now| now.path != drive.path) {
                     self.leave(&drive.path, self.visible_tabs(), cx);
                 }

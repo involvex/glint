@@ -1,15 +1,14 @@
 //! Several folders in one tab: a set. Its folders are tiled where the tab's list has its pane, for as long as that tab is
 //! in front ([`glint_model::mosaic`]).
 //!
-//! Each folder has a tab of its own ([`Tab`]) and, on screen, a pane of its own. Only one of them is in the
-//! list: it stands for the set, and is the key the set is kept under. When another tab comes in front, the panes of the
-//! other folders go and their tabs are kept with how they were laid out; they come back with it. When the one that
-//! stands for the set is closed or taken out, another takes its place in the list and the list goes on in that one's
-//! pane, so nothing that stays on screen is drawn anew.
+//! Each folder has a tab of its own ([`Tab`](super::tab::Tab)) and, on screen, a pane of its own. Only one of them is
+//! in the list: it stands for the set, and is the key the set is kept under. When another tab comes in front, the panes
+//! of the other folders go and their tabs are kept with how they were laid out; they come back with it. When the one
+//! that stands for the set is closed or taken out, another takes its place in the list and the list goes on in that
+//! one's pane, so nothing that stays on screen is drawn anew.
 
 use super::model::{ClosedFolder, ClosedTab, Explorer, Was};
-use super::tab::Tab;
-use super::types::{ExplorerEvent, Pane, TabId, ViewMode};
+use super::types::{ExplorerEvent, Pane, TabId};
 use glint_model::location::Location;
 use glint_model::mosaic::{Mosaic, Side, Spot};
 use gpui_kit::Context;
@@ -140,7 +139,7 @@ impl Explorer {
             })
     }
 
-    /// Gives `pane` the keyboard. Nothing is told of it here.
+    /// Gives `pane` the keyboard. Nobody hears of it here: [`Self::settle`] and [`Self::tell_of_keyboard`] tell.
     pub(super) fn give_keyboard(&mut self, pane: usize) {
         self.active_pane = pane;
         self.visited.retain(|&visited| visited != pane);
@@ -179,10 +178,16 @@ impl Explorer {
             self.remember_current_folder(cx);
         }
         cx.emit(ExplorerEvent::TabsChanged);
-        if before.pane != self.active_pane {
+        self.tell_of_keyboard(before.pane, cx);
+        self.changed(cx);
+    }
+
+    /// Tells the window if another pane than `before` has the keyboard now. It gives the keyboard to that pane's files
+    /// only when it is told: until then the keys go to a pane that isn't in use, or that is gone.
+    pub(super) fn tell_of_keyboard(&self, before: usize, cx: &mut Context<Self>) {
+        if before != self.active_pane {
             cx.emit(ExplorerEvent::PaneFocused);
         }
-        self.changed(cx);
     }
 
     /// Keeps `tab` as the one left last, if another has the keyboard now.
@@ -508,12 +513,7 @@ impl Explorer {
             return;
         }
         let before = self.before();
-        let (view, tiles) = self
-            .active_tab()
-            .map_or((ViewMode::List, None), |tab| (tab.usual.view(), tab.tiles));
-        let id = self.new_tab_id();
-        self.tabs
-            .insert(id, Tab::blank(id, location, view, None).with_tiles(tiles));
+        let id = self.new_tab_like(self.active_tab_id(), location);
         self.open_like(id, self.active_tab_id(), cx);
         let list = self.list_at(spot);
         if let Some(pane) = self.join(list, &Mosaic::of(id), spot) {
@@ -538,12 +538,8 @@ impl Explorer {
 
     /// A new tab on the folder of `id`, in no list yet.
     pub(super) fn copy_of(&mut self, id: TabId) -> Option<TabId> {
-        let tab = self.tabs.get(&id)?;
-        let (location, view, tiles) = (tab.location.clone(), tab.usual.view(), tab.tiles);
-        let copy = self.new_tab_id();
-        self.tabs
-            .insert(copy, Tab::blank(copy, location, view, None).with_tiles(tiles));
-        Some(copy)
+        let location = self.tabs.get(&id)?.location.clone();
+        Some(self.new_tab_like(id, location))
     }
 
     /// Gives the folder in `pane` a tab of its own again: at place `index` of the list of its set, or right after the set.

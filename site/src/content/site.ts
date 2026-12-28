@@ -53,7 +53,7 @@ export const HERO = {
   sub: "The file explorer for Windows that doesn't make you wait.",
   body: "Glint opens folders in milliseconds, shows the size of every folder, and finds any file on any drive as you type. Free, open source, and no account.",
   stats: [
-    { value: 12, decimals: 0, unit: "ms", label: "System32 on screen, all 5,097 items" },
+    { value: 9.4, decimals: 1, unit: "ms", label: "System32 on screen, all 5,133 items" },
     { value: 0.4, decimals: 1, unit: "ms", label: "Every folder in C:\\Windows sized" },
     { value: 7.7, decimals: 1, unit: "ms", label: "One file found among 3 million names" },
     { text: "MIT", label: "Free and open source, on GitHub" },
@@ -63,13 +63,13 @@ export const HERO = {
 export const OPEN = {
   label: "Open",
   lines: ["Open before", "you blink."],
-  body: "A blink lasts 100 to 400 milliseconds. Glint reads a folder in one pass, sorts it in Rust and draws only the rows you can see, so System32's 5,097 items are on screen in 12.",
+  body: "A blink lasts 100 to 400 milliseconds. Glint reads a folder in one pass, sorts it in Rust and draws only the rows you can see, so System32's 5,133 items are on screen in 9.4.",
   blink: { from: 100, to: 400, label: "A blink" },
   marks: [
-    { ms: 9.8, where: "C:\\Windows", what: "114 items" },
-    { ms: 12, where: "System32", what: "5,097 items" },
-    { ms: 23, where: "WinSxS", what: "25,228 items" },
-    { ms: 47, where: "A test folder", what: "100,000 files" },
+    { ms: 6.8, where: "C:\\Windows", what: "114 items" },
+    { ms: 9.4, where: "System32", what: "5,133 items" },
+    { ms: 29, where: "WinSxS", what: "21,629 items" },
+    { ms: 53, where: "A test folder", what: "100,000 files" },
   ],
   source: { text: "A blink, 0.1 to 0.4 s: BioNumbers 100706, after Schiffman, Sensation and Perception (2001)", href: "https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706" },
 };
@@ -125,15 +125,15 @@ export const THEMES = {
       sheet: "themes",
       title: "92 themes to begin with",
       text: "A theme changes colors, icons, shapes, fonts and what is behind it all, with snow, rain and fireflies that move. Try one on your own window, and keep all of it or only the parts you like.",
-      alt: "Glint's window in four themes: a pixel adventure, a coast road at night, a greenhouse of potted plants, and the northern lights",
+      alt: "Glint's window in four themes: a pixel adventure, glowing lava, the northern lights, and a whale that carries a village through the sky",
       link: "See the themes",
       href: SITE.themes,
     },
     {
       sheet: "plugins",
-      title: "13 plugins to begin with",
+      title: "15 plugins to begin with",
       text: "Plugins add what Glint doesn't have: Git, tools for photos, videos, PDFs and mail, 3D models as thumbnails, files on servers. Glint says what a plugin may do before you install it.",
-      alt: "Four plugins at work in Glint: a commit in Git, a video being cut, a 3D model in the preview, and the pages of a PDF being put in order",
+      alt: "Four plugins at work in Glint: a film being cut, the pages of a PDF being put in order, a 3D model in the preview, and a photo before and after its colors are changed",
       link: "See the plugins",
       href: SITE.plugins,
     },
@@ -143,10 +143,10 @@ export const THEMES = {
 export const MORE = {
   label: "More",
   lines: ["What File Explorer", "leaves out."],
-  /** The trailer (site/public/media/glint-trailer*.mp4, the README's as a video, filmed in made-up folders). */
+  /** The clip (site/public/media/glint-1.0*.mp4, the README's as a video, filmed in made-up folders). */
   demo: {
-    alt: "Glint over a mountain lake, from sunrise to the northern lights: a folder of photos opens and its tiles grow with the wheel, an archive shows the size of every folder and then a map of them, a search finds files as it is typed, Quick Look shows them on Space, and two more folders join the first in one tab",
-    caption: "Thirty-nine seconds of Glint, from sunrise to the northern lights: into a folder, the size of every folder, any file as you type, Quick Look on Space, and three folders in one tab.",
+    alt: "A click through Glint 1.0: the wheel turns a list of photos into tiles that grow, an archive shows the size of every folder and then a map of them, a search finds files as it is typed, Quick Look shows a PDF, a spreadsheet, code, a picture and a video on Space, two more folders join the first in one tab, the window wears six of the 92 themes, and three of the 13 plugins turn a 3D model, arrange the pages of a PDF and edit a photo",
+    caption: "Forty seconds of Glint 1.0: the size of every folder, any file as you type, Quick Look on Space, three folders in one tab, then themes and plugins.",
   },
   cards: [
     { shot: "disk-usage", title: "A map of your drive", text: "Every folder and file as a block the size of the space it takes, like WizTree.", alt: "The disk usage map of a studio's archive: every folder and file as a block sized by how much space it takes" },
@@ -159,7 +159,7 @@ export const MORE = {
     { shot: "batch-rename", title: "Rename them all at once", text: "By pattern or by example, with every new name shown first, and one Undo puts them all back.", alt: "Batch rename of ten photos to a name, the date each was taken and a number, with each new name previewed" },
     { shot: "hop-mode", title: "Hop anywhere", text: "Alt+J puts letters on everything in sight: type them to go there, without the mouse.", alt: "Hop mode: a letter on every tab, part of the address, place and file in the window" },
   ],
-  also: ["Two panes to copy, compare and sync", "Archives that open like folders", "Checksums and File X-Ray", "Clean up of old build output", "Time Machine for a folder's past", "Windows shares without a drive letter", "Named workspaces", "A copy queue that checks every copy", "Ctrl+K for every command", "Ctrl+G in any Open or Save dialog", "In Chinese, German and Arabic"],
+  also: ["Two panes to copy, compare and sync", "Archives that open like folders", "Checksums and File X-Ray", "Clean up of old build output", "Time Machine for a folder's past", "Windows shares without a drive letter", "Named workspaces", "A copy queue that checks every copy", "Ctrl+K for every command", "Ctrl+G in any Open or Save dialog", "In ten languages"],
 };
 
 export const GET = {
@@ -168,7 +168,7 @@ export const GET = {
   body: "It installs for your account in a few seconds, without administrator rights, and keeps itself up to date.",
   requirements: "Windows 10 or 11, 64-bit",
   trust: [
-    { icon: "engine", text: "Windows' own file engine" },
+    { icon: "undo", text: "Deletes go to the Recycle Bin" },
     { icon: "lock", text: "No telemetry, no account" },
     { icon: "shield", text: "Signed, checked updates" },
     { icon: "code", text: "Open source, MIT" },

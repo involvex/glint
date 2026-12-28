@@ -43,6 +43,7 @@ fn command_key(command: Command) -> &'static str {
         Command::SendToFolder => "cmd:send-to-folder",
         Command::ListView => "cmd:list-view",
         Command::GridView => "cmd:grid-view",
+        Command::PhotosView => "cmd:photos-view",
         Command::ColumnsView => "cmd:columns-view",
         Command::ToggleHidden => "cmd:toggle-hidden",
         Command::TogglePreview => "cmd:toggle-preview",
@@ -83,6 +84,7 @@ fn task_key(task: &Task) -> String {
                 "task:sort-ascending"
             }
         }
+        Task::FoldersAt(at) => return format!("task:folders-at:{}", format!("{at:?}").to_lowercase()),
         Task::GroupBy(by) => return format!("task:group-by:{}", format!("{by:?}").to_lowercase()),
         Task::TileSize(size) => return format!("task:tile-size:{}", size.as_str()),
     };

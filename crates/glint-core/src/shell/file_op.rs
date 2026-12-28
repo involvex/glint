@@ -10,7 +10,7 @@ use crate::marks::carry::{Uncarried, carry, given, taken};
 use crate::queue::rename_into;
 use crate::recycle::{Recycled, by_rename};
 use crate::{archive, fsx};
-use glint_model::paths::into_text;
+use glint_model::paths::{into_text, is_device_path};
 use glint_win::security::inheritance::FolderRights;
 use glint_win::text::{exact_path, is_misread};
 use std::collections::HashSet;
@@ -52,7 +52,7 @@ pub enum Mover {
 }
 
 /// Paths and names as Windows has them: they may hold an unpaired surrogate, which a String can't.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum FileOp {
     /// Copies `sources` into the folder `dest`.
     Copy {
@@ -117,7 +117,7 @@ pub enum FileOp {
 }
 
 /// An item and where it goes.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Back {
     /// The item as it is now.
     pub path: PathBuf,
@@ -139,7 +139,8 @@ impl Back {
 /// renamed, or its Recycle Bin entry); None when it's gone for good or was skipped.
 #[derive(Debug)]
 pub struct Done {
-    /// The item as it was asked for.
+    /// The item as it was asked for. What went into another folder one by one has the path it had or, when it was
+    /// restored, that of the item it was in: the Recycle Bin has a record of that one alone.
     pub from: PathBuf,
     /// Where it is now. None when it is gone for good or was skipped.
     pub to: Option<PathBuf>,
@@ -156,8 +157,8 @@ fn text(path: &Path) -> String {
 pub struct Performed {
     /// False when the person cancelled in one of Windows' dialogs; what was done before stays done.
     pub completed: bool,
-    /// What became of each item asked for, as Undo takes them back: of a folder that was copied or moved into one of its
-    /// name, it is what went in, one by one. What was there before stays there then.
+    /// What became of each item asked for, as Undo takes them back: of a folder that was copied, moved or restored into
+    /// one of its name, it is what went in, one by one. What was there before stays there then.
     pub items: Vec<Done>,
     /// The items copied or moved whose marks didn't come along. They stay where they were.
     pub uncarried: Vec<Uncarried>,
@@ -186,7 +187,19 @@ pub(super) struct Begun {
 pub async fn file_op(window: Window, op: FileOp, mover: Mover) -> Result<Performed, Error> {
     let owner = owner(&window);
     spawn_blocking(move || {
-        let (op, mover, touched) = prepare_phone_op(op, mover)?;
+        // A Windows share Glint has a connection for is signed in to first (remote/smb.rs).
+        let touched: Vec<String> = match &op {
+            FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => {
+                sources.iter().chain([dest]).map(|path| text(path)).collect()
+            }
+            FileOp::Delete { paths, .. } | FileOp::Purge { paths } => paths.iter().map(|path| text(path)).collect(),
+            FileOp::Rename { path, .. } => vec![text(path)],
+            FileOp::MoveBack { items }
+            | FileOp::Restore { items, .. }
+            | FileOp::CopyInto { items }
+            | FileOp::Sync { items } => items.iter().flat_map(|b| [text(&b.path), text(&b.folder)]).collect(),
+        };
+        crate::remote::smb::ensure_all(touched.iter().map(AsRef::as_ref))?;
         let inside = |path: &Path| archive::is_inside(&text(path));
         let read_only = |path: &Path| archive::is_read_only(&text(path));
         let touches_archive = match &op {
@@ -253,6 +266,9 @@ pub async fn file_op(window: Window, op: FileOp, mover: Mover) -> Result<Perform
         }
         let _freed = crate::host::previews::release(&leaving);
         let _unwatched = crate::watch::let_go_below(&leaving);
+        if touched.iter().any(|path| is_device_path(path)) {
+            return crate::device::file_op(owner, op);
+        }
         match op {
             FileOp::Delete {
                 paths,
@@ -267,41 +283,10 @@ pub async fn file_op(window: Window, op: FileOp, mover: Mover) -> Result<Perform
                 Err(Error::incomplete(performed.items, Error::TooBig(too_big)))
             }
             FileOp::Restore { items, taken } => restore(owner, items, taken),
-            op => {
-                let asked = op;
-                let performed = transfer(owner, asked.clone(), mover)?;
-                Ok(crate::phones::settle(&asked, performed))
-            }
+            op => transfer(owner, op, mover),
         }
     })
     .await?
-}
-
-/// Paths an operation names, with a phone kept on Windows' copy engine and a phone delete made for good.
-///
-/// # Errors
-///
-/// When a share refuses the sign-in.
-fn prepare_phone_op(op: FileOp, mover: Mover) -> Result<(FileOp, Mover, Vec<String>), Error> {
-    // A Windows share Glint has a connection for is signed in to first (remote/smb.rs).
-    let touched: Vec<String> = match &op {
-        FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => {
-            sources.iter().chain([dest]).map(|path| text(path)).collect()
-        }
-        FileOp::Delete { paths, .. } | FileOp::Purge { paths } => paths.iter().map(|path| text(path)).collect(),
-        FileOp::Rename { path, .. } => vec![text(path)],
-        FileOp::MoveBack { items }
-        | FileOp::Restore { items, .. }
-        | FileOp::CopyInto { items }
-        | FileOp::Sync { items } => items.iter().flat_map(|b| [text(&b.path), text(&b.folder)]).collect(),
-    };
-    let phone = crate::phones::any_phone(touched.iter().map(PathBuf::from));
-    if !phone {
-        crate::remote::smb::ensure_all(touched.iter().map(AsRef::as_ref))?;
-    }
-    let mover = crate::phones::mover_for(&op, mover);
-    let op = crate::phones::delete_for_good(op);
-    Ok((op, mover, touched))
 }
 
 /// Renames the item at `path` to `to` when Windows' copy engine can't: it drops the dots and spaces that end a name, and

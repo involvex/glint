@@ -9,7 +9,7 @@ use crate::platform::local_time::local_system_time;
 use crate::testing::{self, has, notices, role_of, window};
 use glint_core::index::HistoryKind as Kind;
 use glint_core::index::{HistoryAnswer, HistoryEvent};
-use glint_model::format::now_ms;
+use glint_model::format::{format_date, now_ms};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::rc::Rc;
@@ -120,7 +120,12 @@ fn the_summary_counts_in_the_languages_form_and_joins_its_parts_as_it_does() {
     let mut kept = answer(Vec::new());
     kept.oldest = 1_700_000_000_000;
     let english = speaking(Language::En, || super::HistoryDialog::summary(&kept, 1)).to_string();
-    assert!(english.starts_with("1 change · kept since Nov 1"), "{english}");
+    // The date is as Windows' region writes it, which isn't English on every PC.
+    let since = format_date(kept.oldest, Some(0), Language::En);
+    assert!(
+        english.starts_with(&format!("1 change · kept since {since} · ")),
+        "{english}"
+    );
     kept.oldest = now_ms();
     let today = speaking(Language::En, || super::HistoryDialog::summary(&kept, 1)).to_string();
     assert!(!today.contains("Today"), "{today}");
@@ -507,7 +512,7 @@ fn an_index_that_is_off_offers_to_turn_it_on_and_then_reads_it(cx: &mut TestAppC
     assert_eq!(on, Some(IndexState::On));
 }
 
-/// A portable copy can't turn it on or update it: it says whose service it uses instead.
+/// A portable copy can't turn on or update an installed Glint's service: it says whose it is instead.
 #[gpui_kit::test]
 fn a_portable_copy_offers_no_instant_search_for_the_history(cx: &mut TestAppContext) {
     let _guard = testing::lock();

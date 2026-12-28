@@ -38,6 +38,8 @@ const PIECES: &[&str] = &[
     "shell:RecycleBinFolder",
     "SHELL:RECENT",
     "shell:Gallery",
+    r"shell:Devices\Pixel 8\",
+    "SHELL:devices/",
     ".zip",
     ".7z",
     ".tar.gz",
@@ -84,6 +86,13 @@ const HAND_PICKED: &[&str] = &[
     "shell:",
     r"shell:Recent\",
     "shell:RecycleBin",
+    "shell:Devices",
+    r"shell:Devices\",
+    r"shell:Devices\\DCIM",
+    r"shell:Devices\Pixel 8",
+    r"shell:Devices\Pixel 8\",
+    "SHELL:devices/Pixel 8/DCIM",
+    r"shell:Devices\Pixel 8\Internal shared storage\photos.zip\2024",
     "C:",
     r"C:\",
     "C:/",
@@ -238,7 +247,7 @@ fn keeps_its_units(path: &OsStr) -> Result<(), TestCaseError> {
     let location = Location::from_path(path);
     let shown = path.to_string_lossy();
     match &location {
-        Location::Disk(disk) => prop_assert_eq!(disk.as_os_str(), path),
+        Location::Disk(kept) | Location::Device(kept) => prop_assert_eq!(kept.as_os_str(), path),
         Location::Archive { file, inside } => {
             let units: Vec<u16> = path.encode_wide().collect();
             let file: Vec<u16> = file.as_os_str().encode_wide().collect();
@@ -253,7 +262,6 @@ fn keeps_its_units(path: &OsStr) -> Result<(), TestCaseError> {
             prop_assert_eq!(rest, inside.as_str());
         }
         Location::Place(place) => prop_assert!(shown.eq_ignore_ascii_case(place.text())),
-        Location::Shell(shell) => prop_assert_eq!(shell.as_os_str(), path),
     }
     let read = Location::parse(&shown);
     prop_assert_eq!(std::mem::discriminant(&location), std::mem::discriminant(&read));
@@ -292,9 +300,6 @@ fn round_trips(location: &Location) -> Result<(), TestCaseError> {
 /// The first check that fails.
 fn agrees(path: &OsStr, other: &OsStr, name: &OsStr) -> Result<(), TestCaseError> {
     let location = Location::from_path(path);
-    if location.is_shell() {
-        return agrees_shell(&location, other);
-    }
     let text = as_text(&location.os_text());
     let read = |text: &str| Location::from_path(from_text(text));
     prop_assert_eq!(location.is_this_pc(), text == paths::THIS_PC);
@@ -303,6 +308,7 @@ fn agrees(path: &OsStr, other: &OsStr, name: &OsStr) -> Result<(), TestCaseError
     prop_assert_eq!(location.is_gallery(), paths::is_gallery(&text));
     prop_assert_eq!(location.is_folder_path(), paths::is_folder_path(&text));
     prop_assert_eq!(location.in_archive_path(), paths::in_archive_path(&text));
+    prop_assert_eq!(location.is_on_device(), paths::is_device_path(&text));
     prop_assert_eq!(location.is_root(), paths::is_root(&text));
     prop_assert_eq!(location.parent(), read(&paths::parent_path(&text)));
     prop_assert_eq!(location.join(name), read(&paths::join_path(&text, &as_text(name))));
@@ -325,27 +331,6 @@ fn agrees(path: &OsStr, other: &OsStr, name: &OsStr) -> Result<(), TestCaseError
     prop_assert_eq!(location.same(&other_location), paths::same_path(&text, &other_text));
     let droppable = !paths::droppable(&[as_text(other)], &text).is_empty();
     prop_assert_eq!(location.droppable(Path::new(other)), droppable);
-    Ok(())
-}
-
-/// A portable device answers from its stored path, not from the rules of a disk path.
-///
-/// # Errors
-///
-/// The first check that fails.
-fn agrees_shell(location: &Location, other: &OsStr) -> Result<(), TestCaseError> {
-    let text = location.text();
-    prop_assert!(location.is_shell());
-    prop_assert!(location.is_folder_path());
-    prop_assert!(!location.is_page());
-    prop_assert_eq!(location.parent().is_this_pc(), location.is_root());
-    if let Some(name) = crate::shell_path::base_name(&text) {
-        prop_assert_eq!(location.base_name(), name);
-    }
-    let trail = location.crumbs();
-    prop_assert!(trail.first().is_some_and(|crumb| crumb.location.is_this_pc()));
-    prop_assert_eq!(trail.last().map(|crumb| &crumb.location), Some(location));
-    let _ = other;
     Ok(())
 }
 

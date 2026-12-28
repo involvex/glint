@@ -3,21 +3,23 @@
 
 use super::Sidebar;
 use super::rows::Row;
-use crate::actions;
 use crate::components::cursor::asks_for_menu;
 use crate::kit::prelude::*;
+use crate::{actions, shortcuts};
 
-/// The files' action that `key` has on the sidebar's rows too, as in File Explorer.
+/// The files' action that `key` has on the sidebar's rows too, as in File Explorer. Enter, Space and Delete are the rows'
+/// own, whatever they do in the files.
 fn for_the_folder_shown(key: &Keystroke) -> Option<Box<dyn Action>> {
-    let held = key.modifiers;
-    match key.key.as_str() {
-        "backspace" if !held.modified() => Some(Box::new(actions::BackOrUp)),
-        "v" if held == Modifiers::control() => Some(Box::new(actions::Paste)),
-        "z" if held == Modifiers::control() => Some(Box::new(actions::Undo)),
-        "y" if held == Modifiers::control() => Some(Box::new(actions::Redo)),
-        "z" if held == Modifiers::control_shift() => Some(Box::new(actions::Redo)),
-        _ => None,
+    if matches!(key.key.as_str(), "enter" | "space" | "delete") && !key.modifiers.modified() {
+        return None;
     }
+    shortcuts::in_files(key).filter(|action| {
+        let action = action.as_any();
+        action.is::<actions::BackOrUp>()
+            || action.is::<actions::Paste>()
+            || action.is::<actions::Undo>()
+            || action.is::<actions::Redo>()
+    })
 }
 
 impl Sidebar {
@@ -25,8 +27,8 @@ impl Sidebar {
     /// of the line opens a folder (or goes into it) and the key toward the start closes it (or goes up to its parent).
     /// In the mirrored (Arabic) interface those two swap, as in any mirrored tree. The arrows also reach saved
     /// searches, the add button and the This PC title, Home and End jump, Enter and Space do what a click does, and go to a
-    /// folder of the tree, which a click only opens in the tree. Ctrl+Enter opens a place in a new tab, and Delete takes a
-    /// saved search out. With Alt+Shift, Up and Down put a section or a pinned place elsewhere. Escape ends editing the
+    /// folder of the tree, which a click only opens in the tree. Ctrl+Enter opens a place in a new tab, Shift+Enter
+    /// starts a pinned program once more, and Delete takes a saved search out. With Alt+Shift, Up and Down put a section or a pinned place elsewhere. Escape ends editing the
     /// sidebar. Backspace, Paste, Undo and Redo act on the folder shown. What is done to the row the keyboard is on is not
     /// done from a button beside the rows, which has Enter and Space for itself: Up, Down, Home and End lead from it back to
     /// the rows.
@@ -82,7 +84,11 @@ impl Sidebar {
             }
             "enter" | "space" if on_rows => match self.cursor {
                 Some(ix) => {
-                    self.activate(ix, cx);
+                    if m.shift && matches!(self.rows.get(ix), Some(Row::Place(place)) if place.is_file()) {
+                        self.click_with_shift(ix, window, cx);
+                    } else {
+                        self.activate(ix, cx);
+                    }
                     true
                 }
                 None => false,
@@ -249,5 +255,32 @@ impl Sidebar {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn the_rows_have_some_of_the_files_keys_and_their_own_go_first(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let runs = |keys| {
+            let keystroke = Keystroke::parse(keys).expect("a keystroke");
+            for_the_folder_shown(&keystroke).map(|action| action.name())
+        };
+        assert_eq!(runs("backspace"), Some("glint::BackOrUp"));
+        assert_eq!(runs("ctrl-v"), Some("glint::Paste"));
+        assert_eq!(runs("ctrl-shift-z"), Some("glint::Redo"));
+        assert_eq!(runs("ctrl-c"), None);
+        cx.update(|cx| testing::choose_keys(cx, r#"{"BackOrUp":["F9"],"Delete":[],"Undo":["Delete","Ctrl+Z"]}"#));
+        assert_eq!(runs("backspace"), None);
+        assert_eq!(runs("f9"), Some("glint::BackOrUp"));
+        assert_eq!(runs("ctrl-z"), Some("glint::Undo"));
+        // It takes a pin off, whatever it does in the files.
+        assert_eq!(runs("delete"), None);
     }
 }

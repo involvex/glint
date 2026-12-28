@@ -10,7 +10,7 @@ Nothing watches the Recycle Bin. Glint reads it again after it deletes, restores
 
 ## Restoring
 
-**Restore** moves each item from its `$R` path back into the folder it was deleted from, under its name, through Windows' own file engine, as Undo after a delete always has. A name that's taken there gets Windows' *Replace or Skip* dialog. If the folder it was deleted from is gone, it's made again first, as File Explorer does. The item's `$I` record goes once it's back. **Undo** (`Ctrl+Z`) recycles what was restored, and **Redo** (`Ctrl+Y`) restores it again, unless the Recycle Bin was emptied since.
+**Restore** moves each item from its `$R` path back into the folder it was deleted from, under its name, as Undo after a delete does. What Glint itself has put in the Recycle Bin since it started goes back by a rename where one is enough, the rest through Windows' own file engine. When an item's name is taken in the folder it goes back to, Glint asks whether to skip it, keep both, or replace the one there, which then goes to the Recycle Bin. Two folders of the same name become one, as in File Explorer, and Windows asks about a file that both have: what it replaces there is gone for good. If the folder an item was deleted from is gone, it's made again first, as File Explorer does. The item's `$I` record goes once it's back. **Undo** (`Ctrl+Z`) recycles what was restored: what was already in a folder it went into stays there, and what Glint replaced comes back. **Redo** (`Ctrl+Y`) restores it again, unless the Recycle Bin was emptied since.
 
 ## Deleting for good
 
@@ -20,4 +20,4 @@ Nothing watches the Recycle Bin. Glint reads it again after it deletes, restores
 
 ## What doesn't happen there
 
-What's in the Recycle Bin is restored or deleted for good, and nothing else. It isn't opened (`Enter` shows it in Quick Look), renamed, cut, copied or dragged out where it is, since it would land named as Windows keeps it (`$RXXXXXX.ext`). Nothing is pasted or made in the Recycle Bin, and files dropped on it are deleted, as in File Explorer. Folder sizes, disk usage, Git, text search and the terminal leave it out, and it isn't added to folder history.
+What's in the Recycle Bin is restored or deleted for good, and nothing else. It isn't opened (`Enter` shows it in Quick Look), renamed, cut, copied or dragged out where it is, since it would land named as Windows keeps it (`$RXXXXXX.ext`). Nothing is pasted or made in the Recycle Bin, and files dropped on it are deleted, as in File Explorer. Folder sizes, disk usage, text search and the terminal leave it out, and it isn't added to folder history.

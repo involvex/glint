@@ -6,12 +6,13 @@ use super::locate::is_inside;
 use super::open::spot;
 use super::read::{ItemIndex, Source};
 use super::{
-    Bomb, COPIES_KEPT, Error, Failure, MAX_RATIO, NESTED_MAX, Opened, PREVIEW_BUDGET, RATIO_FLOOR, Refused,
+    Bomb, COPIES_KEPT, Copied, Error, Failure, MAX_RATIO, NESTED_MAX, Opened, PREVIEW_BUDGET, RATIO_FLOOR, Refused,
     THUMB_BUDGET, extract, guarded, state,
 };
+use crate::device;
 use crate::host::async_runtime::spawn_blocking;
 use crate::xray::DownloadMark;
-use glint_model::paths::into_text;
+use glint_model::paths::{into_text, is_device_path};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -113,7 +114,12 @@ pub(super) fn copy_of(archive: &Arc<Opened>, node: u32, purpose: Purpose) -> Res
     check_ratio(&archive.source, item, n.size)?;
     let mark = DownloadMark::on(Path::new(&archive.outer));
     let key = |node: u32| key_of(archive, node, mark.is_some());
-    let cached = |key: &str| state().copies.get(key).filter(|p| p.exists()).cloned();
+    let cached = |key: &str| {
+        let mut state = state();
+        let copied = state.copies.get_mut(key).filter(|copied| copied.file.exists())?;
+        copied.given |= purpose == Purpose::Open;
+        Some(copied.file.clone())
+    };
     if let Some(path) = cached(&key(node)) {
         return Ok(path);
     }
@@ -139,8 +145,10 @@ pub(super) fn copy_of(archive: &Arc<Opened>, node: u32, purpose: Purpose) -> Res
     let total = wanted
         .iter()
         .fold(0u64, |total, &w| total.saturating_add(archive.tree.node(w).size));
+    let is_protected = |node: u32| archive.is_protected(archive.tree.node(node).item as ItemIndex);
     let extraction = match purpose {
         Purpose::Nested => Extraction::Nested,
+        _ if wanted.iter().any(|&w| is_protected(w)) => Extraction::Protected,
         Purpose::Thumbnail | Purpose::Preview | Purpose::Open => Extraction::Open,
     };
     let folder = extract::new_folder(extraction)?;
@@ -178,23 +186,38 @@ pub(super) fn copy_of(archive: &Arc<Opened>, node: u32, purpose: Purpose) -> Res
         },
         &mut |_| true,
     );
-    let mut state = state();
-    for (w, dest) in done {
-        let k = key(w);
-        state.copy_order.push(k.clone());
-        state.copies.insert(k, dest);
-    }
-    // Old copies are forgotten (not deleted: one may be open in another app); they go when the app closes.
-    let extra = state.copy_order.len().saturating_sub(COPIES_KEPT);
-    for k in state.copy_order.drain(..extra).collect::<Vec<_>>() {
-        state.copies.remove(&k);
-    }
-    drop(state);
+    keep(done.into_iter().map(|(w, file)| {
+        let copied = Copied {
+            file,
+            protected: is_protected(w),
+            given: purpose == Purpose::Open,
+            nested: purpose == Purpose::Nested,
+        };
+        (key(w), copied)
+    }));
     done_reading();
     if let Some(e) = failure.or_else(|| failed.into_iter().find(|(i, _)| *i == item).map(|(_, e)| e)) {
         return Err(e);
     }
     cached(&key(node)).ok_or(Failure::NotFound)
+}
+
+/// Keeps `copies`, each with its key, for the next time they're wanted. Old ones are forgotten (not deleted: one may be
+/// open in another app); they go when the app closes, or before that with their archive's password.
+fn keep(copies: impl Iterator<Item = (String, Copied)>) {
+    let mut state = state();
+    for (key, copied) in copies {
+        state.copy_order.push(key.clone());
+        state.copies.insert(key, copied);
+    }
+    let extra = state.copy_order.len().saturating_sub(COPIES_KEPT);
+    for key in state.copy_order.drain(..extra).collect::<Vec<_>>() {
+        if let Some(copied) = state.copies.remove(&key)
+            && copied.goes_when_locked()
+        {
+            state.astray.push((key, copied));
+        }
+    }
 }
 
 /// Types Windows makes thumbnails of that are worth keeping while reading through a solid block.
@@ -233,9 +256,13 @@ fn has_thumbnail(name: &str) -> bool {
     )
 }
 
-/// The first `limit` bytes of a file in an archive (and whether there's more), for text previews.
+/// The first `limit` bytes of a file in an archive or on a phone (and whether there's more), for text previews. None for
+/// one on a disk.
 #[must_use]
 pub fn read_prefix(path: &str, limit: usize) -> Option<Result<(Vec<u8>, bool), Failure>> {
+    if is_device_path(path) {
+        return Some(device::head_of(path, limit));
+    }
     if !is_inside(path) {
         return None;
     }
@@ -306,7 +333,7 @@ pub fn thumbnail_source(path: &str) -> Option<Result<String, Failure>> {
     )
 }
 
-/// What a file in an archive is copied out for, which sets how big it may be.
+/// What a file in an archive or on a phone is copied out for, which sets how big it may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtractPurpose {
     /// To preview it, within the preview's budget.
@@ -315,18 +342,21 @@ pub enum ExtractPurpose {
     Open,
 }
 
-/// A file in an archive extracted to a temp copy, to preview it (within a budget) or to open it as `purpose` says.
-/// The copy is read-only, since changes to it can't go back into the archive.
+/// A file in an archive extracted to a temp copy, to preview it (within a budget) or to open it as `purpose` says. One on
+/// a phone is copied from there in the same way. The copy is read-only, since changes to it can't go back.
 ///
 /// # Errors
 ///
-/// When `path` isn't in an archive, or the entry can't be extracted (too big, encrypted, damaged).
+/// When `path` is neither in an archive nor on a phone, or the file can't be had (too big, encrypted, damaged).
 pub async fn archive_extract(path: String, purpose: ExtractPurpose) -> Result<String, Error> {
-    let purpose = match purpose {
-        ExtractPurpose::Preview => Purpose::Preview,
-        ExtractPurpose::Open => Purpose::Open,
-    };
     spawn_blocking(move || {
+        if is_device_path(&path) {
+            return Ok(device::copy_of(&path, purpose)?);
+        }
+        let purpose = match purpose {
+            ExtractPurpose::Preview => Purpose::Preview,
+            ExtractPurpose::Open => Purpose::Open,
+        };
         let spot = spot(&path).ok_or(Error::NotInArchive)??;
         let copy = guarded(|| copy_of(&spot.archive, spot.node, purpose))?;
         // The window takes the copy as text.

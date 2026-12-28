@@ -106,12 +106,22 @@ impl Rig {
 #[gpui_kit::test]
 fn the_window_has_the_strip_in_place_of_the_tabs_the_dock_the_mark_and_settings(cx: &mut TestAppContext) {
     let mut rig = rig(cx, Wants::Save);
+    rig.visual
+        .update(|_, cx| crate::state::update(cx, |s| s.title_bar.mode_switch = true));
+    rig.visual.run_until_parked();
     assert!(testing::has_id(&mut rig.visual, "answer-bar"));
     assert!(
         testing::has_id(&mut rig.visual, "asking"),
         "the program that asks, where the mark is"
     );
-    for gone in ["dock", "glint-mark", "sidebar-settings"] {
+    for gone in [
+        "dock",
+        "glint-mark",
+        "mode-switch",
+        "sidebar-plugins",
+        "sidebar-themes",
+        "sidebar-settings",
+    ] {
         assert!(!testing::has_id(&mut rig.visual, gone), "{gone} is left out");
     }
     // The program's title for its dialog.

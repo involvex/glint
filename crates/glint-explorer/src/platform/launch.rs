@@ -11,7 +11,7 @@ use crate::platform::shell_window;
 use crate::unheard::{Unheard, unheard};
 use glint_core::{archive, fsx};
 use glint_model::cut::after_prefix;
-use glint_model::paths::{into_text, percent_decode};
+use glint_model::paths::{into_text, is_device_path, percent_decode};
 use glint_win::com::Sta;
 use glint_win::message::{self, AppMessage, Poster, Procedure, Window as MessageWindow};
 use glint_win::shell::{self, KnownFolder};
@@ -174,13 +174,6 @@ pub(crate) fn says_where(text: &str) -> bool {
         || text.starts_with("//")
         || text.starts_with('%')
         || text.strip_prefix('~').is_some_and(from_home)
-        || glint_model::shell_path::is_shell_path(text)
-        || glint_model::aware::path::copied_path(text).is_some_and(|path| {
-            glint_model::shell_path::is_shell_path(path)
-                || path
-                    .split_once(['\\', '/'])
-                    .is_some_and(|(first, rest)| glint_model::aware::path::this_pc_name(first) && !rest.is_empty())
-        })
         || is_shell_location(text)
 }
 
@@ -188,11 +181,11 @@ pub(crate) fn says_where(text: &str) -> bool {
 /// (`shell:startup`). This PC is the empty path. It asks Windows, so the UI thread doesn't call it.
 pub(crate) fn typed_path(text: &str) -> Option<String> {
     let text = text.trim().trim_matches('"');
+    if is_device_path(text) {
+        return Some(text.to_owned());
+    }
     if let Some(place) = resolve_virtual_location(text) {
         return Some(place.path);
-    }
-    if glint_model::shell_path::is_shell_path(text) {
-        return Some(text.to_string());
     }
     if after_prefix(text, "shell:").is_some() {
         let _apartment = Sta::enter().ok();
@@ -216,23 +209,6 @@ fn target_with_mode(arg: &str, cwd: &Path, force_select: bool) -> Goes {
     }
     let resolved_file_url = file_url_to_path(arg);
     let arg = resolved_file_url.as_deref().unwrap_or(arg);
-    if glint_model::shell_path::is_shell_path(arg) || glint_core::phones::is_display_path(arg) {
-        return match glint_core::phones::resolve(arg) {
-            Ok(found) if found.dir && !force_select => Goes::Here(Target {
-                path: found.path,
-                select: None,
-            }),
-            Ok(found) => {
-                let parent = glint_model::shell_path::parent(&found.path).unwrap_or_default();
-                let path = if parent.is_empty() { found.path.clone() } else { parent };
-                Goes::Here(Target {
-                    path,
-                    select: Some(found.path),
-                })
-            }
-            Err(_) => Goes::ToExplorer(arg.to_string()),
-        };
-    }
     if is_shell_location(arg) {
         return Goes::ToExplorer(arg.to_string());
     }
@@ -434,9 +410,10 @@ pub enum Startup {
 /// How long a later launch waits for the running copy's window before it gives up and runs anyway.
 const FORWARD_PATIENCE: Duration = Duration::from_secs(3);
 
-/// Call first in `main`, before GPUI. Reads the command line, gives File Explorer what the app can't open,
-/// and decides who is first: the first copy returns [`Startup::Run`] (and starts listening for later
-/// launches), a later one hands its folders over and returns [`Startup::Exit`].
+/// Call first in `main`, before GPUI. Reads the command line, gives File Explorer what the app can't open, and decides
+/// who is first: the first copy returns [`Startup::Run`] (and starts listening for later launches), a later one hands
+/// its folders over and returns [`Startup::Exit`]. A start that another run asked for waits for that one first
+/// ([`crate::platform::restart`]).
 ///
 /// A secondary window's command line (`--window`, [`crate::platform::secondary`]) takes no name and hands nothing to
 /// File Explorer, so File Explorer's opens still go to the main instance. Debug builds use a name of their own, so a
@@ -462,6 +439,9 @@ pub fn begin() -> Startup {
             return Startup::Exit;
         }
     }
+    // Before anything reads the data: what the last run left to be done with it is done once that run is over.
+    super::restart::wait_for_the_last(glint_core::proc::args());
+    glint_core::data_folder::finish_move();
     let request = Request::from_env();
     if !request.explorer.is_empty() {
         hand_to_explorer(&request.explorer);
@@ -609,10 +589,11 @@ fn stand_in_for(
     if hold.is_zero() || !glint_core::verbs::folders_open_here() {
         return Vec::new();
     }
+    let on_disk = |path: &str| is_folder_path(path) && !in_archive_path(path) && !is_device_path(path);
     request
         .open
         .iter()
-        .filter(|t| t.select.is_none() && is_folder_path(&t.path) && !in_archive_path(&t.path))
+        .filter(|t| t.select.is_none() && on_disk(&t.path))
         .filter_map(|target| {
             let folder = target.path.clone();
             let send = send.clone();
@@ -932,6 +913,14 @@ pub fn init(cx: &mut App) -> Entity<LaunchEvents> {
         .detach();
     }
     events
+}
+
+/// Whether a later launch has asked something of this copy that [`init`] hasn't given anybody yet.
+#[must_use]
+pub fn is_called() -> bool {
+    lock(&INSTANCE)
+        .as_ref()
+        .is_some_and(|endpoint| !endpoint.incoming.is_empty())
 }
 
 /// Win+E opens This PC here where Windows itself no longer lets it ([`glint_core::win_e`]), as a later launch asking

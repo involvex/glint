@@ -11,11 +11,13 @@
 use crate::{i18n, theme};
 use glint_model::num::nearest_f64;
 use glint_model::text::{self, is_direction_control, is_line_break, is_rtl_letter};
+use glint_win::memory::{Wiping, wipe_stack};
 use gpui_kit::accesskit::{Live, Role};
 use gpui_kit::component::{h_flex, v_flex};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 mod edit_menu;
 mod follows;
@@ -70,7 +72,8 @@ pub mod prelude {
         CapacityTone, LineAt, Logical, Page, Picture, ReadOut, Z_FLYOUT, Z_HINTS, Z_PEEK, align_row, back_icon,
         bring_into_view, capacity_bar, clears_on_escape, col, drive_icon, edge_line, escape_clears, focus_ring,
         forward_icon, free_of, icon, is_nearly_full, isolate, keeps_wheel, kind_icon, known_icon, loading_sweep,
-        menu_max_height, release_images, release_returned, row, row_start, rows_in_sight, space, tooltip,
+        menu_max_height, password_box, release_images, release_images_everywhere, release_returned, row, row_start,
+        rows_in_sight, space, tooltip,
     };
     pub use super::{Confirm, IndexPath, Select, SelectEvent, SelectState};
     pub use super::{h_resizable, resizable_panel, v_resizable};
@@ -93,11 +96,14 @@ pub fn tooltip(text: SharedString, window: &mut Window, cx: &mut App) -> gpui_ki
 }
 
 /// `text` with a place behind each backslash where a row can end. A path has no other, so a long one was cut in the
-/// middle of a folder's name. Visual text only, as with [`isolate`].
+/// middle of a folder's name. The two backslashes before a server's name stay with it. Visual text only, as with
+/// [`isolate`].
 #[must_use]
 pub fn breaks_at_folders(text: SharedString) -> SharedString {
     if text.contains('\\') {
-        text.replace('\\', "\\\u{200B}").into()
+        text.replace('\\', "\\\u{200B}")
+            .replace("\\\u{200B}\\\u{200B}", "\\\u{2060}\\")
+            .into()
     } else {
         text
     }
@@ -239,19 +245,32 @@ pub fn drive_icon(kind: glint_core::fsx::DriveKind) -> IconName {
     match kind {
         K::Fixed | K::Ram | K::Unknown => IconName::HardDrive,
         K::Removable => IconName::Usb,
+        K::Device => IconName::Smartphone,
         K::Network => IconName::Server,
         K::Cdrom => IconName::Disc,
         K::Wsl => IconName::SquareTerminal,
     }
 }
 
-/// The color of a capacity bar for a drive with room (one nearly full is red whatever it is).
+/// The color of a capacity bar for a drive with room, where the theme has none for these bars (one nearly full is red
+/// whatever it is).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapacityTone {
     /// Gray, for a bar among rows of other things (the rail's drives), so the accent stays for what is chosen there.
     Quiet,
     /// The accent, as on a drive's own card.
     Accent,
+}
+
+impl CapacityTone {
+    /// What a bar of this tone is filled with: the color that the theme has for these bars, or else its own.
+    #[must_use]
+    pub fn fill(self, t: &theme::Tokens) -> gpui_kit::Hsla {
+        t.drive_bar.unwrap_or_else(|| match self {
+            Self::Quiet => t.muted_foreground.opacity(0.7),
+            Self::Accent => t.primary,
+        })
+    }
 }
 
 /// Whether a drive's used share rounds to 90% or more (its bar and status LED turn destructive red).
@@ -264,8 +283,8 @@ pub fn is_nearly_full(total: u64, free: u64) -> bool {
     (used * 100. + 0.5).floor() >= 90.
 }
 
-/// The used-space bar of a drive (or a cloud), red when nearly full like Explorer's, else in `tone`: `height` tall,
-/// filling from the reading direction's start. None when the total isn't known.
+/// The used-space bar of a drive (or a cloud), red when nearly full like Explorer's, else in the theme's color for these
+/// bars or in `tone`: `height` tall, filling from the reading direction's start. None when the total isn't known.
 pub fn capacity_bar(total: u64, free: u64, height: Rems, tone: CapacityTone, cx: &App) -> Option<Div> {
     if total == 0 {
         return None;
@@ -277,10 +296,7 @@ pub fn capacity_bar(total: u64, free: u64, height: Rems, tone: CapacityTone, cx:
     let fill = if is_nearly_full(total, free) {
         t.destructive
     } else {
-        match tone {
-            CapacityTone::Quiet => t.muted_foreground.opacity(0.7),
-            CapacityTone::Accent => t.primary,
-        }
+        tone.fill(t)
     };
     Some(
         row_start()
@@ -324,7 +340,7 @@ pub fn loading_sweep(id: impl Into<ElementId>, cx: &App) -> gpui_kit::AnyElement
                 .bg(theme::glint_fill(cx))
                 .with_animation(
                     id,
-                    Animation::new(std::time::Duration::from_millis(1100))
+                    Animation::new(Duration::from_millis(1100))
                         .repeat()
                         .with_easing(gpui_kit::ease_in_out),
                     move |bar, delta| {
@@ -947,6 +963,37 @@ pub fn escape_clears<V: 'static>(input: &gpui_kit::Entity<InputState>, cx: &mut 
     })
 }
 
+/// How long the heap goes on wiping once a [`password_box`] is gone: what the password was given to has let go of it by then,
+/// and the stack is wiped.
+const WIPES_ON: Duration = Duration::from_secs(1);
+
+/// A text box for a password, whose letters it doesn't show. While there is one, and for a moment after, the heap wipes what
+/// it takes back ([`Wiping`]): a password is copied many times on its way from the keyboard through the box and its undo.
+///
+/// The stack is wiped each time that what is in the box changes, and once it is gone. What is made next is put together on
+/// the stack and moved from there with the bytes in it that nothing has set: a piece of a password that was still there
+/// would go along, and stay for as long as that lives.
+pub fn password_box(
+    placeholder: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Entity<InputState> {
+    let wiping = Wiping::start();
+    let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+    cx.observe(&input, |_, _| wipe_stack()).detach();
+    let gone = cx.observe_release(&input, move |_, cx| {
+        wipe_stack();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(WIPES_ON).await;
+            wipe_stack();
+            drop(wiping);
+        })
+        .detach();
+    });
+    gone.detach();
+    input
+}
+
 /// Takes `images` out of `window`'s GPU atlas: pictures no view draws any more, such as those a cache let go of.
 /// GPUI only removes their tiles, which doesn't fail. A failure all the same is noted, as the tiles would then stay
 /// until the window closes. Pictures an [`Picture`] let go of since the last call are freed too.
@@ -963,6 +1010,27 @@ pub fn release_images(window: &mut Window, images: impl IntoIterator<Item = Arc<
 /// pictures calls it each frame, as it renders.
 pub fn release_returned(window: &mut Window) {
     release_images(window, []);
+}
+
+/// [`release_images`] in every window, for a caller with no frame of its own to do it in: a timer that lets pictures go
+/// while nothing is drawn. Until a picture's tile is freed, its pixels stay in memory as well.
+pub fn release_images_everywhere(cx: &mut App, images: impl IntoIterator<Item = Arc<gpui_kit::RenderImage>>) {
+    let returned = RETURNED.with(|returned| std::mem::take(&mut *returned.borrow_mut()));
+    let images: Vec<_> = returned.into_iter().chain(images).collect();
+    if images.is_empty() {
+        return;
+    }
+    for window in cx.windows() {
+        let freed = window.update(cx, |_, window, _| {
+            for image in &images {
+                if let Err(error) = window.drop_image(image.clone()) {
+                    glint_core::crash::note(format_args!("couldn't free a picture's GPU memory: {error}"));
+                }
+            }
+        });
+        // A window that closed meanwhile has no atlas any more.
+        freed.ok();
+    }
 }
 
 thread_local! {

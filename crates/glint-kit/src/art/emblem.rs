@@ -52,6 +52,11 @@ pub enum Emblem {
         /// Nearly full (`>= 90%`): the status LED turns warning red.
         nearly_full: bool,
     },
+    /// A phone, a camera or a player: a slim slab with a dark screen and a lit home bar.
+    Phone {
+        /// Nearly full (`>= 90%`): the home bar turns warning red.
+        nearly_full: bool,
+    },
     /// A network drive or share: twin-rack server blades with link LEDs.
     Network,
     /// An optical disc drive: a spun disc with a machined hub and specular glint arc.
@@ -62,6 +67,10 @@ pub enum Emblem {
     Cloud,
     /// The Recycle Bin: a tapered fluted vessel, distinct from drive hardware.
     RecycleBin,
+    /// Plugins and their marketplace: three machined blocks with a lit plug-in corner.
+    Plugins,
+    /// The theme gallery: an artist palette with a lit paint well.
+    Themes,
     /// Settings: a machined gear with a lit hub.
     Settings,
 }
@@ -95,6 +104,7 @@ impl Emblem {
                 }
             }
             DriveKind::Removable => Self::Removable { nearly_full },
+            DriveKind::Device => Self::Phone { nearly_full },
             DriveKind::Network => Self::Network,
             DriveKind::Cdrom => Self::Disc,
             DriveKind::Wsl => Self::Wsl,
@@ -118,12 +128,15 @@ impl Emblem {
             Self::Music => "place-music",
             Self::Videos => "place-videos",
             Self::Drive { .. } => "place-drive",
-            Self::Removable { .. } => "place-usb",
+            // A theme has one for all that is plugged in.
+            Self::Removable { .. } | Self::Phone { .. } => "place-usb",
             Self::Network => "place-network",
             Self::Disc => "place-disc",
             Self::Wsl => "place-linux",
             Self::Cloud => "place-cloud",
             Self::RecycleBin => "place-bin",
+            Self::Plugins => "place-plugins",
+            Self::Themes => "place-themes",
             Self::Settings => "place-settings",
         }
     }
@@ -145,11 +158,14 @@ impl Emblem {
             Self::Videos => IconName::Film,
             Self::Drive { .. } => IconName::HardDrive,
             Self::Removable { .. } => IconName::Usb,
+            Self::Phone { .. } => IconName::Smartphone,
             Self::Network => IconName::Server,
             Self::Disc => IconName::Disc,
             Self::Wsl => IconName::SquareTerminal,
             Self::Cloud => IconName::Cloud,
             Self::RecycleBin => IconName::Trash,
+            Self::Plugins => IconName::Blocks,
+            Self::Themes => IconName::Palette,
             Self::Settings => IconName::Settings,
         }
     }
@@ -310,11 +326,14 @@ pub(super) fn svg(px: u16, emblem: Emblem, accent: Hsla, dark: bool, active: boo
             nearly_full,
         } => drive(&p, letter, system, nearly_full, active),
         Emblem::Removable { nearly_full } => removable(&p, nearly_full, active),
+        Emblem::Phone { nearly_full } => phone(&p, nearly_full, active),
         Emblem::Network => network(&p, dark),
         Emblem::Disc => disc(&p, accent, dark),
         Emblem::Wsl => wsl(&p),
         Emblem::Cloud => cloud(&p),
         Emblem::RecycleBin => recycle_bin(&p),
+        Emblem::Plugins => plugins(&p),
+        Emblem::Themes => themes(&p),
         Emblem::Settings => settings(&p),
     };
     format!(
@@ -536,14 +555,33 @@ fn drive(p: &Palette, letter: Option<char>, system: bool, nearly_full: bool, act
     )
 }
 
-fn removable(p: &Palette, nearly_full: bool, active: bool) -> String {
-    let led = if nearly_full {
+/// The color of the status LED of what is plugged in.
+fn led(p: &Palette, nearly_full: bool, active: bool) -> &str {
+    if nearly_full {
         &p.alert
     } else if active {
         &p.jewel
     } else {
         &p.idle_led
-    };
+    }
+}
+
+fn phone(p: &Palette, nearly_full: bool, active: bool) -> String {
+    format!(
+        "<rect x=\"6\" y=\"2.4\" width=\"12\" height=\"19.2\" rx=\"3\" fill=\"url(#b)\"/>\
+         <path d=\"M6 5.8h12v10.4H6Z\" fill=\"{back}\"/>\
+         <path d=\"M6.6 16.2h10.8\" stroke=\"{rim}\" stroke-opacity=\".7\" stroke-width=\"1.1\"/>\
+         <rect x=\"6\" y=\"2.4\" width=\"12\" height=\"19.2\" rx=\"3\" stroke=\"{rim}\" stroke-width=\"1.25\"/>\
+         <path d=\"M11 4.4h2\" stroke=\"{detail}\" stroke-width=\"1.1\" stroke-linecap=\"round\"/>\
+         <rect x=\"9.4\" y=\"18\" width=\"5.2\" height=\"1.7\" rx=\".85\" fill=\"{led}\"/>",
+        back = p.back,
+        rim = p.rim,
+        detail = p.detail,
+        led = led(p, nearly_full, active),
+    )
+}
+
+fn removable(p: &Palette, nearly_full: bool, active: bool) -> String {
     format!(
         "<rect x=\"7.5\" y=\"2.6\" width=\"9\" height=\"5.6\" rx=\"1.2\" fill=\"{back}\" stroke=\"{rim}\" stroke-width=\"1.2\"/>\
          <rect x=\"9.6\" y=\"4.4\" width=\"1.4\" height=\"1.8\" rx=\".3\" fill=\"{detail}\"/>\
@@ -554,6 +592,7 @@ fn removable(p: &Palette, nearly_full: bool, active: bool) -> String {
         back = p.back,
         rim = p.rim,
         detail = p.detail,
+        led = led(p, nearly_full, active),
     )
 }
 
@@ -611,6 +650,34 @@ fn recycle_bin(p: &Palette) -> String {
          <path d=\"M3.8 7.6h16.4\" stroke=\"{rim}\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>\
          <path d=\"M9.8 11.2v6M14.2 11.2v6\" stroke=\"{cutout}\" stroke-width=\"1.55\" stroke-linecap=\"round\"/>",
         rim = p.rim,
+        cutout = p.cutout,
+    )
+}
+
+fn plugins(p: &Palette) -> String {
+    format!(
+        "<rect x=\"3.2\" y=\"4.2\" width=\"7.2\" height=\"7.2\" rx=\"1.7\" fill=\"url(#b)\" stroke=\"{rim}\" stroke-width=\"1.25\"/>\
+         <rect x=\"3.2\" y=\"13.2\" width=\"7.2\" height=\"7.2\" rx=\"1.7\" fill=\"url(#b)\" stroke=\"{rim}\" stroke-width=\"1.25\"/>\
+         <rect x=\"12.2\" y=\"13.2\" width=\"7.2\" height=\"7.2\" rx=\"1.7\" fill=\"url(#b)\" stroke=\"{rim}\" stroke-width=\"1.25\"/>\
+         <rect x=\"13.6\" y=\"2.8\" width=\"7.2\" height=\"7.2\" rx=\"1.7\" fill=\"{jewel}\" stroke=\"{rim}\" stroke-width=\"1.25\"/>",
+        rim = p.rim,
+        jewel = p.jewel,
+    )
+}
+
+fn themes(p: &Palette) -> String {
+    format!(
+        "<path d=\"M12 2.9a9.1 9.1 0 0 0-9.1 9.1 9.1 9.1 0 0 0 9.1 9.1c1.1 0 1.9-.8 1.9-1.9 0-.5-.2-.9-.5-1.3\
+         -.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8h2.2a4.2 4.2 0 0 0 4.2-4.2C21.1 6.2 17 2.9 12 2.9Z\" \
+         fill=\"url(#b)\" stroke=\"{rim}\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/>\
+         <circle cx=\"8.1\" cy=\"11.2\" r=\"1.45\" fill=\"{jewel}\"/>\
+         <circle cx=\"10.9\" cy=\"7.3\" r=\"1.45\" fill=\"{bright}\"/>\
+         <circle cx=\"15.7\" cy=\"8.1\" r=\"1.45\" fill=\"{detail}\"/>\
+         <circle cx=\"8.9\" cy=\"16.2\" r=\"1.55\" fill=\"{cutout}\" stroke=\"{rim}\" stroke-width=\"1.1\"/>",
+        rim = p.rim,
+        jewel = p.jewel,
+        bright = p.bright,
+        detail = p.detail,
         cutout = p.cutout,
     )
 }

@@ -7,7 +7,8 @@ use super::*;
 use crate::explorer::QuarterTurn;
 use crate::explorer::fake::{file_at, folder, path_with_unit};
 use glint_model::aware::{Inside, Probed};
-use glint_model::entries::attr;
+use glint_model::entries::{FoldersAt, attr};
+use glint_model::location::Place;
 
 /// The rows a menu has at its top level (not the strip's buttons, headings or lines).
 fn top(nodes: &[Node]) -> Vec<String> {
@@ -124,14 +125,14 @@ fn a_new_folder_for_the_items_is_among_the_rows_of_several_and_in_more_for_one()
     let menu = item_menu(&both, &ctx());
     in_order(&top(&menu), &["Move or copy to>", row, "Compress to>"]);
     let gather = find(&menu, row).expect("the row");
-    let items = both.to_vec();
+    let items = both.as_slice().into();
     assert_eq!(gather.run, Run::Ask(MenuEvent::PutInNewFolder { items }));
     assert_eq!((gather.disabled, gather.hint.as_deref()), (false, Some("F7")));
     for one in both {
         let menu = item_menu(std::slice::from_ref(&one), &ctx());
         assert!(!top(&menu).contains(&row.to_string()));
         let gather = find(submenu(&menu, "More"), row).expect("More has it");
-        assert_eq!(gather.run, Run::Ask(MenuEvent::PutInNewFolder { items: vec![one] }));
+        assert_eq!(gather.run, Run::Ask(MenuEvent::PutInNewFolder { items: [one].into() }));
     }
 }
 
@@ -491,7 +492,7 @@ fn the_rows_that_open_or_show_an_item_carry_its_exact_path() {
     assert_eq!(
         run(&menu, "Show in File Explorer"),
         Some(Run::Ask(MenuEvent::RevealInFileExplorer {
-            paths: vec![odd.clone()]
+            paths: [odd.clone()].into()
         }))
     );
     c.find = true;
@@ -511,7 +512,7 @@ fn pictures_go_behind_glints_own_window_from_more_one_or_several_that_take_turns
     assert_eq!(
         run(submenu(&one, "More"), "Set as Glint's wallpaper"),
         Some(Run::Ask(MenuEvent::SetOwnWallpaper {
-            paths: vec![text("a.gif").path]
+            paths: [text("a.gif").path].into()
         }))
     );
     assert!(find(&one, "Set as Glint's wallpapers").is_none());
@@ -519,7 +520,7 @@ fn pictures_go_behind_glints_own_window_from_more_one_or_several_that_take_turns
     assert_eq!(
         run(submenu(&two, "More"), "Set as Glint's wallpapers"),
         Some(Run::Ask(MenuEvent::SetOwnWallpaper {
-            paths: vec![text("a.jpg").path, text("b.webp").path]
+            paths: [text("a.jpg").path, text("b.webp").path].into()
         }))
     );
     assert!(find(&two, "Set as Glint's wallpaper").is_none());
@@ -551,14 +552,14 @@ fn the_rows_for_a_picture_carry_its_exact_path() {
     assert_eq!(
         run(&menu, "Rotate right"),
         Some(Run::Ask(MenuEvent::Rotate {
-            paths: vec![picture.clone()],
+            paths: [picture.clone()].into(),
             turn: QuarterTurn::Clockwise
         }))
     );
     assert_eq!(
         run(&menu, "Rotate left"),
         Some(Run::Ask(MenuEvent::Rotate {
-            paths: vec![picture],
+            paths: [picture].into(),
             turn: QuarterTurn::Counterclockwise
         }))
     );
@@ -620,6 +621,7 @@ fn the_folders_view_sort_and_group_rows_dispatch_what_the_dock_and_the_header_do
         run(view, "Grid, with thumbnails"),
         Some(Run::Command(Command::GridView))
     );
+    assert_eq!(run(view, "Photos"), Some(Run::Command(Command::PhotosView)));
     assert_eq!(run(view, "Columns"), Some(Run::Command(Command::ColumnsView)));
     assert_eq!(
         run(view, "Show hidden items"),
@@ -638,6 +640,16 @@ fn the_folders_view_sort_and_group_rows_dispatch_what_the_dock_and_the_header_do
     assert_eq!(run(sort, "Descending"), Some(Run::Do(Task::SortOrder { desc: true })));
     assert_eq!(find(sort, "Name").and_then(|e| e.check), Some(true));
     assert_eq!(find(sort, "Ascending").and_then(|e| e.check), Some(true));
+    let places = [
+        ("Folders first", FoldersAt::First),
+        ("Files first", FoldersAt::Last),
+        ("Mixed", FoldersAt::Among),
+    ];
+    for (label, at) in places {
+        assert_eq!(run(sort, label), Some(Run::Do(Task::FoldersAt(at))));
+        let is_ticked = find(sort, label).and_then(|e| e.check);
+        assert_eq!(is_ticked, Some(at == FoldersAt::First), "{label}");
+    }
     let group = submenu(&menu, "Group by");
     assert_eq!(
         run(group, "Kind"),
@@ -655,6 +667,14 @@ fn the_folders_view_sort_and_group_rows_dispatch_what_the_dock_and_the_header_do
         run(view, "Small"),
         Some(Run::Do(Task::TileSize(glint_model::grid::TileSize::Small)))
     );
+    // The Gallery has no folders.
+    if let Some(v) = &mut grid.view {
+        v.look.folders_at = None;
+    }
+    let menu = folder_menu(&Location::Place(Place::Gallery), true, &grid);
+    let sort = submenu(&menu, "Sort by");
+    assert!(find(sort, "Size").is_some());
+    assert!(places.iter().all(|(label, _)| find(sort, label).is_none()));
 }
 
 #[test]

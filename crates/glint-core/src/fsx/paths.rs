@@ -5,7 +5,7 @@ use super::network::on_other_computer;
 use super::win::stat;
 use crate::archive;
 use crate::host::async_runtime::spawn_blocking;
-use glint_model::paths::{into_text, server_alone};
+use glint_model::paths::{device_path, into_text, is_device_path, server_alone};
 use glint_win::text::{absolute, exact_path};
 use glint_win::volumes::NoDiskDialogs;
 use std::collections::{HashMap, HashSet};
@@ -38,10 +38,10 @@ pub async fn resolve_path(path: String) -> Result<Resolved, Error> {
                 dir: true,
             });
         }
-        if crate::phones::is_phone(path.trim()) || crate::phones::is_display_path(path.trim()) {
-            return crate::phones::resolve(path.trim());
-        }
         let path = as_there(&path)?;
+        if is_device_path(&path) {
+            return crate::device::resolve(path);
+        }
         // A server on its own is no item Windows can look at: it opens as the list of what it shares, which says why when
         // it can't. On a server Glint noted before that doesn't answer now: a folder at once, which says it's asleep and
         // can wake it (remote/smb.rs), rather than Windows' half-minute wait to say the path isn't there.
@@ -84,14 +84,11 @@ pub async fn resolve_path(path: String) -> Result<Resolved, Error> {
 /// Whether a copied path is worth offering: `path` as Glint opens it, or None when nothing is there.
 ///
 /// One on another computer is offered without a look. Windows signs in to the server a path names, and text that was
-/// only copied must not make it.
+/// only copied must not make it. One on a phone is too, which may take long to answer.
 pub async fn peek_path(path: String) -> Option<String> {
     spawn_blocking(move || {
-        if crate::phones::is_phone(path.trim()) || crate::phones::is_display_path(path.trim()) {
-            return crate::phones::resolve(path.trim()).ok().map(|found| found.path);
-        }
         let path = normalize(&path).ok()?;
-        if on_other_computer(&path) {
+        if on_other_computer(&path) || is_device_path(&path) {
             return Some(path);
         }
         let _no_dialogs = NoDiskDialogs::on_this_thread();
@@ -116,9 +113,6 @@ pub fn gone<P: AsRef<Path>>(mut paths: Vec<P>) -> Vec<P> {
         Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
     };
     let mut is_gone = |path: &Path| {
-        if crate::phones::is_phone(&into_text(path)) {
-            return false;
-        }
         let root = path.ancestors().last().unwrap_or(path).to_path_buf();
         *roots.entry(root).or_insert_with_key(|root| is_there(root))
             && std::fs::symlink_metadata(exact_path(path)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -133,10 +127,6 @@ pub fn gone<P: AsRef<Path>>(mut paths: Vec<P>) -> Vec<P> {
 ///
 /// As [`normalize`].
 pub fn as_there(input: &str) -> Result<String, Error> {
-    let trimmed = input.trim().trim_matches('"').trim();
-    if crate::phones::is_phone(trimmed) || crate::phones::is_display_path(trimmed) {
-        return crate::phones::resolve(trimmed).map(|found| found.path);
-    }
     let typed = normalize(input)?;
     let exact = normalize_exact(input)?;
     let there = exact != typed && crate::remote::smb::asleep(&exact).is_none() && stat(Path::new(&exact)).is_some();
@@ -155,6 +145,9 @@ pub fn normalize(input: &str) -> Result<String, Error> {
     if trimmed.is_empty() {
         return Err(Error::NoFolder);
     }
+    if let Some(path) = device_path(trimmed) {
+        return Ok(path);
+    }
     // Windows' own clean-up, which drops them.
     let path = std::path::absolute(expand(trimmed))?;
     Ok(into_text(normalize_path(&path)?))
@@ -169,15 +162,13 @@ pub fn normalize_exact(input: &str) -> Result<String, Error> {
     if input.trim().trim_matches('"').trim().is_empty() {
         return Err(Error::NoFolder);
     }
-    // A phone path keeps its `/` separators and percent-encoded names: Windows' own clean-up would spoil them.
-    let kept = input.trim().trim_matches('"').trim();
-    if crate::phones::is_phone(kept) {
-        return Ok(kept.to_string());
-    }
     let text = match input.trim() {
         quoted if quoted.starts_with('"') => quoted.trim_matches('"'),
         _ => input,
     };
+    if let Some(path) = device_path(text.trim_start()) {
+        return Ok(path);
+    }
     Ok(into_text(normalize_path(Path::new(&expand(text.trim_start())))?))
 }
 

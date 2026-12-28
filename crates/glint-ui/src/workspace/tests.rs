@@ -28,7 +28,7 @@ use glint_model::aware::Clip;
 use glint_model::entries::{FileEntry, Sort, SortKey};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{GALLERY, into_text};
-use glint_model::store::{AppState, FolderViewPatch, SavedSearch, ViewMode};
+use glint_model::store::{AppState, FolderViewPatch, SavedSearch, Session, SessionPane, ViewMode};
 
 use crate::explorer::fake::{FakeDisk, file, file_at, folder, path_with_unit};
 use crate::testing::{self, Board, Scratch, bounds_of, on_letter, role_of};
@@ -113,7 +113,7 @@ fn the_window_holds_the_views_and_the_marks_menu_opens_the_shortcuts(cx: &mut Te
     for icon_only in [
         "Back (Alt+Left)",
         "Forward (Alt+Right)",
-        "Up (Alt+Up, Ctrl+Backspace)",
+        "Up (Alt+Up)",
         "New tab",
         "Glint: settings and more",
     ] {
@@ -234,6 +234,7 @@ fn each_row_of_the_marks_menu_hands_back_its_own_item() {
         [
             Some(MarkItem::Settings),
             Some(MarkItem::Themes),
+            Some(MarkItem::Plugins),
             Some(MarkItem::Studio),
             Some(MarkItem::Palette),
             Some(MarkItem::Shortcuts),
@@ -397,6 +398,47 @@ fn the_windows_light_is_the_color_of_the_place_shown_and_turns_when_the_place_ch
     });
     assert!(now == accent && last != accent);
     assert_eq!(tone(&mut visual), last);
+}
+
+/// The main window is drawn before it is shown, when it has no folder yet: its light does not turn from that frame's.
+#[gpui_kit::test]
+fn the_light_of_a_window_that_nobody_sees_turns_to_another_at_once(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    // C:\Work is this PC's Documents.
+    let (mut visual, workspace) = open_workspace_on(cx, false, |disk| {
+        disk.set_known(vec![explorer::KnownFolder {
+            id: explorer::KnownId::Documents,
+            name: "Documents",
+            path: "C:\\Work".into(),
+        }]);
+    });
+    let go = |visual: &mut VisualTestContext, path: &str| {
+        let location = Location::parse(path);
+        visual.update(|_, cx| {
+            explorer::explorer(cx).update(cx, |e, cx| e.navigate(location, explorer::NavOptions::default(), cx));
+        });
+        for _ in 0..3 {
+            visual.update(TestWindowExt::render_frame);
+            visual.run_until_parked();
+        }
+    };
+    let light = |visual: &VisualTestContext| workspace.read_with(visual, |workspace, _| workspace.light);
+    go(&mut visual, "C:\\Work");
+    let (documents, turns) = (light(&visual).now, light(&visual).turn);
+    visual.simulate_visibility_change(WindowVisibility::Hidden);
+    visual.run_until_parked();
+    go(&mut visual, glint_model::paths::THIS_PC);
+    let unseen = light(&visual);
+    assert!(unseen.now.is_some() && unseen.now != documents);
+    assert_eq!((unseen.from, unseen.turn), (None, turns));
+    // Shown with that light, it turns from it as ever.
+    visual.simulate_visibility_change(WindowVisibility::Visible);
+    visual.run_until_parked();
+    go(&mut visual, glint_model::paths::THIS_PC);
+    assert_eq!(light(&visual).turn, turns);
+    go(&mut visual, "C:\\Work");
+    let seen = light(&visual);
+    assert_eq!((seen.now, seen.from, seen.turn), (documents, unseen.now, turns + 1));
 }
 
 #[gpui_kit::test]
@@ -812,8 +854,9 @@ fn a_month_chosen_beside_the_gallery_is_brought_to_the_top_of_the_files(cx: &mut
                 let name = first[0].file_name().expect("a name").to_string_lossy().into_owned();
                 assert!(name.starts_with(starts), "{name}");
                 if view == ViewMode::Grid {
+                    // The tile among the files: the preview of the photo has its name too.
                     let (tile, body) = (
-                        window.find_by_label(&name).bounds(),
+                        window.within("file-grid-body").find_by_label(&name).bounds(),
                         window.find("file-grid-body").bounds(),
                     );
                     let down = tile.top() - body.top();
@@ -887,6 +930,24 @@ fn the_zoom_goes_from_the_list_to_the_grids_tiles_and_back_and_the_folder_stays(
     // The list is as far out as it goes.
     zoom(&mut visual, ("file-row", 0), -3.);
     assert_eq!(state(&mut visual), (Some(Shown::List), TileSize::Small, folder));
+    // Out of photos it comes to the list too, and from there back to them.
+    let view = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|_, cx| explorer::explorer(cx).read(cx).active_tab().map(|tab| tab.view))
+    };
+    visual.update(|_, cx| choose_view(ViewMode::Photos, cx));
+    zoom(&mut visual, ("file-grid-tile", 0), -3.);
+    assert_eq!(view(&mut visual), Some(ViewMode::List));
+    zoom(&mut visual, ("file-row", 0), 3.);
+    assert_eq!(view(&mut visual), Some(ViewMode::Photos));
+    // In another folder it goes to the grid, as ever.
+    zoom(&mut visual, ("file-grid-tile", 0), -3.);
+    visual.update(|_, cx| {
+        let src = Location::parse("C:\\Work\\src");
+        Workspace::explorer(cx, |e, cx| e.navigate(src, explorer::NavOptions::default(), cx));
+    });
+    zoom(&mut visual, ("file-row", 0), 3.);
+    assert_eq!(view(&mut visual), Some(ViewMode::Grid));
 }
 
 /// The preview pane at the foot of the sidebar, under its places, where it stays from folder to folder.
@@ -947,19 +1008,91 @@ fn settings_are_at_the_sidebars_foot_and_a_press_opens_them(cx: &mut TestAppCont
     let _guard = testing::lock();
     for rtl in [false, true] {
         let (mut visual, _workspace) = open_workspace(cx, rtl);
-        let (rail, button) = (
+        let (rail, plugins, themes, button) = (
             bounds_of(&mut visual, "sidebar"),
+            bounds_of(&mut visual, "sidebar-plugins"),
+            bounds_of(&mut visual, "sidebar-themes"),
             bounds_of(&mut visual, "sidebar-settings"),
         );
+        // Three icons side by side, as wide as one another, the first where reading starts.
+        let (first, last) = if rtl { (button, plugins) } else { (plugins, button) };
+        let beside = |one: Bounds<Pixels>, next: Bounds<Pixels>| {
+            (one.top() - next.top()).abs() < px(1.)
+                && (one.size.width - next.size.width).abs() < px(1.)
+                && one.right() <= next.left()
+        };
         assert!(
-            rail.contains(&button.origin) && rail.bottom() - button.bottom() < button.size.height,
-            "{button:?} in {rail:?}"
+            rail.contains(&first.origin)
+                && beside(first, themes)
+                && beside(themes, last)
+                && rail.bottom() - button.bottom() < button.size.height,
+            "{plugins:?} / {themes:?} / {button:?} in {rail:?}"
+        );
+        // The line over them is the one that the places end with, and isn't a second one under it.
+        let places = bounds_of(&mut visual, "places");
+        assert!(
+            (button.top() - places.bottom() - px(6.)).abs() < px(0.5),
+            "{button:?} under {places:?}"
         );
         // It stays there as the preview pane comes over it.
         visual.update(|window, cx| window.dispatch_action(Box::new(actions::MovePreview), cx));
         visual.run_until_parked();
         assert_eq!(bounds_of(&mut visual, "sidebar-settings"), button);
-        assert!(bounds_of(&mut visual, "preview-pane").bottom() <= button.top());
+        assert!(bounds_of(&mut visual, "preview-pane").bottom() <= plugins.top());
+        // With their names they are one over another.
+        visual.update(|_, cx| state::update(cx, |s| s.rail.compact_footer = false));
+        settle(&mut visual);
+        let (plugins, themes, button) = (
+            bounds_of(&mut visual, "sidebar-plugins"),
+            bounds_of(&mut visual, "sidebar-themes"),
+            bounds_of(&mut visual, "sidebar-settings"),
+        );
+        assert!(plugins.bottom() <= themes.top() && themes.bottom() <= button.top());
+        // Reordering puts Settings above Plugins.
+        visual.update(|_, cx| {
+            state::update(cx, |s| {
+                s.sidebar_foot_order = ["foot:settings", "foot:plugins", "foot:themes"]
+                    .map(String::from)
+                    .to_vec();
+            });
+        });
+        settle(&mut visual);
+        assert!(
+            bounds_of(&mut visual, "sidebar-settings").bottom() <= bounds_of(&mut visual, "sidebar-plugins").top()
+                && bounds_of(&mut visual, "sidebar-plugins").bottom() <= bounds_of(&mut visual, "sidebar-themes").top()
+        );
+        // Hiding Themes removes only Themes; hiding all three removes all three.
+        visual.update(|_, cx| state::update(cx, |s| s.sidebar_hidden = vec!["foot:themes".to_string()]));
+        settle(&mut visual);
+        assert!(testing::has_id(&mut visual, "sidebar-plugins"));
+        assert!(!testing::has_id(&mut visual, "sidebar-themes"));
+        assert!(testing::has_id(&mut visual, "sidebar-settings"));
+        visual.update(|_, cx| {
+            state::update(cx, |s| {
+                s.sidebar_hidden = ["foot:plugins", "foot:themes", "foot:settings"]
+                    .map(String::from)
+                    .to_vec();
+            });
+        });
+        settle(&mut visual);
+        for gone in ["sidebar-plugins", "sidebar-themes", "sidebar-settings"] {
+            assert!(!testing::has_id(&mut visual, gone), "{gone} should be hidden");
+        }
+        // Reset back to default for the click tests below.
+        visual.update(|_, cx| {
+            state::update(cx, |s| {
+                s.sidebar_hidden.clear();
+                s.sidebar_foot_order.clear();
+            });
+        });
+        settle(&mut visual);
+        // Clicking Themes opens the theme gallery; Back returns to the workspace.
+        testing::click(&mut visual, "sidebar-themes");
+        settle(&mut visual);
+        assert!(testing::has_id(&mut visual, "theme-gallery"));
+        testing::click(&mut visual, "gallery-back");
+        settle(&mut visual);
+        assert!(!testing::has_id(&mut visual, "theme-gallery"));
         testing::click(&mut visual, "sidebar-settings");
         settle(&mut visual);
         visual.update(|window, cx| assert!(window.has_active_dialog(cx)));
@@ -1125,7 +1258,7 @@ fn a_file_dropped_on_an_archive_goes_into_that_archive_and_no_new_one_is_made(cx
         ["photos.zip", "report.pdf"],
         "no new archive beside it"
     );
-    assert_eq!(disk.compressions(), []);
+    assert!(disk.compressions().is_empty());
 }
 
 #[gpui_kit::test]
@@ -1221,7 +1354,7 @@ fn opening_and_showing_a_name_with_an_unpaired_surrogate_reach_the_disk_as_it_is
             extract_first: false,
         },
         MenuEvent::RevealInFileExplorer {
-            paths: vec![odd.clone()],
+            paths: [odd.clone()].into(),
         },
     ];
     for event in &events {
@@ -1350,7 +1483,7 @@ fn the_menu_puts_its_items_in_a_new_folder_and_takes_everything_out_of_one(cx: &
         visual.update(|window, cx| workspace.update(cx, |_, cx| Workspace::menu_command(&event, window, cx)));
         settle(&mut visual);
     };
-    let items = vec![file("C:\\Work", "notes.txt", 120, 0)];
+    let items = [file("C:\\Work", "notes.txt", 120, 0)].into();
     choose(MenuEvent::PutInNewFolder { items });
     assert_eq!(disk.names("C:\\Work\\notes"), ["notes.txt"]);
     let folder = folder("C:\\Work", "notes");
@@ -1378,7 +1511,7 @@ fn unblock_takes_the_mark_off_and_has_the_previews_asked_for_again(cx: &mut Test
         })
     });
     let event = MenuEvent::Unblock {
-        paths: vec![file.clone()],
+        paths: [file.clone()].into(),
     };
     visual.update(|window, cx| workspace.update(cx, |_, cx| Workspace::menu_command(&event, window, cx)));
     testing::settle(&mut visual, "the previews are told", |_| !told.borrow().is_empty());
@@ -1404,7 +1537,7 @@ fn unblock_takes_the_mark_off_the_file_with_a_lone_surrogate_and_not_its_twin(cx
     assert_eq!(glint_core::xray::zone_of(&odd).unwrap(), Some(3));
     assert_eq!(glint_core::xray::zone_of(&twin).unwrap(), Some(3));
     let event = MenuEvent::Unblock {
-        paths: vec![odd.clone()],
+        paths: [odd.clone()].into(),
     };
     visual.update(|window, cx| workspace.update(cx, |_, cx| Workspace::menu_command(&event, window, cx)));
     testing::settle(&mut visual, "the mark is off the unblocked file", |_| {
@@ -1441,7 +1574,7 @@ fn an_unblock_whose_window_closes_before_it_ends_still_has_the_previews_asked_fo
         })
     });
     let event = MenuEvent::Unblock {
-        paths: vec![file.clone()],
+        paths: [file.clone()].into(),
     };
     // The window goes before the unblock's task first runs, so it is gone when the marks are off.
     visual.update(|window, cx| {
@@ -1497,7 +1630,7 @@ fn choosing_where_items_go_says_why_the_picker_failed(cx: &mut TestAppContext) {
     let (mut visual, workspace) = open_workspace(cx, false);
     pickers::fake::answer_with(vec![Err(PickerError::Unanswered(RecvError))]);
     let event = MenuEvent::ChooseSendTo {
-        paths: vec![PathBuf::from("C:\\Work\\scan.png")],
+        paths: [PathBuf::from("C:\\Work\\scan.png")].into(),
         kind: JobKind::Move,
     };
     visual.update(|window, cx| workspace.update(cx, |_, cx| Workspace::menu_command(&event, window, cx)));
@@ -1518,7 +1651,7 @@ fn rotate_right_and_left_reach_the_disk_as_the_turns_they_name(cx: &mut TestAppC
         explorer::QuarterTurn::Counterclockwise,
     ] {
         let event = MenuEvent::Rotate {
-            paths: vec![picture.clone()],
+            paths: [picture.clone()].into(),
             turn,
         };
         visual.update(|window, cx| workspace.update(cx, |_, cx| Workspace::menu_command(&event, window, cx)));
@@ -1590,6 +1723,19 @@ fn disk_usage_shows_the_map_in_the_pane_and_the_list_again(cx: &mut TestAppConte
     assert_eq!(shown(&mut visual), Some(Shown::List));
     let tab = visual.update(|_, cx| explorer::explorer(cx).read(cx).active_tab_id());
     assert!(!visual.update(|_, cx| disk_usage::shows(cx, tab)));
+}
+
+/// Bug: with Glint in the tray, the password of an archive stayed in memory for days.
+#[gpui_kit::test]
+fn a_window_put_away_keeps_no_password(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut kept = None;
+    let (mut visual, workspace) = open_workspace_on(cx, false, |disk| kept = Some(disk.clone()));
+    let disk = kept.expect("the fake disk");
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, Explorer::password_given));
+    workspace.update(&mut visual, |workspace, cx| workspace.put_away(cx));
+    let every_one = (Vec::new(), std::time::Duration::ZERO);
+    assert_eq!(disk.forgettings(), [every_one], "whatever is on screen");
 }
 
 #[gpui_kit::test]
@@ -1916,10 +2062,15 @@ fn explorer_tsx_keys_beyond_the_shortcut_sheet_are_bound_in_the_window(cx: &mut 
         &keys_for(&mut visual, &workspace, &actions::Refresh),
         &["f5", "ctrl-r"]
     ));
-    // Ctrl+Shift+9 for columns; the grid zooms on Ctrl++ and Ctrl+_ as well as Ctrl+= and Ctrl+-.
+    // Ctrl+Shift+9 for columns and Ctrl+Shift+1 for photos; the grid zooms on Ctrl++ and Ctrl+_ as well as Ctrl+= and
+    // Ctrl+-.
     assert!(has(
         &keys_for(&mut visual, &workspace, &actions::ColumnsView),
         &["ctrl-shift-9"]
+    ));
+    assert!(has(
+        &keys_for(&mut visual, &workspace, &actions::PhotosView),
+        &["ctrl-shift-1"]
     ));
     assert!(has(
         &keys_for(&mut visual, &workspace, &actions::GridLarger),
@@ -1936,11 +2087,12 @@ fn the_keys_do_what_they_are_bound_to(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut visual, workspace) = open_workspace(cx, false);
     focus_window(&mut visual, &workspace);
-    // Ctrl+Shift+9: the columns view.
-    visual.update(|window, cx| window.press("ctrl-shift-9", cx));
-    visual.run_until_parked();
-    let view = visual.update(|_, cx| explorer::explorer(cx).read(cx).active_tab().map(|t| t.view));
-    assert_eq!(view, Some(ViewMode::Columns));
+    for (keys, wanted) in [("ctrl-shift-9", ViewMode::Columns), ("ctrl-shift-1", ViewMode::Photos)] {
+        visual.update(|window, cx| window.press(keys, cx));
+        visual.run_until_parked();
+        let view = visual.update(|_, cx| explorer::explorer(cx).read(cx).active_tab().map(|t| t.view));
+        assert_eq!(view, Some(wanted), "{keys}");
+    }
     // F4 opens the address for typing.
     let editing = |visual: &mut VisualTestContext, workspace: &Entity<Workspace>| {
         visual.update(|_, cx| workspace.read(cx).address.read(cx).is_editing())
@@ -3171,8 +3323,15 @@ fn a_rename_is_taken_back_and_done_again_with_either_key_of_redo(cx: &mut TestAp
         ("ctrl-shift-z", "gamma.txt"),
     ] {
         visual.update(|window, cx| window.press(key, cx));
+        // The row in the list: the preview of the file has its name too.
+        let listed = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                window.render_frame(cx);
+                window.within("file-list-area").try_find_by_label(name).is_some()
+            })
+        };
         testing::settle(&mut visual, key, |visual| {
-            disk.names(r"C:\Work").iter().any(|there| there == name) && testing::has(visual, name)
+            disk.names(r"C:\Work").iter().any(|there| there == name) && listed(visual)
         });
     }
 }
@@ -3231,6 +3390,48 @@ fn f7_puts_the_file_in_a_new_folder_that_takes_the_name_typed(cx: &mut TestAppCo
         disk.names(r"C:\Work").iter().any(|name| name == "gamma")
     });
     assert_eq!(disk.names(r"C:\Work\gamma"), ["notes.txt"]);
+}
+
+/// Tab goes from the files of one pane to those of the other and back, in the list and in the grid
+/// ([#131](https://github.com/shadijhade/glint/issues/131)). With one pane it goes on to the next control.
+#[gpui_kit::test]
+fn tab_goes_from_the_files_to_the_other_pane(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _workspace, _disk) = window_on_notes(cx, ViewMode::List, Shown::List);
+    let active = |visual: &VisualTestContext| visual.read(|cx| explorer::explorer(cx).read(cx).active_pane());
+    testing::press(&mut visual, "tab");
+    assert!(!keys_reach(&mut visual, "FileList"), "one pane: on to the next control");
+    testing::press(&mut visual, "shift-tab");
+
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, Explorer::toggle_dual));
+    settle(&mut visual);
+    for view in [ViewMode::List, ViewMode::Grid] {
+        visual.update(|_, cx| {
+            explorer::explorer(cx).update(cx, |e, cx| {
+                for pane in [0, 1] {
+                    let tab = e.pane_tab(pane).map(|tab| tab.id);
+                    e.set_view(view, tab, cx);
+                }
+            });
+        });
+        testing::press(&mut visual, "f6");
+        let first = active(&visual);
+        assert!(keys_reach(&mut visual, "FileList"), "{view:?}");
+        testing::press(&mut visual, "tab");
+        assert_eq!(active(&visual), 1 - first, "{view:?}");
+        assert!(
+            keys_reach(&mut visual, "FileList"),
+            "{view:?}: its files have the keyboard"
+        );
+        testing::press(&mut visual, "tab");
+        assert_eq!(active(&visual), first, "{view:?}");
+        // The way out to the controls, and from one of them Tab leaves the panes alone.
+        testing::press(&mut visual, "shift-tab");
+        assert_eq!(active(&visual), first, "{view:?}");
+        assert!(!keys_reach(&mut visual, "FileList"), "{view:?}");
+        testing::press(&mut visual, "tab");
+        assert_eq!(active(&visual), first, "{view:?}");
+    }
 }
 
 /// Tab in the list's rename box: the name is taken and the next item's is edited, in the list's box again.
@@ -3396,6 +3597,95 @@ fn the_second_panes_files_have_the_keyboard_once_dual_view_opens(cx: &mut TestAp
     settle(&mut visual);
     testing::press(&mut visual, "down");
     assert_eq!(place_shown(&mut visual).2, Some(PathBuf::from("C:\\Work\\src")));
+}
+
+/// Two panes, on C:\Work and on C:\Work\src, with the second one in use.
+fn second_pane_in_use() -> Session {
+    let on = |path: &str| SessionPane {
+        paths: vec![Location::from_path(path)],
+        ..SessionPane::default()
+    };
+    Session {
+        dual: true,
+        active_pane: 1,
+        panes: vec![on("C:\\Work"), on("C:\\Work\\src")],
+        ..Session::default()
+    }
+}
+
+/// Bug: the keyboard stayed in the first pane, though the second one was the one in use.
+#[gpui_kit::test]
+fn the_second_panes_files_have_the_keyboard_once_a_workspace_or_a_comparison_puts_it_to_use(cx: &mut TestAppContext) {
+    type PutToUse = fn(&mut Explorer, &mut Context<Explorer>);
+    let _guard = testing::lock();
+    let workspace: PutToUse = |e, cx| {
+        let kept = glint_model::store::Workspace {
+            session: second_pane_in_use(),
+            ..glint_model::store::Workspace::default()
+        };
+        assert!(e.apply_workspace(&kept, cx));
+    };
+    let comparison: PutToUse = |e, cx| {
+        e.toggle_dual(cx);
+        e.focus_pane(0, cx);
+        let [now, then] = ["C:\\Work", "C:\\Work\\src"].map(Location::from_path);
+        e.compare_with_version(now, then, cx).detach();
+    };
+    for (way, put_to_use) in [("workspace", workspace), ("comparison", comparison)] {
+        let mut visual = open(cx, false);
+        visual.update(|_, cx| Workspace::explorer(cx, put_to_use));
+        settle(&mut visual);
+        testing::press(&mut visual, "down");
+        let first = PathBuf::from("C:\\Work\\src").join(DEEP);
+        assert_eq!(place_shown(&mut visual).2, Some(first), "{way}");
+    }
+}
+
+/// The bar for one file selected in each pane comes with a click on a file, which has to stay under the pointer.
+#[gpui_kit::test]
+fn the_files_stay_where_they_are_as_the_bar_for_a_pair_comes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = open(cx, false);
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, Explorer::toggle_dual));
+    settle(&mut visual);
+    let select = |visual: &mut VisualTestContext, pane, name: &str| {
+        let path = format!("C:\\Work\\{name}");
+        visual.update(|_, cx| {
+            explorer::explorer(cx).update(cx, |e, cx| {
+                e.focus_pane(pane, cx);
+                e.set_selection(vec![path], None, None, cx);
+            });
+        });
+        settle(visual);
+    };
+    // Pane 0, its row of todo.txt, and the bar if there is one.
+    let laid = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let pane = window.find(("pane", 0usize)).bounds();
+            let rows = window.find_all_by_label("todo.txt");
+            let row = rows
+                .iter()
+                .map(test::ElementSnapshot::bounds)
+                .find(|row| pane.contains(&row.center()));
+            let bar = window.try_find(("compare-pair-bar", 0usize)).map(|bar| bar.bounds());
+            (pane, row.expect("the row"), bar)
+        })
+    };
+    select(&mut visual, 1, "notes.txt");
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, |e, cx| e.focus_pane(0, cx)));
+    settle(&mut visual);
+    let (_, before, none) = laid(&mut visual);
+    assert_eq!(none, None);
+    select(&mut visual, 0, "todo.txt");
+    let (pane, after, bar) = laid(&mut visual);
+    assert_eq!(after, before);
+    let bar = bar.expect("the bar");
+    assert!(bar.top() > after.bottom(), "{bar:?} is under {after:?}");
+    assert!(
+        (bar.bottom() - pane.bottom()).abs() <= px(1.),
+        "{bar:?} is at the foot of {pane:?}"
+    );
 }
 
 /// The title of pane 0's README card, once it is read.

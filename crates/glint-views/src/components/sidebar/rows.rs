@@ -6,15 +6,15 @@
 
 use super::tree::{Kids, Tree};
 use crate::components::plugin_pages::Way;
-use crate::components::this_pc::is_ejectable;
-use crate::explorer::{Drive, DriveKind, KnownFolder, KnownId, Phone, drive_name};
+use crate::components::this_pc::{is_ejectable, portable_device};
+use crate::explorer::{Drive, DriveKind, KnownFolder, KnownId, drive_name};
 use glint_core::fsx::CloudDrive;
 use glint_model::file_dialog::Offered;
 use glint_model::location::{self, Location};
 use glint_model::marks::{Label as MarkLabel, label_of};
 use glint_model::mosaic::Mosaic;
 use glint_model::paths::share_root;
-use glint_model::sidebar::{SidebarPart, SidebarSection};
+use glint_model::sidebar::{SidebarFoot, SidebarPart, SidebarSection};
 use glint_model::store::{RemoteConnection, SavedSearch};
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -301,8 +301,12 @@ pub(super) enum Row {
     Label(LabelRow),
     /// A tag.
     Tag(Tag),
+    /// The workspaces strip at the top of the sidebar (shown while editing).
+    Workspaces,
     /// "Add a connection".
     AddConnection,
+    /// A button at the foot of the sidebar (shown while editing).
+    Foot(SidebarFoot),
     /// While the sidebar is edited, a section's title or a place in one.
     Edit(Edit),
     /// While it is edited, what puts it back as it came.
@@ -363,7 +367,9 @@ impl Row {
             Row::Search(s) => format!("s:{}\n{}", s.folder.map_key(), s.query),
             Row::Label(l) => format!("l:{}", l.name),
             Row::Tag(t) => format!("t:{}", t.name),
+            Row::Workspaces => "workspaces".to_string(),
             Row::AddConnection => "add".to_string(),
+            Row::Foot(foot) => foot.code().to_string(),
             // The same one as outside the edit, so the keyboard stays on it.
             Row::Edit(edit) => edit.row.key(),
             Row::Reset => "reset".to_string(),
@@ -397,6 +403,9 @@ impl Row {
     pub(super) fn part(&self) -> Option<SidebarPart> {
         let place = match self.plain() {
             Row::Heading { section, .. } => return Some(SidebarPart::Section(*section)),
+            Row::Workspaces => return Some(SidebarPart::Workspaces),
+            Row::AddConnection => return Some(SidebarPart::AddConnection),
+            Row::Foot(foot) => return Some(SidebarPart::Foot(*foot)),
             Row::Place(place) if place.added.is_none() => place,
             _ => return None,
         };
@@ -457,8 +466,6 @@ pub(super) struct Inputs<'a> {
     pub location: &'a Location,
     pub known: &'a [KnownFolder],
     pub drives: &'a [Drive],
-    /// The portable devices under This PC.
-    pub phones: &'a [Phone],
     /// The cloud drives, none unless they are wanted (`settings.clouds.in_sidebar`).
     pub clouds: &'a [CloudDrive],
     pub pinned: &'a [Location],
@@ -487,6 +494,11 @@ pub(super) struct Inputs<'a> {
     pub hidden: &'a [String],
     /// The sections' order, by their codes (`settings.sidebar_order`).
     pub order: &'a [String],
+    /// The foot buttons' order, by their codes (`settings.sidebar_foot_order`).
+    pub foot_order: &'a [String],
+    /// Whether the foot buttons are drawn one under the other, with their names, as they aren't by default
+    /// (`settings.rail.compact_footer` is off).
+    pub stacked_footer: bool,
     pub tree: &'a Tree,
     /// Saved searches' counts, by [`count_key`].
     pub counts: &'a HashMap<String, String>,
@@ -578,7 +590,7 @@ pub(super) fn build_rows(i: &Inputs) -> Vec<Row> {
         *first = true;
     }
     // The way to add a connection (a Windows share, in Network) is always the last row. Glint's own window keeps them.
-    if i.offer.is_none() {
+    if i.offer.is_none() && i.shows(&SidebarPart::AddConnection) {
         rows.push(Row::AddConnection);
     }
     rows
@@ -593,6 +605,13 @@ pub(super) fn build_edit_rows(i: &Inputs) -> Vec<Row> {
         ..*i
     };
     let mut rows = Vec::new();
+    if i.offer.is_none() {
+        rows.push(Row::Edit(Edit {
+            row: Box::new(Row::Workspaces),
+            part: Some(SidebarPart::Workspaces),
+            shown: i.shows(&SidebarPart::Workspaces),
+        }));
+    }
     let mut section_shown = true;
     for row in build_rows(&all) {
         let part = row.part();
@@ -605,7 +624,22 @@ pub(super) fn build_edit_rows(i: &Inputs) -> Vec<Row> {
         let row = Box::new(row);
         rows.push(Row::Edit(Edit { row, part, shown }));
     }
-    if !i.hidden.is_empty() || !i.order.is_empty() {
+    if i.offer.is_none() {
+        rows.push(Row::Edit(Edit {
+            row: Box::new(Row::AddConnection),
+            part: Some(SidebarPart::AddConnection),
+            shown: i.shows(&SidebarPart::AddConnection),
+        }));
+        for foot in SidebarFoot::in_order(i.foot_order) {
+            let part = SidebarPart::Foot(foot);
+            rows.push(Row::Edit(Edit {
+                row: Box::new(Row::Foot(foot)),
+                shown: i.shows(&part),
+                part: Some(part),
+            }));
+        }
+    }
+    if !i.hidden.is_empty() || !i.order.is_empty() || !i.foot_order.is_empty() || i.stacked_footer {
         rows.push(Row::Reset);
     }
     rows
@@ -888,9 +922,6 @@ fn push_this_pc(rows: &mut Vec<Row>, i: &Inputs) {
     for d in i.drives_of(SidebarSection::ThisPc) {
         push_drive(rows, i, d);
     }
-    for phone in i.phones {
-        push_phone(rows, i, phone);
-    }
     for cloud in i.clouds {
         push_cloud(rows, i, cloud);
     }
@@ -916,9 +947,12 @@ fn section_of(kind: DriveKind) -> SidebarSection {
     match kind {
         DriveKind::Network => SidebarSection::Network,
         DriveKind::Wsl => SidebarSection::Linux,
-        DriveKind::Fixed | DriveKind::Removable | DriveKind::Cdrom | DriveKind::Ram | DriveKind::Unknown => {
-            SidebarSection::ThisPc
-        }
+        DriveKind::Fixed
+        | DriveKind::Removable
+        | DriveKind::Device
+        | DriveKind::Cdrom
+        | DriveKind::Ram
+        | DriveKind::Unknown => SidebarSection::ThisPc,
     }
 }
 
@@ -928,6 +962,13 @@ fn push_drive(rows: &mut Vec<Row>, i: &Inputs, d: &Drive) {
     let place = Location::parse(&d.path);
     let name = drive_name(d);
     let free = crate::kit::free_of(d.total, d.free);
+    let detail = if d.kind == DriveKind::Device {
+        portable_device()
+    } else if free.is_empty() {
+        d.path.clone().into()
+    } else {
+        free
+    };
     let tree = if d.kind == DriveKind::Wsl {
         None
     } else {
@@ -938,7 +979,7 @@ fn push_drive(rows: &mut Vec<Row>, i: &Inputs, d: &Drive) {
         label: Label::Plain(name.clone().into()),
         location: place.clone(),
         active: i.here(&place),
-        detail: if free.is_empty() { d.path.clone().into() } else { free },
+        detail,
         tree,
         capacity: (d.total != 0).then_some((d.total, d.free)),
         eject: is_ejectable(d.kind).then_some(name),
@@ -949,29 +990,6 @@ fn push_drive(rows: &mut Vec<Row>, i: &Inputs, d: &Drive) {
     if tree.is_some() {
         push_kids(rows, i, &place, 0);
     }
-}
-
-/// A portable device under This PC. Its folders stay in the list, not in the tree: listing them asks the phone.
-fn push_phone(rows: &mut Vec<Row>, i: &Inputs, phone: &Phone) {
-    let place = Location::parse(&phone.path);
-    let free = crate::kit::free_of(phone.total, phone.free);
-    rows.push(Row::Place(Place {
-        glyph: Glyph::Drive(DriveKind::Removable),
-        label: Label::Plain(phone.name.clone().into()),
-        location: place.clone(),
-        active: i.here(&place),
-        detail: if free.is_empty() {
-            crate::t!("Portable device")
-        } else {
-            free
-        },
-        tree: None,
-        capacity: (phone.total != 0).then_some((phone.total, phone.free)),
-        eject: None,
-        added: None,
-        gutter: i.folder_tree,
-        tile: false,
-    }));
 }
 
 /// A cloud drive's folder, with the folders open in its tree.
@@ -1297,7 +1315,6 @@ mod tests {
     struct World {
         known: Vec<KnownFolder>,
         drives: Vec<Drive>,
-        phones: Vec<Phone>,
         clouds: Vec<CloudDrive>,
         pinned: Vec<String>,
         files: Vec<Location>,
@@ -1316,6 +1333,8 @@ mod tests {
         folded: Vec<String>,
         hidden: Vec<String>,
         order: Vec<String>,
+        foot_order: Vec<String>,
+        stacked_footer: bool,
         offer: Option<Offer>,
     }
 
@@ -1331,7 +1350,6 @@ mod tests {
                     drive("E:\\", "Photos", DriveKind::Removable, 0, 0),
                     drive("\\\\wsl.localhost\\Ubuntu", "Ubuntu", DriveKind::Wsl, 0, 0),
                 ],
-                phones: Vec::new(),
                 clouds: Vec::new(),
                 pinned: vec!["D:\\Work\\تقارير".to_string()],
                 files: Vec::new(),
@@ -1352,6 +1370,8 @@ mod tests {
                 folded: Vec::new(),
                 hidden: Vec::new(),
                 order: Vec::new(),
+                foot_order: Vec::new(),
+                stacked_footer: false,
                 offer: None,
             }
         }
@@ -1371,7 +1391,6 @@ mod tests {
                 location: &Location::parse(path),
                 known: &self.known,
                 drives: &self.drives,
-                phones: &self.phones,
                 clouds: &self.clouds,
                 pinned: &pinned,
                 files: &self.files,
@@ -1388,6 +1407,8 @@ mod tests {
                 folded: &self.folded,
                 hidden: &self.hidden,
                 order: &self.order,
+                foot_order: &self.foot_order,
+                stacked_footer: self.stacked_footer,
                 tree: &self.tree,
                 counts: &self.counts,
                 offer: self.offer.as_ref(),
@@ -1409,7 +1430,9 @@ mod tests {
                 Row::Search(s) => format!("? {}", s.query),
                 Row::Label(l) => format!("~ {}", l.name),
                 Row::Tag(t) => format!("# {}", t.name),
+                Row::Workspaces => "Workspaces".to_string(),
                 Row::AddConnection => "+ add".to_string(),
+                Row::Foot(foot) => foot.title().to_string(),
                 Row::Group(group) => format!("[{}]", group.name),
                 Row::Edit(_) | Row::Reset => unreachable!("only while the sidebar is edited"),
             })
@@ -1447,6 +1470,23 @@ mod tests {
         bare.saved.clear();
         let text = describe(&bare.rows("", true));
         assert!(!text.contains(&"# Pinned".to_string()) && !text.contains(&"# Searches".to_string()));
+    }
+
+    #[test]
+    fn a_phone_is_among_the_drives_and_says_what_it_is() {
+        let mut world = World::new();
+        let phone = r"shell:Devices\Pixel 8";
+        world.drives.push(drive(phone, "Pixel 8", DriveKind::Device, 0, 0));
+        let rows = world.rows(phone, true);
+        let words = describe(&rows);
+        let at = words.iter().position(|row| row == "Pixel 8").unwrap();
+        assert_eq!((&*words[at - 1], &*words[at + 1]), ("Photos (E:)", "Recycle Bin"));
+        let Row::Place(place) = &rows[at] else {
+            panic!("{:?}", rows[at])
+        };
+        assert!(place.active && place.detail == "Portable device");
+        // It is no folder on a disk, whose folders the tree reads.
+        assert!(place.tree.is_none() && place.eject.is_none());
     }
 
     #[test]
@@ -1923,7 +1963,7 @@ mod tests {
                 Some(SidebarPart::RecycleBin),
                 Some(SidebarPart::Section(SidebarSection::Searches)),
                 None,
-                None,
+                Some(SidebarPart::AddConnection),
             ]
         );
     }
@@ -1965,6 +2005,7 @@ mod tests {
         assert_eq!(
             told,
             [
+                "+ Workspaces",
                 "+ # Quick access",
                 "+ Recent",
                 "- Gallery",
@@ -1981,6 +2022,10 @@ mod tests {
                 "- # Linux",
                 "+ # Tags",
                 "+ # Searches",
+                "+ + add",
+                "+ Plugins",
+                "+ Themes",
+                "+ Settings",
                 "reset",
             ]
         );
@@ -1990,7 +2035,7 @@ mod tests {
         world.tiles.quick_access = true;
         let rows = world.edit_rows();
         assert!(!rows.contains(&Row::Reset));
-        assert_eq!(lines(&rows)[..2], [Line::One(0), Line::Pair(1, Some(2))]);
+        assert_eq!(lines(&rows)[..3], [Line::One(0), Line::One(1), Line::Pair(2, Some(3))]);
     }
 
     #[test]
@@ -2244,27 +2289,6 @@ mod tests {
             rows.iter()
                 .any(|r| matches!(r, Row::Place(p) if p.glyph == Glyph::RecycleBin && p.active))
         );
-    }
-
-    #[test]
-    fn a_phone_is_listed_under_this_pc_after_the_drives() {
-        let mut world = World::new();
-        let path = glint_model::shell_path::identity("device", &["POCO X8 Pro Max"]);
-        world.phones.push(Phone {
-            path: path.clone(),
-            name: "POCO X8 Pro Max".into(),
-            total: 0,
-            free: 0,
-        });
-        let rows = world.rows("", true);
-        let phone = rows.iter().find_map(|row| match row {
-            Row::Place(place) if place.location == Location::parse(&path) => Some(place),
-            _ => None,
-        });
-        let phone = phone.expect("the phone is a row");
-        assert!(matches!(phone.label, Label::Plain(ref name) if name == "POCO X8 Pro Max"));
-        assert!(phone.eject.is_none());
-        assert!(phone.tree.is_none());
     }
 
     #[test]

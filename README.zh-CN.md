@@ -11,31 +11,36 @@
 
 **[下载安装程序](https://github.com/shadijhade/glint/releases/latest/download/Glint-setup.exe)** · [Microsoft Store](https://apps.microsoft.com/detail/9NQLRJ3HF1C9) · [官网](https://glint.rafd.tech/) · [English](README.md)
 
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/demo-zh-still.webp"><source type="image/avif" srcset="screenshots/demo-zh.avif"><img src="screenshots/demo-zh-still.webp" alt="中文界面的 Glint 演示，从湖上日出到北极光：打开照片文件夹，滚轮放大缩略图；归档文件夹里每个文件夹都显示大小，再画成磁盘占用图；边输入边找到文件；按空格键快速预览；三个文件夹共用一个标签页" width="100%"></picture>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/demo-zh-still.webp"><source type="image/avif" srcset="screenshots/demo-zh.avif"><img src="screenshots/demo-zh-still.webp" alt="中文界面的 Glint 1.0 演示：滚动滚轮，照片列表变成越来越大的缩略图；归档文件夹里每个文件夹都显示大小，再画成磁盘占用图；边输入边找到文件；按空格键快速预览 PDF、表格、代码、图片和视频；三个文件夹共用一个标签页；窗口换上 92 款主题中的六款；13 个插件中的三个：旋转 3D 模型、整理 PDF 页面、编辑照片" width="100%"></picture>
 
 </div>
 
-> 这是一份简要的中文介绍，完整的说明、基准测试和全部快捷键见 [英文 README](README.md)。从 0.18 起，Glint 的界面跟随 Windows 的显示语言显示中文（由 Helius 翻译），中文文件名、中文搜索和中文输入法也都可以正常使用。
+> 这是一份简要的中文介绍，完整的说明、基准测试和全部快捷键见 [英文 README](README.md)。Glint 的界面跟随 Windows 的显示语言自动显示中文（由 Helius 翻译），中文文件名、中文搜索和中文输入法也都可以正常使用。
 >
-> **0.24** 界面可以放大了：**设置 → 外观 → 界面大小**，最大到两倍，适合 4K 和 5K 显示器（#22）；可以选择界面字体、代码字体和文字的粗细（#33）；网格里的文件夹会露出其中的前几张图片或专辑封面（#37）；按空格就能查看 Photoshop、Illustrator、Word 和 PowerPoint 文件，不需要安装 Photoshop 或 Office（#25）；**清理**（Ctrl+Shift+K）可以按项目分组、排序和搜索，移到回收站之前会先询问，忽略过的文件夹不再列出；侧边栏的分区和固定的文件夹可以拖动排序，用不到的可以隐藏，预览也可以放到侧边栏底部（#23、#35）；每个标签页有自己的磁贴大小，双窗格时滚轮只缩放指针所在的窗格（#26）；标题栏总会留出一块可以拖动窗口的空白（#24）；右键菜单更紧凑，指针停在“显示更多选项”上就会在旁边打开 Windows 自己的菜单；底部的按钮写上了名字；`folder: size:>1gb` 可以按大小查找文件夹；新增俄语和西班牙语界面（#30）。详见[发行说明](https://github.com/shadijhade/glint/releases/tag/v0.24.0)（英文）。
+> **1.1.0** 现已发布，大部分内容来自大家在 1.0 之后提出的建议：**照片视图**按原始比例并排显示图片和视频，不做裁剪；**设置 → 键盘快捷键** 可以修改每个命令的按键；文件夹会显示你在 Windows 里给它设置的图标，文件也可以排在文件夹前面，或与文件夹混合排列；用 USB 线连接的手机和相机会显示在 **此电脑** 中；**便携版**也有了即时搜索、`Win+E`、随 Windows 启动和自动更新；**数据文件夹**可以放到其他磁盘或服务器上。详见[发行说明](https://github.com/shadijhade/glint/releases/tag/v1.1.0)（英文）。
+>
+> **有两件事需要你动手：** 如果你用 Glint 创建过带密码的 7z 文件，请用新版本重新创建，旧文件的密码比应有的更容易被猜出。如果你使用便携版，请最后手动更新一次：退出 Glint，把新的 zip 解压到原来的文件夹并覆盖，你的数据会保留。
+>
+> **1.0** 带来了覆盖整个窗口的**主题**（[92 款](https://shadijhade.github.io/glint-themes/)，也可以只选用其中一部分外观）、**插件市场**（现有 [15 款插件](https://shadijhade.github.io/glint-plugins/)：Git、3D 模型、PDF 页面整理、照片编辑、SFTP/S3、主题工坊等），以及在快速预览中整理照片。Glint 的界面共有 10 种语言。
 
 ## 为什么用 Glint
 
--   **文件夹毫秒级打开。** System32 的 5,097 个项目在按下回车 12 毫秒后显示完毕，10 万个文件的文件夹只要 47 毫秒。Glint 本身从启动到显示你的文件夹大约四分之一秒。
+-   **文件夹毫秒级打开。** System32 的 5,133 个项目在按下回车 9.4 毫秒后显示完毕，10 万个文件的文件夹只要 53 毫秒。Glint 本身从启动到显示你的文件夹大约五分之一秒。
 -   **每个文件夹都显示大小。** 资源管理器把文件夹大小藏在"属性"里，Glint 在打开文件夹时就把它列出来，还能把任何文件夹画成一张占用空间的地图（类似 WizTree）。
 -   **任何磁盘上的任何文件，边输入边找到。** 打开"即时搜索"后，一个小服务会像 Everything 那样读取每个 NTFS 磁盘的主文件表，并跟踪之后的每一次变化：在三个磁盘、300 万个文件名里找出所有 `kernel32.dll` 只需 7.7 毫秒。
 -   **一个搜索框，同时搜文件名和文件内容。** ripgrep 在同一个搜索框里读取文件内容，PDF、Office 文档和图片里的文字也能搜到。
--   **几乎所有文件都能预览。** 按 `空格` 全尺寸查看：代码、Markdown、PDF、表格、视频，以及任何文件的字节。
--   **标签页和双窗格。** 每个窗格有自己的标签页，两个文件夹可以逐层比较和同步。
--   **仍然是 Windows。** 复制、移动和删除使用 Windows 自己的文件引擎，有它的进度、"替换或跳过"、回收站和 UAC。剪贴板、拖放和 Windows 的右键菜单与资源管理器及其他程序互通。
+-   **几乎所有文件都能预览。** 按 `空格` 全尺寸查看：代码、Markdown、PDF、Office 文档、PSD/AI、表格、视频、GIF 动图，以及任何文件的字节；还能在快速预览中直接删除或标注颜色标签。
+-   **标签页、双窗格与多文件夹分屏。** 每个窗格有自己的标签页，也可以在单个标签页内并排平铺多个文件夹；两个文件夹可以逐层比较和同步。
+-   **主题、插件与时光机。** 92 款主题可改变整个窗口的配色、图标、布局与背景动态效果；内置插件市场扩展更多文件类型与工作流；**时光机**（`Ctrl+Shift+H`）把卷影副本与磁盘更改日志合并到一条时间线上，随时恢复历史版本。
+-   **仍然是 Windows。** 耗时较长或需要你确认的复制和移动交由 Windows 自己的文件引擎处理，进度窗口、"替换或跳过"和 UAC 提示都和平时一样。小操作则由 Glint 直接完成，速度快好几倍：在固态硬盘上复制小文件和文件夹、在同一驱动器内移动文件、删除到回收站。剪贴板、拖放、Windows 右键菜单以及**在打开和保存对话框中使用 Glint**（**设置 → Windows**）都与系统和其它程序无缝衔接。
 
-## 颜色标签、标签和注释（0.17）
+## 颜色标签、标签和注释
 
 每个文件和文件夹都可以有一个**颜色标签**（一个带名字的颜色，表示状态）、若干**标签**和一段**注释**，用法和 XYplorer 一样（[#8](https://github.com/shadijhade/glint/issues/8)）。
 
 -   **三列。** 颜色标签、标签、注释三列可以显示、隐藏和排序，**分组方式 → 颜色标签** 按颜色标签分组。有颜色标签的行会染上它的颜色，有注释的行带一个小便签图标。
 -   **一键操作。** `Alt+1`…`Alt+9` 给选中的项目设置颜色标签，`Alt+0` 取消，`Alt+T` 编辑标签，`Alt+N` 编辑注释。右键菜单里有一排颜色标签的色点，每一步都可以用 `Ctrl+Z` 撤销。
--   **颜色标签由你定义。** 在 **设置 → 文件 → 颜色标签** 里改名、换颜色、添加和调整顺序，可以直接用中文名。
+-   **颜色标签由你定义。** 在 **设置 → 颜色标签** 里改名、换颜色、添加和调整顺序，可以直接用中文名。
 -   **立刻找到。** `label:重要`、`tag:工作`、`comment:周五`、`has:comment`，`!` 表示"非"。在当前文件夹里边输入边筛选，在即时搜索里同样有效。
 -   **不用切换输入法。** 中文输入法打出的全角 `：`、`；`、`，`、`！` 可以直接用在筛选条件里（`label：重要`、`tag：工作，报告`）；标签之间可以用 `，` 或 `、` 分隔；颜色标签还可以用颜色的中文名或英文名来找：`label:红色` 能找到名为 Red 的颜色标签，`label:red` 能找到名为"红色"的颜色标签。
 -   **跟着文件走。** 在 NTFS 和 ReFS 上，这些信息保存在文件自身的数据流里，无论用什么程序重命名、移动或复制，它们都不会丢，PowerShell 也能读写。在 exFAT、存储卡和部分 NAS 上，它们保存在文件旁边隐藏的 `.glint-marks` 文件里。详见 [docs/marks.md](docs/marks.md)（英文）。
@@ -45,10 +50,11 @@
 
 | 方式 | 说明 |
 | :--- | :--- |
-| **[Microsoft Store](https://apps.microsoft.com/detail/9NQLRJ3HF1C9)** | 由 Microsoft 签名，安装时没有警告，由商店保持更新。 |
+| **[Microsoft Store](https://apps.microsoft.com/detail/9NQLRJ3HF1C9)** | 由 Microsoft 签名，安装时没有警告（兼容智能应用控制），由商店保持更新。 |
 | **[安装程序](https://github.com/shadijhade/glint/releases/latest/download/Glint-setup.exe)** | 几秒钟装好，不需要管理员权限，自带 ripgrep 和 fd，自动更新。 |
-| **winget** | `winget install shadijhade.Glint` |
+| **winget** | 安装程序版：`winget install shadijhade.Glint`；商店版：`winget install 9NQLRJ3HF1C9 --source msstore` |
 | **[Scoop](https://scoop.sh/)** | `scoop bucket add shadijhade https://github.com/shadijhade/scoop-bucket`，然后 `scoop install shadijhade/glint` |
+| **[便携版 zip](https://github.com/shadijhade/glint/releases/latest/download/Glint-portable.zip)** | 解压到任意文件夹即可运行 `Glint.exe`，设置与工具都保存在该文件夹中（[详见说明](docs/portable.md)）。 |
 
 需要 64 位的 Windows 10 或 11，不需要 WebView2 或其他运行库。
 
@@ -63,10 +69,13 @@
 | `Ctrl+F` | 搜索：输入即筛选当前文件夹，`Enter` 搜索子文件夹 |
 | `Ctrl+Alt+F` | 在任何程序里呼出，搜索所有磁盘 |
 | `Ctrl+T` · `Ctrl+W` · `Ctrl+Shift+T` | 新建标签页 · 关闭 · 恢复刚关闭的 |
-| `Ctrl+Shift+D` · `F6` | 双窗格 · 在两个窗格之间切换 |
+| `Ctrl+Shift+D` · `F6` / `Tab` | 双窗格 · 在窗格之间切换 |
 | `F2` | 重命名（选中多个时为批量重命名） |
-| `Ctrl+Z` | 撤销上一次复制、移动、重命名、删除或新建 |
-| `Alt+1`…`Alt+9` · `Alt+T` · `Alt+N` | 设置颜色标签 · 编辑标签 · 编辑注释 |
+| `F7` · `Ctrl+Shift+S` | 放入新文件夹 · 移动或复制到文件夹 |
+| `Ctrl+Z` · `Ctrl+Y` | 撤销上一次复制、移动、重命名、删除或新建 · 重做 |
+| `Ctrl+Shift+H` | 时光机：浏览并恢复文件夹的历史版本 |
+| `Alt+J` | 跳转模式：为界面元素标上字母，输入即直达 |
+| `Alt+1`…`Alt+9` · `Alt+T` · `Alt+N` | 设置颜色标签（`Alt+0` 取消）· 编辑标签 · 编辑注释 |
 
 ## 还没有做到的
 

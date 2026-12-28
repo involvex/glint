@@ -106,6 +106,7 @@ msgid "the compressor failed"
 msgstr "הדוחס נכשל"
 
 #: crates/glint-core/src/archive/compress.rs
+#: crates/glint-core/src/data_folder.rs
 msgid "Couldn't read “{path}”: {error}"
 msgstr "לא ניתן לקרוא את \"{path}\": {error}"
 
@@ -423,6 +424,12 @@ msgstr ""
 msgid ""
 "It's too big to open from inside the archive ({size}). Copy it out first."
 msgstr "הוא גדול מדי לפתיחה מתוך הארכיון ({size}). העתק אותו החוצה תחילה."
+
+#: crates/glint-core/src/archive/mod.rs
+msgid ""
+"It's too big to preview on the device ({size}). Copy it to this PC first."
+msgstr ""
+"הוא גדול מדי לתצוגה מקדימה מתוך המכשיר ({size}). העתק אותו תחילה למחשב זה."
 
 #: crates/glint-core/src/archive/mod.rs
 msgid "There isn't enough free space: it needs {need}, and {free} is free."
@@ -752,6 +759,59 @@ msgstr "Glint לא יכול לבדוק סוג זה של קובץ סכום ביק
 msgid "Couldn't read the checksum file: {error}"
 msgstr "לא ניתן לקרוא את קובץ סכום הביקורת: {error}"
 
+#: crates/glint-core/src/data_folder.rs
+msgid "This Glint keeps its data where it is."
+msgstr "Glint זה משאיר את הנתונים שלו במקומם."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Glint's data is in this folder already."
+msgstr "הנתונים של Glint כבר נמצאים בתיקייה זו."
+
+#: crates/glint-core/src/data_folder.rs
+msgid ""
+"This folder is in the one with Glint's data, or the other way round. Choose "
+"another folder."
+msgstr ""
+"תיקייה זו נמצאת בתוך התיקייה עם הנתונים של Glint, או להפך. בחר תיקייה אחרת."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Scoop deletes this folder when it updates Glint. Choose another folder."
+msgstr "Scoop מוחק תיקייה זו כשהוא מעדכן את Glint. בחר תיקייה אחרת."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Glint can't save the name of this folder. Choose another folder."
+msgstr "Glint אינו יכול לשמור את השם של תיקייה זו. בחר תיקייה אחרת."
+
+#: crates/glint-core/src/data_folder.rs
+msgid ""
+"The folder “{folder}” in there has other files in it. Choose another folder."
+msgstr "התיקייה \"{folder}\" שנמצאת בה מכילה קבצים אחרים. בחר תיקייה אחרת."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Another Glint is using the data in this folder."
+msgstr "Glint אחר משתמש בנתונים שבתיקייה זו."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "The folder isn't there any more, or has no data of Glint's in it."
+msgstr "התיקייה כבר לא קיימת, או שאין בה נתונים של Glint."
+
+#: crates/glint-core/src/data_folder.rs crates/glint-core/src/shell/error.rs
+msgid "Couldn't copy {name}: {error}"
+msgstr "לא ניתן להעתיק את {name}: {error}"
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Couldn't delete “{path}”: {error}"
+msgstr "לא ניתן למחוק את \"{path}\": {error}"
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Glint couldn't write down where its data is: {error}"
+msgstr "Glint לא הצליח לרשום היכן נמצאים הנתונים שלו: {error}"
+
+#: crates/glint-core/src/data_folder.rs
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Cancelled"
+msgstr "בוטל"
+
 #: crates/glint-core/src/data_lens.rs
 msgid "File is empty"
 msgstr "הקובץ ריק"
@@ -908,6 +968,10 @@ msgid "Windows didn't set the {name} environment variable"
 msgstr "Windows לא הגדיר את משתנה הסביבה {name}"
 
 #: crates/glint-core/src/host.rs
+msgid "Glint's data folder isn't there: {folder}"
+msgstr "תיקיית הנתונים של Glint אינה נמצאת: {folder}"
+
+#: crates/glint-core/src/host.rs
 msgid "The window that asked for this has closed"
 msgstr "החלון שביקש פעולה זו נסגר"
 
@@ -922,11 +986,11 @@ msgstr "נעצר לפני שהסתיים"
 
 #: crates/glint-core/src/index.rs
 msgid ""
-"A portable Glint uses instant search when an installed Glint has turned it "
-"on. It can't turn it on, update it or turn it off itself."
+"The Glint installed on this PC turned instant search on. A portable Glint "
+"uses it, but can't start it, update it or turn it off."
 msgstr ""
-"Glint נייד משתמש בחיפוש המיידי כאשר Glint מותקן הפעיל אותו. הוא אינו יכול "
-"להפעיל, לעדכן או לכבות אותו בעצמו."
+"ה-Glint המותקן במחשב זה הפעיל את החיפוש המיידי. Glint נייד משתמש בו, אך אינו "
+"יכול להפעיל, לעדכן או לכבות אותו."
 
 #. a count of one: {n} is 1
 #: crates/glint-core/src/jq.rs
@@ -1307,15 +1371,6 @@ msgstr "Glint אינו מכיר תוכנה זו."
 msgid "{name} isn't installed anymore."
 msgstr "{name} אינו מותקן יותר."
 
-#: crates/glint-core/src/phones.rs
-msgid "Can't find that folder on the phone."
-msgstr ""
-
-#: crates/glint-core/src/phones.rs
-msgid ""
-"Can't list that folder on the phone. Unlock it and choose File transfer."
-msgstr ""
-
 #: crates/glint-core/src/plugins/agents/work.rs
 #: crates/glint-core/src/plugins/programs.rs
 msgid "{name} isn't on this PC."
@@ -1556,6 +1611,7 @@ msgid "It isn't there any more"
 msgstr "הוא אינו שם יותר"
 
 #: crates/glint-core/src/queue/plan.rs
+#: crates/glint-ui/src/data_folder/dialog.rs
 msgid "Not enough space there: it needs {need}, and has {free}"
 msgstr "אין שם מספיק מקום: נדרשים {need}, ויש {free}"
 
@@ -1870,10 +1926,6 @@ msgstr "החלון נסגר לפני שהספיק לבצע זאת"
 msgid "{path} has no name"
 msgstr "ל-{path} אין שם"
 
-#: crates/glint-core/src/shell/error.rs
-msgid "Couldn't copy {name}: {error}"
-msgstr "לא ניתן להעתיק את {name}: {error}"
-
 #: crates/glint-core/src/shell/error.rs crates/glint-views/src/notices.rs
 msgid "Too big for the Recycle Bin"
 msgstr "גדול מדי עבור סל המיחזור"
@@ -1922,6 +1974,43 @@ msgstr "הוא כבר ב-UTF-8"
 #: crates/glint-core/src/textenc.rs crates/glint-core/src/versions.rs
 msgid "It has no file name"
 msgstr "אין לו שם קובץ"
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "Couldn't send the theme: {error}"
+msgstr "לא ניתן היה לשלוח את ערכת הנושא: {error}"
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "Something in the theme has to be changed first:"
+msgstr "קודם צריך לשנות משהו בערכת הנושא:"
+
+#: crates/glint-core/src/themes/offering.rs
+msgid ""
+"Somebody has sent a theme with this name already. Give yours another one."
+msgstr "מישהו כבר שלח ערכת נושא בשם הזה. תן לשלך שם אחר."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "The gallery has a theme with this name already. Give yours another one."
+msgstr "בגלריה כבר יש ערכת נושא בשם הזה. תן לשלך שם אחר."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "The gallery has this theme already, just as it is."
+msgstr "ערכת הנושא הזו כבר נמצאת בגלריה, בדיוק כפי שהיא."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid ""
+"So many themes wait to be looked at that there is no room for another. Try "
+"again in a few days."
+msgstr ""
+"ערכות נושא רבות כל כך ממתינות לבדיקה, שאין מקום לעוד אחת. נסה שוב בעוד כמה "
+"ימים."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "Many themes were sent from here today. Try again tomorrow."
+msgstr "ערכות נושא רבות נשלחו מכאן היום. נסה שוב מחר."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "The theme wasn't taken: {error}"
+msgstr "ערכת הנושא לא התקבלה: {error}"
 
 #: crates/glint-core/src/themes.rs
 msgid "Couldn't get the community's themes: {error}"
@@ -2168,7 +2257,7 @@ msgstr "{name}: {error}"
 
 #. the name a new folder is given on the disk, as File Explorer names it.
 #: crates/glint-explorer/src/explorer/create.rs crates/glint-kit/src/actions.rs
-#: crates/glint-model/src/style.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/menus/folder.rs
@@ -2344,7 +2433,6 @@ msgstr "כונן"
 #: crates/glint-model/src/sidebar.rs
 #: crates/glint-views/src/components/address_bar/field.rs
 #: crates/glint-views/src/components/address_bar/mod.rs
-#: crates/glint-views/src/components/address_bar/typing.rs
 #: crates/glint-views/src/components/miniature/rail.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/pane.rs
@@ -2498,7 +2586,8 @@ msgstr "Windows אינו מאפשר ל-Glint לפעול בעת הכניסה"
 msgid "Glint (portable)"
 msgstr "Glint (נייד)"
 
-#: crates/glint-explorer/src/platform/tray.rs crates/glint-model/src/style.rs
+#: crates/glint-explorer/src/platform/tray.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
 #: crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -2538,7 +2627,7 @@ msgid "Open the Recycle Bin in Glint"
 msgstr "פתח את סל המיחזור ב-Glint"
 
 #: crates/glint-explorer/src/platform/window_state.rs
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/theme_gallery/title.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
@@ -2546,7 +2635,7 @@ msgid "Back"
 msgstr "אחורה"
 
 #: crates/glint-explorer/src/platform/window_state.rs
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Forward"
 msgstr "קדימה"
@@ -2567,7 +2656,8 @@ msgstr "למעלה"
 msgid "Folders"
 msgstr "תיקיות"
 
-#: crates/glint-kit/src/actions.rs crates/glint-ui/src/about.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-ui/src/data_folder/row.rs
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
@@ -2586,7 +2676,7 @@ msgstr "תיקיות"
 msgid "Open"
 msgstr "פתיחה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/item/more.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/menus/item/submenus.rs
@@ -2597,19 +2687,19 @@ msgstr "פתיחה"
 msgid "Quick Look"
 msgstr "הצצה מהירה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Command palette: folders and commands"
 msgstr "לוח פקודות: תיקיות ופקודות"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Search this folder and its subfolders: names, and inside the files"
 msgstr "חיפוש בתיקייה זו ובתיקיות המשנה שלה: שמות ותוכן הקבצים"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Type a path"
 msgstr "הקלדת נתיב"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/address_bar/look.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
@@ -2617,11 +2707,11 @@ msgstr "הקלדת נתיב"
 msgid "Go to copied path"
 msgstr "מעבר לנתיב שהועתק"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Back down, toward the folder you came out of"
 msgstr "חזרה למטה, לעבר התיקייה שממנה יצאת"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Back (with nothing to go back to: up)"
 msgstr "אחורה (כשאין לאן לחזור: למעלה)"
 
@@ -2629,15 +2719,15 @@ msgstr "אחורה (כשאין לאן לחזור: למעלה)"
 msgid "Rename (several selected: all at once)"
 msgstr "שינוי שם (כמה פריטים נבחרים: כולם יחד)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Rename several, with find and replace"
 msgstr "שינוי שם למספר פריטים עם חיפוש והחלפה"
 
 #: crates/glint-kit/src/actions.rs
-msgid "To the Recycle Bin (Shift: for good)"
-msgstr "לסל המיחזור (Shift: לצמיתות)"
+msgid "To the Recycle Bin"
+msgstr "לסל המיחזור"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/menus/item/submenus.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
@@ -2646,6 +2736,7 @@ msgid "Delete for good"
 msgstr "מחיקה לצמיתות"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/settings/custom_menu.rs
 #: crates/glint-views/src/components/settings/general.rs
@@ -2662,12 +2753,14 @@ msgid "Undo"
 msgstr "ביטול"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Redo"
 msgstr "ביצוע מחדש"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
@@ -2675,7 +2768,7 @@ msgstr "ביצוע מחדש"
 msgid "Select all"
 msgstr "בחירת הכול"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Select what was selected before"
 msgstr "בחירת מה שהיה נבחר קודם"
 
@@ -2684,7 +2777,7 @@ msgid "The newest item (again: the one before it)"
 msgstr "הפריט החדש ביותר (שוב: זה שלפניו)"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
-#: crates/glint-ui/src/about.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
@@ -2697,6 +2790,7 @@ msgid "Copy"
 msgstr "העתקה"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
@@ -2704,7 +2798,7 @@ msgid "Cut"
 msgstr "גזירה"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
-#: crates/glint-model/src/style.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
@@ -2713,20 +2807,20 @@ msgstr "גזירה"
 msgid "Paste"
 msgstr "הדבקה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Copy the path"
 msgstr "העתקת הנתיב"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/files.rs
 msgid "Put the selection in a new folder"
 msgstr "העבר את הבחירה לתיקייה חדשה"
 
-#: crates/glint-kit/src/actions.rs
-msgid "The menu of what's selected (or the menu key)"
-msgstr "התפריט של הפריטים שנבחרו (או מקש התפריט)"
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "The menu of what's selected"
+msgstr "התפריט של הפריטים שנבחרו"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/more.rs
@@ -2739,24 +2833,24 @@ msgstr "מאפיינים"
 msgid "Label what's selected (again: take it off)"
 msgstr "הצמדת תווית לפריטים שנבחרו (שוב: הסרה)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Take the label off what's selected"
 msgstr "הסרת התווית מהפריטים שנבחרו"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Edit the tags of what's selected"
 msgstr "עריכת התגיות של הפריטים שנבחרו"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Edit the comment of what's selected"
 msgstr "עריכת ההערה של הפריטים שנבחרו"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid "Hidden items"
 msgstr "פריטים מוסתרים"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
@@ -2766,7 +2860,7 @@ msgstr "פריטים מוסתרים"
 msgid "Preview pane"
 msgstr "חלונית תצוגה מקדימה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr "קפיצה: אותיות על כל פריט גלוי, הקלידו אותן כדי לקפוץ אליו"
 
@@ -2785,7 +2879,7 @@ msgstr ""
 "הוספת הבחירה לסל האיסוף כדי להעביר, להעתיק, לדחוס ל-zip או לשנות שם יחד מכל "
 "תיקייה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/send_to.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Move or copy to a folder"
@@ -2802,7 +2896,7 @@ msgid ""
 "journal"
 msgstr "Time Machine: החזרת תיקייה זו אחורה דרך עותקי צל ויומן השינויים"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Clean up: what can go to free space below this folder"
 msgstr "ניקוי: מה ניתן לפנות מתחת לתיקייה זו כדי לחסוך מקום"
 
@@ -2813,9 +2907,18 @@ msgid ""
 msgstr ""
 "הקפאת סדר: השארת רשימת התיקייה במקומה בזמן שקבצים משתנים (שוב: מיון חד-פעמי)"
 
+#. a way to show a folder: its pictures and videos side by side, each in its own shape.
+#: crates/glint-kit/src/actions.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Photos"
+msgstr "תמונות"
+
 #: crates/glint-kit/src/actions.rs crates/glint-model/src/style.rs
 #: crates/glint-model/src/wallpaper.rs
 #: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/theme_gallery/stage.rs
 msgid "Grid"
 msgstr "רשת"
@@ -2824,6 +2927,7 @@ msgstr "רשת"
 #: crates/glint-views/src/components/answer_bar/controls.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/theme_gallery/stage.rs
 msgid "List"
 msgstr "רשימה"
@@ -2832,6 +2936,7 @@ msgstr "רשימה"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/file_list/header.rs
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Columns"
 msgstr "עמודות"
 
@@ -2843,11 +2948,11 @@ msgstr "רשת: אריחים גדולים יותר"
 msgid "Grid: smaller tiles"
 msgstr "רשת: אריחים קטנים יותר"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Grid: the usual size"
 msgstr "רשת: גודל רגיל"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/settings/tools.rs
@@ -2860,7 +2965,7 @@ msgstr "רשת: גודל רגיל"
 msgid "Refresh"
 msgstr "רענון"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "New tab"
@@ -2870,7 +2975,7 @@ msgstr "כרטיסייה חדשה"
 msgid "Close the tab"
 msgstr "סגירת הכרטיסייה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "New window on the folder shown"
 msgstr "חלון חדש בתיקייה המוצגת"
 
@@ -2878,11 +2983,12 @@ msgstr "חלון חדש בתיקייה המוצגת"
 msgid "Reopen the last closed tab"
 msgstr "פתיחה מחדש של הכרטיסייה האחרונה שנסגרה"
 
-#: crates/glint-kit/src/actions.rs
-msgid "Next tab (Shift: previous)"
-msgstr "הכרטיסייה הבאה (Shift: הקודמת)"
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Next tab"
+msgstr "הכרטיסייה הבאה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Previous tab"
 msgstr "הכרטיסייה הקודמת"
@@ -2891,19 +2997,19 @@ msgstr "הכרטיסייה הקודמת"
 msgid "Go to a tab"
 msgstr "מעבר לכרטיסייה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Open in a new tab"
 msgstr "פתיחה בכרטיסייה חדשה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Two panes"
 msgstr "לוח כפול"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Compare two selected files (or one in each pane)"
 msgstr "השוואת שני קבצים שנבחרו (או אחד בכל חלונית)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Compare the panes"
 msgstr "השוואת החלוניות"
 
@@ -2927,25 +3033,25 @@ msgstr "העבר את החלונית לאותו צד"
 msgid "Give the pane the whole room (again: put it back)"
 msgstr "תן לחלונית את כל המקום (שוב: החזר אותה)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Arrange the panes another way"
 msgstr "סדר את החלוניות בצורה אחרת"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Match case, inside files"
 msgstr "התאמת רישיות, בתוך קבצים"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Whole words, inside files"
 msgstr "מילים שלמות, בתוך קבצים"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Regular expression, inside files"
 msgstr "ביטוי רגולרי, בתוך קבצים"
 
-#: crates/glint-kit/src/actions.rs crates/glint-ui/src/workspace/chrome.rs
-#: crates/glint-views/src/components/miniature/rail.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-model/src/sidebar.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/palette/commands.rs
 #: crates/glint-views/src/components/settings/frame.rs
@@ -2988,27 +3094,27 @@ msgid "Go back or on in a video or a song"
 msgstr "דלג אחורה או קדימה בסרטון או בשיר"
 
 #: crates/glint-kit/src/actions.rs
-msgid "The menu of what's previewed (or the menu key)"
-msgstr "התפריט של הפריט בתצוגה המקדימה (או מקש התפריט)"
+msgid "The menu of what's previewed"
+msgstr "התפריט של הפריט בתצוגה המקדימה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
 msgid "Find in what's previewed"
 msgstr "חיפוש בתצוגה המקדימה"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Go to a line, a page or an offset"
 msgstr "מעבר לשורה, לעמוד או להיסט"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "The previous change"
 msgstr "השינוי הקודם"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "The next change"
 msgstr "השינוי הבא"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Find text in both"
 msgstr "חיפוש טקסט בשניהם"
 
@@ -3035,6 +3141,315 @@ msgstr "{free} פנויים מתוך {total}"
 #: crates/glint-kit/src/kit.rs
 msgid "{label}: {value}"
 msgstr "{label}: {value}"
+
+#. the title of a list of commands, such as Back and Up one folder.
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Going to folders"
+msgstr "מעבר לתיקיות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-model/src/plugins/check.rs crates/glint-model/src/style/make.rs
+#: crates/glint-model/src/style/parts.rs
+#: crates/glint-views/src/components/file_grid/mod.rs
+#: crates/glint-views/src/components/file_list/mod.rs
+#: crates/glint-views/src/components/preview/inside.rs
+#: crates/glint-views/src/components/settings/custom_menu.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/knobs.rs
+#: crates/glint-views/src/components/theme_gallery/stage.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Files"
+msgstr "קבצים"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Labels, tags and comments"
+msgstr "תוויות, תגיות והערות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/answer_bar/draw.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/command_bar/mod.rs
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "View"
+msgstr "תצוגה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Tabs and windows"
+msgstr "כרטיסיות וחלונות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/wallpaper.rs
+msgid "Panes"
+msgstr "חלוניות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/address_bar/find.rs
+#: crates/glint-views/src/components/file_grid/empty.rs
+#: crates/glint-views/src/components/file_list/states.rs
+#: crates/glint-views/src/components/miniature/window.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Search"
+msgstr "חיפוש"
+
+#. the title of a list of commands that work in the preview of a file.
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "In a preview"
+msgstr "בתצוגה מקדימה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Compare two files"
+msgstr "השווה שני קבצים"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Go to tab {n}"
+msgstr "מעבר לכרטיסייה {n}"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Label {n}"
+msgstr "תווית {n}"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Up one folder"
+msgstr "תיקייה אחת למעלה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/preview/pane/several.rs
+#: crates/glint-views/src/components/sidebar/pins.rs
+#: crates/glint-views/src/components/sidebar/tag_dialogs.rs
+#: crates/glint-views/src/components/sidebar/workspaces.rs
+#: crates/glint-views/src/components/status_bar/pieces.rs
+#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
+#: crates/glint-views/src/plugins/page/wishes/plan.rs
+msgid "Rename"
+msgstr "שנה שם"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/data_folder.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/sidebar/workspaces.rs
+#: crates/glint-views/src/components/theme_gallery/menu.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
+msgid "Delete"
+msgstr "מחק"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Go to the newest item"
+msgstr "מעבר לפריט החדש ביותר"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid ""
+"Add to basket: gather the selection to move, copy, zip or rename together"
+msgstr "הוסף לסל האיסוף: אסוף פריטים כדי להעביר, להעתיק, לדחוס או לשנות שם יחד"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Basket: open or close its drawer"
+msgstr "סל איסוף: פתח או סגור"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Time Machine scrubber"
+msgstr "ציר הזמן של Time Machine"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/palette/commands/files.rs
+msgid "Moved and deleted: where did a file go?"
+msgstr "הועברו ונמחקו: לאן נעלם קובץ?"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show as a list"
+msgstr "הצג כרשימה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show as a grid, with thumbnails"
+msgstr "הצג כרשת, עם תמונות ממוזערות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show as photos, each picture and video in its own shape"
+msgstr "הצג כתמונות, כל תמונה וסרטון ביחס הממדים שלהם"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show in columns"
+msgstr "הצג בעמודות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Choose the list's columns…"
+msgstr "בחר את עמודות הרשימה…"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Zoom in: larger tiles"
+msgstr "הגדל תצוגה: אריחים גדולים יותר"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Zoom out: smaller tiles"
+msgstr "הקטן תצוגה: אריחים קטנים יותר"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the preview to the sidebar, or back"
+msgstr "העבר את התצוגה המקדימה לסרגל הצד, או חזרה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Flat view: every file in this folder and its subfolders as one list"
+msgstr "תצוגה שטוחה: כל הקבצים בתיקייה זו ובתת-התיקיות שלה ברשימה אחת"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid ""
+"Freeze order: keep this folder's list where it is while files change, or "
+"sort it again"
+msgstr ""
+"הקפא סדר: השאר את רשימת התיקייה במקום בזמן שקבצים משתנים, או מיין אותה מחדש"
+
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Disk usage"
+msgstr "שימוש בדיסק"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close tab"
+msgstr "סגור כרטיסייה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Reopen closed tab"
+msgstr "פתח מחדש כרטיסייה שנסגרה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Switch to the other pane"
+msgstr "עבור לחלונית השנייה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane to the left"
+msgstr "החלונית משמאל"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane to the right"
+msgstr "החלונית מימין"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane above"
+msgstr "החלונית שמעל"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane below"
+msgstr "החלונית שמתחת"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Swap panes"
+msgstr "החלף חלוניות"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane to the left"
+msgstr "העבר את החלונית שמאלה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane to the right"
+msgstr "העבר את החלונית ימינה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane up"
+msgstr "העבר את החלונית למעלה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane down"
+msgstr "העבר את החלונית למטה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Zoom this pane, or put it back"
+msgstr "הגדל חלונית זו, או החזר אותה"
+
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-ui/src/about.rs
+#: crates/glint-ui/src/workspace/chrome.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Keyboard shortcuts"
+msgstr "קיצורי מקשים"
+
+#. the kinds of file that Import lists: looks of Glint's window and other programs' color themes.
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/sidebar.rs
+#: crates/glint-ui/src/workspace/chrome.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/settings/themes.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
+#: crates/glint-views/src/components/style/keep.rs
+#: crates/glint-views/src/components/theme_gallery/mod.rs
+#: crates/glint-views/src/components/theme_gallery/title.rs
+#: crates/glint-views/src/components/theme_gallery/trial.rs
+msgid "Themes"
+msgstr "ערכות נושא"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-ui/src/workspace/chrome.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/settings/themes.rs
+msgid "Theme Studio"
+msgstr "סטודיו לערכות נושא"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/plugin_pages.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/settings/plugins.rs
+msgid "Plugin marketplace"
+msgstr "חנות התוספים"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/dialogs/plugin/market/make.rs
+#: crates/glint-views/src/dialogs/plugin/market/view.rs
+msgid "Make a plugin"
+msgstr "צור תוסף"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/sidebar/edit.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Edit sidebar"
+msgstr "ערוך את סרגל הצד"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Add File Explorer's pins"
+msgstr "הוסף את המוצמדים מסייר הקבצים"
 
 #: crates/glint-model/src/columns.rs crates/glint-model/src/groups.rs
 #: crates/glint-views/src/components/file_grid/header.rs
@@ -3088,6 +3503,7 @@ msgstr "תווית"
 #: crates/glint-model/src/columns.rs crates/glint-model/src/sidebar.rs
 #: crates/glint-views/src/components/file_grid/header.rs
 #: crates/glint-views/src/components/miniature/rail.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 #: crates/glint-views/src/dialogs/tags/dialog.rs
 msgid "Tags"
 msgstr "תגיות"
@@ -3137,6 +3553,20 @@ msgstr "מוזיקה"
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Downloads"
 msgstr "הורדות"
+
+#: crates/glint-model/src/entries/sort.rs
+msgid "Folders first"
+msgstr "תיקיות תחילה"
+
+#. a list has its files before its folders.
+#: crates/glint-model/src/entries/sort.rs
+msgid "Files first"
+msgstr "קבצים תחילה"
+
+#. a list has its folders and files in one order, with neither of them first.
+#: crates/glint-model/src/entries/sort.rs
+msgid "Mixed"
+msgstr "ביחד"
 
 #: crates/glint-model/src/file_types.rs
 #: crates/glint-views/src/components/settings/general.rs
@@ -3517,18 +3947,9 @@ msgstr "בית"
 msgid "Desktop"
 msgstr "שולחן העבודה"
 
-#: crates/glint-model/src/plugins/check.rs crates/glint-model/src/style/make.rs
-#: crates/glint-model/src/style/parts.rs
-#: crates/glint-views/src/components/file_grid/mod.rs
-#: crates/glint-views/src/components/file_list/mod.rs
-#: crates/glint-views/src/components/preview/inside.rs
-#: crates/glint-views/src/components/settings/custom_menu.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/style/knobs.rs
-#: crates/glint-views/src/components/theme_gallery/stage.rs
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Files"
-msgstr "קבצים"
+#: crates/glint-model/src/plugins/check.rs
+msgid "Description and picture"
+msgstr "תיאור ותמונה"
 
 #: crates/glint-model/src/plugins/check.rs crates/glint-ui/src/about.rs
 #: crates/glint-ui/src/updater/view.rs
@@ -3602,8 +4023,9 @@ msgid "In the sidebar"
 msgstr "בסרגל הצד"
 
 #: crates/glint-model/src/plugins/make.rs
-msgid "In Ctrl+K"
-msgstr "ב-Ctrl+K"
+#: crates/glint-views/src/dialogs/plugin/market/about.rs
+msgid "In the command palette"
+msgstr "בלוח הפקודות"
 
 #: crates/glint-model/src/plugins/make.rs crates/glint-model/src/style/ink.rs
 #: crates/glint-model/src/style/shade.rs
@@ -3729,9 +4151,10 @@ msgstr "רשת"
 msgid "Searches"
 msgstr "חיפושים"
 
-#: crates/glint-model/src/sidebar.rs
+#: crates/glint-model/src/sidebar.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/settings/plugins.rs
 #: crates/glint-views/src/components/settings/tools.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 msgid "Plugins"
 msgstr "תוספים"
@@ -3839,6 +4262,7 @@ msgstr "החדשים ביותר"
 #: crates/glint-views/src/dialogs/plugin/market/make.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 #: crates/glint-views/src/dialogs/remote.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 #: crates/glint-views/src/plugins/page/wishes/plan.rs
 msgid "Name"
 msgstr "שם"
@@ -4493,14 +4917,6 @@ msgstr "כלים"
 msgid "List and grid"
 msgstr "רשימה ורשת"
 
-#: crates/glint-model/src/style.rs
-#: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/disk_usage/view.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Disk usage"
-msgstr "שימוש בדיסק"
-
 #: crates/glint-model/src/style.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
@@ -4750,6 +5166,11 @@ msgstr "Scoop מעדכן את Glint ביציאה מהיישום, או כשהוא
 
 #: crates/glint-ui/src/about.rs
 msgid ""
+"New versions download in the background and wait for you to restart Glint"
+msgstr "גרסאות חדשות יורדות ברקע וממתינות להפעלה מחדש של Glint"
+
+#: crates/glint-ui/src/about.rs
+msgid ""
 "New versions download in the background and install when you quit Glint, or "
 "when it starts with Windows"
 msgstr ""
@@ -4796,15 +5217,10 @@ msgstr "מופעל באמצעות ripgrep, fd, pdu ואינדקס NTFS"
 msgid "GitHub"
 msgstr "GitHub"
 
-#: crates/glint-ui/src/about.rs crates/glint-ui/src/workspace/chrome.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Keyboard shortcuts"
-msgstr "קיצורי מקשים"
-
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-ui/src/about.rs
-msgid "Every one on a sheet: F1 or Ctrl+/ anywhere"
-msgstr "כל הקיצורים בגיליון אחד: F1 או Ctrl+/ מכל מקום"
+msgid "Every one on a sheet: {0} anywhere"
+msgstr "כל הקיצורים בגיליון אחד: {0} מכל מקום"
 
 #: crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/plugin_beside/aside.rs
@@ -4827,35 +5243,6 @@ msgstr "גרסאות, כלים ומצב החיפוש המיידי, להדבקה 
 #: crates/glint-ui/src/about.rs
 msgid "Copy diagnostics"
 msgstr "העתקת נתוני אבחון"
-
-#: crates/glint-ui/src/about.rs crates/glint-ui/src/startup.rs
-msgid "Changes won't be saved"
-msgstr "השינויים לא יישמרו"
-
-#: crates/glint-ui/src/about.rs
-msgid ""
-"A portable Glint keeps everything here. To back it up or take it along, copy "
-"the folder Glint is in"
-msgstr ""
-"Glint נייד שומר הכול כאן. כדי לגבות אותו או לקחת אותו איתך, העתק את התיקייה "
-"שבה Glint נמצא"
-
-#: crates/glint-ui/src/about.rs
-msgid ""
-"The .portable file beside Glint doesn't count, as an installer looks after "
-"this copy. The portable one is Glint-portable.zip, on GitHub"
-msgstr ""
-"קובץ ה-.portable שליד Glint אינו נחשב, כי תוכנית התקנה מטפלת בעותק זה. העותק "
-"הנייד הוא Glint-portable.zip, ב-GitHub"
-
-#: crates/glint-ui/src/about.rs
-msgid "Open the settings folder"
-msgstr "פתח את תיקיית ההגדרות"
-
-#: crates/glint-ui/src/about.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Settings folder"
-msgstr "תיקיית ההגדרות"
 
 #: crates/glint-ui/src/about.rs
 msgid "Settings reset"
@@ -4894,6 +5281,322 @@ msgstr ""
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "About"
 msgstr "אודות"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"There is no data of Glint's in this folder, and none to copy to it while the "
+"old folder can't be found."
+msgstr ""
+"אין בתיקייה זו נתונים של Glint, ואין מה להעתיק אליה כל עוד התיקייה הישנה "
+"אינה נמצאת."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "New data folder"
+msgstr "תיקיית הנתונים החדשה"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Current data folder"
+msgstr "תיקיית הנתונים הנוכחית"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-views/src/dialogs/marks_export.rs
+msgid "Choose…"
+msgstr "בחר…"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"This is the old data folder. What is in it is older than what Glint has now."
+msgstr "זו תיקיית הנתונים הישנה. מה שיש בה ישן יותר ממה שיש ל-Glint כעת."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint starts again to finish this. The data also stays in the old folder "
+"until you delete it."
+msgstr ""
+"Glint יופעל מחדש כדי לסיים. הנתונים יישארו גם בתיקייה הישנה עד שתמחק אותם."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint starts again with the data in this folder. The data that it uses now "
+"stays where it is."
+msgstr ""
+"Glint יופעל מחדש עם הנתונים שבתיקייה זו. הנתונים שהוא משתמש בהם כעת יישארו "
+"במקומם."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Glint starts again with its default settings."
+msgstr "Glint יופעל מחדש עם הגדרות ברירת המחדל שלו."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint needs this folder at every start. Without it, Glint has its default "
+"settings and saves nothing."
+msgstr ""
+"Glint צריך את התיקייה הזו בכל הפעלה. בלעדיה, Glint משתמש בהגדרות ברירת המחדל "
+"ואינו שומר דבר."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"This folder is on another computer. Windows may ask you before it starts an "
+"update of Glint from there."
+msgstr ""
+"תיקייה זו נמצאת במחשב אחר. ייתכן ש-Windows ישאל אותך לפני שיפעיל משם עדכון "
+"של Glint."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "The data in it goes to the Recycle Bin"
+msgstr "הנתונים שבה יועברו לסל המיחזור"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "The data in it is deleted for good"
+msgstr "הנתונים שבה יימחקו לצמיתות"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "There is data of Glint's in this folder"
+msgstr "יש בתיקייה זו נתונים של Glint"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Use the data in this folder"
+msgstr "השתמש בנתונים שבתיקייה זו"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "With the settings and everything else it has"
+msgstr "עם ההגדרות וכל השאר שיש בה"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Copy the data of this Glint"
+msgstr "העתק את הנתונים של Glint זה"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-ui/src/startup/toasts.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
+#: crates/glint-views/src/components/file_list/cells.rs
+#: crates/glint-views/src/components/pane_bars/mod.rs
+#: crates/glint-views/src/components/plugin_beside/aside.rs
+#: crates/glint-views/src/components/preview/data/draw.rs
+#: crates/glint-views/src/components/preview/pdf/draw.rs
+#: crates/glint-views/src/components/settings/themes.rs
+#: crates/glint-views/src/components/settings/tools.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
+#: crates/glint-views/src/dialogs/marks_export.rs
+#: crates/glint-views/src/dialogs/media_tools.rs
+#: crates/glint-views/src/dialogs/plugin/market/about.rs
+#: crates/glint-views/src/dialogs/plugin/market/rows.rs
+#: crates/glint-views/src/dialogs/plugin/market/view.rs
+#: crates/glint-views/src/notices.rs
+#: crates/glint-views/src/plugins/page/draw.rs
+msgid "Stop"
+msgstr "עצור"
+
+#. a button. The usual folder is the one in the person's AppData folder, where Glint keeps its data unless the person chose another one.
+#: crates/glint-ui/src/data_folder/dialog.rs crates/glint-ui/src/data_folder.rs
+msgid "Use the usual folder"
+msgstr "השתמש בתיקייה הרגילה"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Use it and start again"
+msgstr "השתמש והפעל מחדש"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Copy and start again"
+msgstr "העתק והפעל מחדש"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-views/src/components/menus/send_to.rs
+msgid "Choose a folder…"
+msgstr "בחר תיקייה…"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "{size} to copy, {free} free there"
+msgstr "להעתקה: {size}, פנוי שם: {free}"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "{size} to copy"
+msgstr "להעתקה: {size}"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Copying"
+msgstr "מעתיק"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-ui/src/data_folder/row.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Data folder"
+msgstr "תיקיית הנתונים"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint didn't find the folder with its data. Choose another one that has it, "
+"or use the usual folder."
+msgstr ""
+"Glint לא מצא את התיקייה עם הנתונים שלו. בחר תיקייה אחרת שהם נמצאים בה, או "
+"השתמש בתיקייה הרגילה."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Your settings, the history and everything else that Glint keeps are in this "
+"folder. You can have them anywhere, such as on another drive."
+msgstr ""
+"ההגדרות שלך, ההיסטוריה וכל מה ש-Glint שומר נמצאים בתיקייה זו. אפשר להחזיק "
+"אותם בכל מקום, למשל בכונן אחר."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Change the data folder"
+msgstr "שנה את תיקיית הנתונים"
+
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/data_folder.rs
+msgid "Couldn't change the data folder"
+msgstr "לא ניתן לשנות את תיקיית הנתונים"
+
+#. a button beside the folder that Glint keeps its data in: chooses another folder for it.
+#: crates/glint-ui/src/data_folder/row.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Change…"
+msgstr "שנה…"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Open the data folder"
+msgstr "פתח את תיקיית הנתונים"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Glint didn't find it when it started, so nothing is saved now"
+msgstr "Glint לא מצא אותה בהפעלה, ולכן דבר אינו נשמר כעת"
+
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/startup.rs
+msgid "Changes won't be saved"
+msgstr "השינויים לא יישמרו"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid ""
+"A portable Glint keeps everything here. To back it up or take it along, copy "
+"the folder Glint is in"
+msgstr ""
+"Glint נייד שומר הכול כאן. כדי לגבות אותו או לקחת אותו איתך, העתק את התיקייה "
+"שבה Glint נמצא"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid ""
+"The .portable file beside Glint doesn't count, as an installer looks after "
+"this copy. The portable one is Glint-portable.zip, on GitHub"
+msgstr ""
+"קובץ ה-.portable שליד Glint אינו נחשב, כי תוכנית התקנה מטפלת בעותק זה. העותק "
+"הנייד הוא Glint-portable.zip, ב-GitHub"
+
+#: crates/glint-ui/src/data_folder/row.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Keep passwords on this PC"
+msgstr "שמור סיסמאות במחשב זה"
+
+#. a switch of a portable Glint, whose folder can be on a USB stick. The passwords are those of servers and plugins.
+#: crates/glint-ui/src/data_folder/row.rs
+msgid ""
+"They are in Windows Credential Manager, never in Glint's folder. With this "
+"off, Windows forgets them when you sign out"
+msgstr ""
+"הן נמצאות במנהל האישורים של Windows, ולעולם לא בתיקייה של Glint. כשזה כבוי, "
+"Windows שוכח אותן כשאתה יוצא מהחשבון"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Couldn't change how long passwords are kept"
+msgstr "לא ניתן לשנות את משך שמירת הסיסמאות"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Keep the old one"
+msgstr "השאר את הישנה"
+
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/data_folder.rs
+msgid "Start again"
+msgstr "הפעל מחדש"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Glint has another data folder once it starts again"
+msgstr "ל-Glint תהיה תיקיית נתונים אחרת לאחר הפעלה מחדש"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Delete the old data"
+msgstr "מחק את הנתונים הישנים"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Open the old data folder"
+msgstr "פתח את תיקיית הנתונים הישנה"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Old data folder"
+msgstr "תיקיית הנתונים הישנה"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Glint doesn't use it any more"
+msgstr "Glint כבר לא משתמש בה"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "A folder for Glint's data"
+msgstr "תיקייה לנתונים של Glint"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Glint's data folder is the same as before"
+msgstr "תיקיית הנתונים של Glint נשארה כפי שהייתה"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "It is {folder} now."
+msgstr "כעת היא {folder}."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Glint has another data folder"
+msgstr "ל-Glint יש תיקיית נתונים אחרת"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "It is {folder} now. Glint doesn't use the old one any more."
+msgstr "כעת היא {folder}. Glint כבר לא משתמש בישנה."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Delete the old one"
+msgstr "מחק את הישנה"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "The old data is in the Recycle Bin"
+msgstr "הנתונים הישנים נמצאים בסל המיחזור"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "The old data is deleted"
+msgstr "הנתונים הישנים נמחקו"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Couldn't delete the old data"
+msgstr "לא ניתן למחוק את הנתונים הישנים"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Delete the old data?"
+msgstr "למחוק את הנתונים הישנים?"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid ""
+"Glint's old data in {folder} is deleted for good. The data that it uses now "
+"stays."
+msgstr ""
+"הנתונים הישנים של Glint ב-{folder} יימחקו לצמיתות. הנתונים שהוא משתמש בהם "
+"כעת יישארו."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Glint can't find its data"
+msgstr "Glint אינו מוצא את הנתונים שלו"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid ""
+"Your settings and everything else that Glint keeps are in {folder}. Connect "
+"its drive or server, then start Glint again. Without that folder, Glint has "
+"its default settings and saves nothing."
+msgstr ""
+"ההגדרות שלך וכל מה ש-Glint שומר נמצאים ב-{folder}. חבר את הכונן או את השרת "
+"והפעל את Glint מחדש. בלי התיקייה הזו, Glint משתמש בהגדרות ברירת המחדל ואינו "
+"שומר דבר."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Go on without it"
+msgstr "המשך בלעדיהם"
 
 #: crates/glint-ui/src/marks_follow.rs
 msgid "{n} came from XYplorer"
@@ -4985,11 +5688,10 @@ msgstr ""
 msgid "Archives are read-only"
 msgstr "ארכיונים הם לקריאה בלבד"
 
+#. the items are on a phone, a camera or a player that is plugged in.
 #: crates/glint-ui/src/startup/toasts.rs
-#: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/menus/item.rs
-msgid "Shared by {server}"
-msgstr "משותף על ידי {server}"
+msgid "Copy the items to this PC first."
+msgstr "העתק תחילה את הפריטים למחשב זה."
 
 #: crates/glint-ui/src/startup/toasts.rs
 #: crates/glint-views/src/dialogs/versions.rs
@@ -5076,27 +5778,6 @@ msgstr "אין בו רשימת תוכן, ולכן הוא נקרא מההתחלה
 msgid "Reading {name}… {percent}%"
 msgstr "קורא את {name}… {percent}%"
 
-#: crates/glint-ui/src/startup/toasts.rs
-#: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/disk_usage/view.rs
-#: crates/glint-views/src/components/file_list/cells.rs
-#: crates/glint-views/src/components/pane_bars/mod.rs
-#: crates/glint-views/src/components/plugin_beside/aside.rs
-#: crates/glint-views/src/components/preview/data/draw.rs
-#: crates/glint-views/src/components/preview/pdf/draw.rs
-#: crates/glint-views/src/components/settings/themes.rs
-#: crates/glint-views/src/components/settings/tools.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
-#: crates/glint-views/src/dialogs/marks_export.rs
-#: crates/glint-views/src/dialogs/media_tools.rs
-#: crates/glint-views/src/dialogs/plugin/market/about.rs
-#: crates/glint-views/src/dialogs/plugin/market/rows.rs
-#: crates/glint-views/src/dialogs/plugin/market/view.rs
-#: crates/glint-views/src/notices.rs
-#: crates/glint-views/src/plugins/page/draw.rs
-msgid "Stop"
-msgstr "עצור"
-
 #: crates/glint-ui/src/startup/tray_settings.rs
 msgid "Couldn't show Glint in the tray"
 msgstr "לא ניתן להציג את Glint במגש המערכת"
@@ -5155,12 +5836,12 @@ msgstr ""
 
 #: crates/glint-ui/src/startup.rs
 msgid ""
-"This portable Glint is also open elsewhere, on this PC or on another one, "
+"Another Glint has the same data folder open, on this PC or on another one, "
 "and that one does the saving. To save here, close it there and start Glint "
 "again."
 msgstr ""
-"Glint נייד זה פתוח גם במקום אחר, במחשב זה או במחשב אחר, ושם מתבצעת השמירה. "
-"כדי לשמור כאן, סגור אותו שם והפעל את Glint מחדש."
+"Glint אחר פתח את אותה תיקיית נתונים, במחשב זה או במחשב אחר, ושם מתבצעת "
+"השמירה. כדי לשמור כאן, סגור אותו שם והפעל את Glint מחדש."
 
 #: crates/glint-ui/src/startup.rs
 msgid "Glint can't write in {folder}."
@@ -5426,10 +6107,11 @@ msgstr "היא תוצג כשהחלון יהיה רחב יותר."
 msgid "The window is too narrow for the preview pane"
 msgstr "החלון צר מדי לחלונית התצוגה המקדימה"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-ui/src/workspace/chrome/handlers.rs
 msgid ""
-"For something inside an archive, the preview pane (Alt+P) shows its details."
-msgstr "עבור פריט בתוך ארכיון, חלונית התצוגה המקדימה (Alt+P) מציגה את פרטיו."
+"For something inside an archive, the preview pane ({0}) shows its details."
+msgstr "עבור פריט בתוך ארכיון, חלונית התצוגה המקדימה ({0}) מציגה את פרטיו."
 
 #: crates/glint-ui/src/workspace/chrome/handlers.rs
 msgid "Properties are for files on disk"
@@ -5443,24 +6125,15 @@ msgstr "שינוי רוחב סרגל הצד"
 msgid "Glint: settings and more"
 msgstr "Glint: הגדרות ועוד"
 
-#. the kinds of file that Import lists: looks of Glint's window and other programs' color themes.
 #: crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/settings/themes.rs
-#: crates/glint-views/src/components/style/keep.rs
-#: crates/glint-views/src/components/theme_gallery/mod.rs
-#: crates/glint-views/src/components/theme_gallery/title.rs
-#: crates/glint-views/src/components/theme_gallery/trial.rs
-msgid "Themes"
-msgstr "ערכות נושא"
+msgid "Switch to light theme"
+msgstr "עבור לערכת נושא בהירה"
 
 #: crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/settings/themes.rs
-msgid "Theme Studio"
-msgstr "סטודיו לערכות נושא"
+msgid "Switch to dark theme"
+msgstr "עבור לערכת נושא כהה"
 
 #: crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
@@ -5646,9 +6319,10 @@ msgstr "העבר אל"
 msgid "Copy to"
 msgstr "העתק אל"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-ui/src/workspace/commands.rs
-msgid "Or one in each pane, side by side (Ctrl+Shift+D)."
-msgstr "או אחד בכל חלונית, זה לצד זה (Ctrl+Shift+D)."
+msgid "Or one in each pane, side by side ({0})."
+msgstr "או אחד בכל חלונית, זה לצד זה ({0})."
 
 #: crates/glint-ui/src/workspace/commands.rs
 msgid "Select two files to compare"
@@ -5752,17 +6426,19 @@ msgstr "תיקיות משנה של {name}"
 msgid "Back down to {name}"
 msgstr "חזרה למטה אל {name}"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/field.rs
-msgid "Type a path (Ctrl+L)"
-msgstr "הקלדת נתיב (Ctrl+L)"
+msgid "Type a path ({0})"
+msgstr "הקלדת נתיב ({0})"
 
 #: crates/glint-views/src/components/address_bar/field.rs
 msgid "Copy folder path"
 msgstr "העתקת נתיב התיקייה"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/field.rs
-msgid "Copy folder path (Ctrl+Shift+C)"
-msgstr "העתקת נתיב התיקייה (Ctrl+Shift+C)"
+msgid "Copy folder path ({0})"
+msgstr "העתקת נתיב התיקייה ({0})"
 
 #: crates/glint-views/src/components/address_bar/field.rs
 msgid "An archive, opened like a folder (read-only)"
@@ -5778,18 +6454,10 @@ msgstr "מה שנמחק, לשחזור או למחיקה לצמיתות"
 msgid "Search {folder}"
 msgstr "חיפוש בתוך {folder}"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-#: crates/glint-views/src/components/file_grid/empty.rs
-#: crates/glint-views/src/components/file_list/states.rs
-#: crates/glint-views/src/components/miniature/window.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Search"
-msgstr "חיפוש"
-
-#: crates/glint-views/src/components/address_bar/find.rs
-msgid "Filter this folder, or press Enter to search subfolders (Ctrl+F)"
-msgstr "סינון תיקייה זו, או הקשה על Enter לחיפוש בתיקיות משנה (Ctrl+F)"
+msgid "Filter this folder, or press Enter to search subfolders ({0})"
+msgstr "סינון תיקייה זו, או הקשה על Enter לחיפוש בתיקיות משנה ({0})"
 
 #: crates/glint-views/src/components/address_bar/find.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
@@ -5800,17 +6468,20 @@ msgstr "נקה חיפוש"
 msgid "Clear (Esc)"
 msgstr "נקה (Esc)"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-msgid "Match case, inside files (Alt+C)"
-msgstr "התאמת רישיות, בתוך קבצים (Alt+C)"
+msgid "Match case, inside files ({0})"
+msgstr "התאמת רישיות, בתוך קבצים ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-msgid "Whole words, inside files (Alt+W)"
-msgstr "מילים שלמות, בתוך קבצים (Alt+W)"
+msgid "Whole words, inside files ({0})"
+msgstr "מילים שלמות, בתוך קבצים ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-msgid "Regular expression, inside files (Alt+R)"
-msgstr "ביטוי רגולרי, בתוך קבצים (Alt+R)"
+msgid "Regular expression, inside files ({0})"
+msgstr "ביטוי רגולרי, בתוך קבצים ({0})"
 
 #: crates/glint-views/src/components/address_bar/find.rs
 msgid "Search {folder} and its subfolders."
@@ -5899,19 +6570,16 @@ msgstr "אין תיקיות משנה"
 msgid "No matching folders"
 msgstr "אין תיקיות תואמות"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/pane_head/tiled.rs
-msgid "Up (Alt+Up, Ctrl+Backspace)"
-msgstr "למעלה (Alt+Up, Ctrl+Backspace)"
+msgid "Up ({0})"
+msgstr "למעלה ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/mod.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
-#: crates/glint-views/src/dialogs/history/chrome.rs
-#: crates/glint-views/src/dialogs/timeline/chrome.rs
-#: crates/glint-views/src/dialogs/versions.rs
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "Refresh (F5)"
-msgstr "רענון (F5)"
+msgid "Refresh ({0})"
+msgstr "רענון ({0})"
 
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -5919,37 +6587,45 @@ msgstr "רענון (F5)"
 msgid "Address bar"
 msgstr "שורת כתובת"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back (Alt+Left)"
-msgstr "הקודם (Alt+Left)"
+msgid "Back ({0})"
+msgstr "הקודם ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward (Alt+Right)"
-msgstr "הבא (Alt+Right)"
+msgid "Forward ({0})"
+msgstr "הבא ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back to every file in {place} (Alt+Left)"
-msgstr "חזרה לכל הקבצים בתוך {place} (Alt+Left)"
+msgid "Back to every file in {place} ({0})"
+msgstr "חזרה לכל הקבצים בתוך {place} ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward to every file in {place} (Alt+Right)"
-msgstr "קדימה לכל הקבצים בתוך {place} (Alt+Right)"
+msgid "Forward to every file in {place} ({0})"
+msgstr "קדימה לכל הקבצים בתוך {place} ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back to the results for “{query}” (Alt+Left)"
-msgstr "חזרה לתוצאות עבור \"{query}\" (Alt+Left)"
+msgid "Back to the results for “{query}” ({0})"
+msgstr "חזרה לתוצאות עבור \"{query}\" ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward to the results for “{query}” (Alt+Right)"
-msgstr "קדימה לתוצאות עבור \"{query}\" (Alt+Right)"
+msgid "Forward to the results for “{query}” ({0})"
+msgstr "קדימה לתוצאות עבור \"{query}\" ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back to {place} (Alt+Left)"
-msgstr "חזרה אל {place} (Alt+Left)"
+msgid "Back to {place} ({0})"
+msgstr "חזרה אל {place} ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward to {place} (Alt+Right)"
-msgstr "קדימה אל {place} (Alt+Right)"
+msgid "Forward to {place} ({0})"
+msgstr "קדימה אל {place} ({0})"
 
 #: crates/glint-views/src/components/address_bar/panes.rs
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
@@ -6010,12 +6686,6 @@ msgstr "סידור החלוניות ({0})"
 #: crates/glint-views/src/components/address_bar/panes.rs
 msgid "Arrange the panes"
 msgstr "סידור החלוניות"
-
-#: crates/glint-views/src/components/address_bar/panes.rs
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/wallpaper.rs
-msgid "Panes"
-msgstr "חלוניות"
 
 #: crates/glint-views/src/components/address_bar/search.rs
 msgid "of a type (ext:jpg,png for more)"
@@ -6137,14 +6807,14 @@ msgstr "חלונית תצוגה מקדימה ({0})"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/spec.rs
 #: crates/glint-views/src/components/theme_gallery/room.rs
 msgid "More"
 msgstr "עוד"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
 #: crates/glint-views/src/components/settings/transfer.rs
 #: crates/glint-views/src/dialogs/mod.rs
 #: crates/glint-views/src/dialogs/versions.rs
@@ -6163,12 +6833,11 @@ msgstr "רשימה ({0})"
 msgid "Grid, with thumbnails ({0})"
 msgstr "רשת, עם תמונות ממוזערות ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/command_bar/mod.rs
-#: crates/glint-views/src/components/menus/folder.rs
-msgid "View"
-msgstr "תצוגה"
+msgid "Photos: pictures and videos side by side, each in its own shape ({0})"
+msgstr "תמונות: תמונות וסרטונים זה לצד זה, כל אחד ביחס הממדים שלו ({0})"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 msgid "Waiting for {program}…"
@@ -6396,13 +7065,14 @@ msgstr "תוכן התיקייה הממוקדת"
 msgid "← and → move between the columns."
 msgstr "← ו-→ עוברים בין העמודות."
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/columns_view/inspector.rs
+msgid "{0} shows it full size; {1} the preview pane."
+msgstr "{0} מציג בגודל מלא; {1} פותח את חלונית התצוגה המקדימה."
+
 #: crates/glint-views/src/components/columns_view/inspector.rs
 msgid "{name}, details"
 msgstr "{name}, פרטים"
-
-#: crates/glint-views/src/components/columns_view/inspector.rs
-msgid "Space shows it full size; Alt+P the preview pane."
-msgstr "Space מציג בגודל מלא; Alt+P פותח את חלונית התצוגה המקדימה."
 
 #: crates/glint-views/src/components/columns_view/mod.rs
 #: crates/glint-views/src/components/disk_usage/model.rs
@@ -6488,6 +7158,7 @@ msgstr "העבר לחלונית השנייה"
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/compare_bar/mod.rs
+#: crates/glint-views/src/components/preview/frame.rs
 msgid "Compare “{a}” and “{b}” ({0})"
 msgstr "השווה בין \"{a}\" ל-\"{b}\" ({0})"
 
@@ -6542,18 +7213,19 @@ msgstr ""
 msgid "Read-only archive"
 msgstr "ארכיון לקריאה בלבד"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid ""
-"Glint opens archives read-only. Copy (Ctrl+C), copy to the other pane or "
-"drag items to get them out; to change what's in the archive, copy it out "
-"first."
+"Glint opens archives read-only. Copy ({0}), copy to the other pane or drag "
+"items to get them out; to change what's in the archive, copy it out first."
 msgstr ""
-"Glint פותח ארכיונים לקריאה בלבד. העתק (Ctrl+C), העתק לחלונית השנייה או גרור "
+"Glint פותח ארכיונים לקריאה בלבד. העתק ({0}), העתק לחלונית השנייה או גרור "
 "פריטים כדי להוציא אותם; כדי לשנות את תוכן הארכיון, העתק אותו החוצה תחילה."
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
-msgid "Tile size: {size} (Ctrl+wheel, Ctrl+= and Ctrl+- in the grid)"
-msgstr "גודל אריחים: {size} (Ctrl+גלגלת, Ctrl+= ו-Ctrl+- ברשת)"
+msgid "Tile size: {size} (Ctrl+wheel, {0} and {1})"
+msgstr "גודל אריחים: {size} (Ctrl+גלגלת, {0} ו-{1})"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -6735,29 +7407,6 @@ msgid "Rename {items}"
 msgstr "שנה שם עבור {items}"
 
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/menus/item/rows.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/preview/pane/several.rs
-#: crates/glint-views/src/components/sidebar/pins.rs
-#: crates/glint-views/src/components/sidebar/tag_dialogs.rs
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-#: crates/glint-views/src/components/status_bar/pieces.rs
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-#: crates/glint-views/src/plugins/page/wishes/plan.rs
-msgid "Rename"
-msgstr "שנה שם"
-
-#: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/menus/item/rows.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-#: crates/glint-views/src/components/theme_gallery/menu.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
-#: crates/glint-views/src/notices.rs
-msgid "Delete"
-msgstr "מחק"
-
-#: crates/glint-views/src/components/command_bar/menus.rs
 msgid "Stop calculating folder sizes"
 msgstr "עצור חישוב גודלי תיקיות"
 
@@ -6786,16 +7435,11 @@ msgid "Recent changes in this folder"
 msgstr "שינויים אחרונים בתיקייה זו"
 
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/palette/commands/files.rs
-msgid "Moved and deleted: where did a file go?"
-msgstr "הועברו ונמחקו: לאן נעלם קובץ?"
-
-#: crates/glint-views/src/components/command_bar/menus.rs
 msgid "Clean up this folder…"
 msgstr "נקה תיקייה זו…"
 
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/components/style/keep.rs
 #: crates/glint-views/src/components/theme_gallery/menu.rs
 msgid "Share"
 msgstr "שתף"
@@ -6835,9 +7479,10 @@ msgstr "חדש"
 msgid "Tile size in the grid"
 msgstr "גודל אריחים ברשת"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/mod.rs
-msgid "Ctrl+Shift+B puts the selection in it, from any folder."
-msgstr "Ctrl+Shift+B מוסיף אליו את הבחירה, מכל תיקייה."
+msgid "{0} puts the selection in it, from any folder."
+msgstr "{0} מוסיף אליו את הבחירה, מכל תיקייה."
 
 #: crates/glint-views/src/components/command_bar/mod.rs
 msgid "The basket is empty"
@@ -7079,10 +7724,6 @@ msgid "Looking at what's to copy…"
 msgstr "בודק מה יש להעתיק…"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Copying"
-msgstr "מעתיק"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Checking the copy"
 msgstr "בודק את ההעתקה"
 
@@ -7098,12 +7739,9 @@ msgstr "ממתין לתשובתך"
 #: crates/glint-views/src/components/settings/custom_menu.rs
 #: crates/glint-views/src/components/sidebar/edit.rs
 #: crates/glint-views/src/dialogs/plugin/market/submit.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Done"
 msgstr "הושלם"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Cancelled"
-msgstr "בוטל"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Failed"
@@ -7589,6 +8227,7 @@ msgstr "לא ניתן למפות את \"{title}\""
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/preview/marks/draw.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
+#: crates/glint-views/src/components/preview/plugin.rs
 #: crates/glint-views/src/components/preview/trouble.rs
 #: crates/glint-views/src/components/theme_gallery/wall.rs
 #: crates/glint-views/src/dialogs/media_tools.rs
@@ -7982,8 +8621,22 @@ msgid "This archive is empty"
 msgstr "ארכיון זה ריק"
 
 #: crates/glint-views/src/components/file_list/calm.rs
-msgid "Drop files here, or paste them with Ctrl+V."
-msgstr "שחרר קבצים כאן, או הדבק אותם באמצעות Ctrl+V."
+msgid "Nothing to show yet"
+msgstr "עדיין אין מה להציג"
+
+#. “File transfer” is a choice that Android offers for the USB connection, and “Allow” is the button of an iPhone that asks whether the PC may see its photos.
+#: crates/glint-views/src/components/file_list/calm.rs
+msgid ""
+"If this is a phone, unlock it and choose “File transfer” or “Allow” on it. "
+"What is on it then shows here by itself."
+msgstr ""
+"אם זה טלפון, בטל את נעילתו ובחר בו \"העברת קבצים\" או \"אפשר\". מה שיש בו "
+"יופיע כאן מעצמו."
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/file_list/calm.rs
+msgid "Drop files here, or paste them with {0}."
+msgstr "שחרר קבצים כאן, או הדבק אותם באמצעות {0}."
 
 #: crates/glint-views/src/components/file_list/cells/marks.rs
 #: crates/glint-views/src/dialogs/tags.rs
@@ -8896,11 +9549,6 @@ msgid "Paste as link"
 msgstr "הדבק כקישור"
 
 #: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Time Machine scrubber"
-msgstr "ציר הזמן של Time Machine"
-
-#: crates/glint-views/src/components/menus/folder.rs
 msgid "Moved and deleted here"
 msgstr "פריטים שהועברו ונמחקו מכאן"
 
@@ -9499,10 +10147,6 @@ msgid "Connecting…"
 msgstr "מתחבר…"
 
 #: crates/glint-views/src/components/menus/send_to.rs
-msgid "Choose a folder…"
-msgstr "בחר תיקייה…"
-
-#: crates/glint-views/src/components/menus/send_to.rs
 msgid "Move or copy to"
 msgstr "העבר או העתק אל"
 
@@ -9573,6 +10217,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/palette/commands/files.rs
 #: crates/glint-views/src/components/preview/marks/draw.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
 msgid "Label: {name}"
 msgstr "תווית: {name}"
 
@@ -9642,22 +10287,6 @@ msgid "Calculate folder sizes"
 msgstr "חשב גודל תיקיות"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Show as a list"
-msgstr "הצג כרשימה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Show as a grid, with thumbnails"
-msgstr "הצג כרשת, עם תמונות ממוזערות"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Choose the list's columns…"
-msgstr "בחר את עמודות הרשימה…"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Show in columns"
-msgstr "הצג בעמודות"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Sort ascending"
 msgstr "מיין בסדר עולה"
 
@@ -9666,12 +10295,16 @@ msgid "Sort descending"
 msgstr "מיין בסדר יורד"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Zoom in: larger tiles"
-msgstr "הגדל תצוגה: אריחים גדולים יותר"
+msgid "Sort folders first"
+msgstr "מיין תיקיות תחילה"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Zoom out: smaller tiles"
-msgstr "הקטן תצוגה: אריחים קטנים יותר"
+msgid "Sort files first"
+msgstr "מיין קבצים תחילה"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Sort folders and files together"
+msgstr "מיין תיקיות וקבצים ביחד"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "{label} tiles"
@@ -9682,19 +10315,8 @@ msgid "Hide hidden items"
 msgstr "הסתר פריטים מוסתרים"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid ""
-"Freeze order: keep this folder's list where it is while files change, or "
-"sort it again"
-msgstr ""
-"הקפא סדר: השאר את רשימת התיקייה במקום בזמן שקבצים משתנים, או מיין אותה מחדש"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Leave the flat view, back to the folder"
 msgstr "צא מהתצוגה השטוחה, חזרה לתיקייה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Flat view: every file in this folder and its subfolders as one list"
-msgstr "תצוגה שטוחה: כל הקבצים בתיקייה זו ובתת-התיקיות שלה ברשימה אחת"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Show preview pane"
@@ -9715,10 +10337,6 @@ msgid "Move the preview to the sidebar"
 msgstr "העבר את התצוגה המקדימה לסרגל הצד"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Up one folder"
-msgstr "תיקייה אחת למעלה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Recent: the files opened lately"
 msgstr "אחרונים: הקבצים שנפתחו לאחרונה"
@@ -9726,11 +10344,6 @@ msgstr "אחרונים: הקבצים שנפתחו לאחרונה"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Gallery: your photos and videos, by month"
 msgstr "גלריה: התמונות והסרטונים שלך, לפי חודש"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close tab"
-msgstr "סגור כרטיסייה"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Close the other tabs"
@@ -9744,15 +10357,6 @@ msgstr "שכפל כרטיסייה"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Move the tab to the other pane"
 msgstr "העבר את הכרטיסייה לחלונית השנייה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Reopen closed tab"
-msgstr "פתח מחדש כרטיסייה שנסגרה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Next tab"
-msgstr "הכרטיסייה הבאה"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Close the second pane"
@@ -9775,15 +10379,6 @@ msgid "Compare panes: highlight differences between both panes"
 msgstr "השווה חלוניות: הדגש הבדלים בין שתי החלוניות"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Switch to the other pane"
-msgstr "עבור לחלונית השנייה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Swap panes"
-msgstr "החלף חלוניות"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Show this folder in the other pane"
 msgstr "הצג תיקייה זו בחלונית השנייה"
@@ -9798,10 +10393,6 @@ msgid "Open the other pane's folder here"
 msgstr "פתח כאן את התיקייה שבחלונית השנייה"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Zoom this pane, or put it back"
-msgstr "הגדל חלונית זו, או החזר אותה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Extract the file next to the archive"
 msgstr "חלץ את הקובץ לצד הארכיון"
 
@@ -9812,10 +10403,6 @@ msgstr "העתק את נתיב התיקייה הזו"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Invert selection"
 msgstr "הפוך בחירה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Go to the newest item"
-msgstr "מעבר לפריט החדש ביותר"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Rename the selected items"
@@ -9846,15 +10433,6 @@ msgid "Paste with the copy queue: pause, resume, and each copy checked"
 msgstr "הדבק באמצעות תור ההעתקות: השהה, המשך ובדוק כל העתקה"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Basket: open or close its drawer"
-msgstr "סל איסוף: פתח או סגור"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid ""
-"Add to basket: gather the selection to move, copy, zip or rename together"
-msgstr "הוסף לסל האיסוף: אסוף פריטים כדי להעביר, להעתיק, לדחוס או לשנות שם יחד"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Basket: move everything in it here"
 msgstr "סל איסוף: העבר הכול לכאן"
 
@@ -9875,14 +10453,6 @@ msgid "Paste as link: a junction, hardlink or shortcut to what was copied"
 msgstr "הדבק כקישור: צומת, קישור קשיח או קיצור דרך למה שהועתק"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Switch to light theme"
-msgstr "עבור לערכת נושא בהירה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Switch to dark theme"
-msgstr "עבור לערכת נושא כהה"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Choose a wallpaper for Glint"
 msgstr "בחר רקע עבור Glint"
 
@@ -9897,31 +10467,6 @@ msgstr "הצג את הרקע"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Next wallpaper"
 msgstr "הרקע הבא"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/sidebar/edit.rs
-#: crates/glint-views/src/components/sidebar/interact.rs
-msgid "Edit sidebar"
-msgstr "ערוך את סרגל הצד"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/sidebar/interact.rs
-msgid "Add File Explorer's pins"
-msgstr "הוסף את המוצמדים מסייר הקבצים"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/plugin_pages.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/settings/plugins.rs
-msgid "Plugin marketplace"
-msgstr "חנות התוספים"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/dialogs/plugin/market/make.rs
-#: crates/glint-views/src/dialogs/plugin/market/view.rs
-msgid "Make a plugin"
-msgstr "צור תוסף"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
@@ -10238,9 +10783,10 @@ msgstr "מוצגים {shown} מתוך {count}"
 msgid "History"
 msgstr "היסטוריה"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/pane_head/lenses.rs
-msgid "Time Machine: scrub back through this folder's history (Ctrl+Shift+H)"
-msgstr "Time Machine: גלוש אחורה בהיסטוריית התיקייה (Ctrl+Shift+H)"
+msgid "Time Machine: scrub back through this folder's history ({0})"
+msgstr "Time Machine: גלוש אחורה בהיסטוריית התיקייה ({0})"
 
 #: crates/glint-views/src/components/pane_head/mod.rs
 msgid "Moved the marks of {n} into the files"
@@ -10312,6 +10858,14 @@ msgid ""
 msgstr ""
 "Windows שומרת את התיקייה של קובץ זה סגורה לחשבון שלך, כך שלא ניתן להציגו "
 "בתצוגה מקדימה או לפתוח אותו. קבל תחילה גישה לתיקייה."
+
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/components/preview/cards.rs
+msgid ""
+"Windows' previewers can't read a file on the device. Open the file to see it."
+msgstr ""
+"מציגי התצוגה המקדימה של Windows אינם יכולים לקרוא קובץ במכשיר. פתח את הקובץ "
+"כדי לראותו."
 
 #: crates/glint-views/src/components/preview/cards.rs
 msgid ""
@@ -10804,8 +11358,20 @@ msgid "Couldn't copy the name"
 msgstr "לא ניתן היה להעתיק את השם"
 
 #: crates/glint-views/src/components/preview/frame.rs
-msgid "Compare “{a}” and “{b}” (Ctrl+M)"
-msgstr "השווה בין \"{a}\" ל-\"{b}\" (Ctrl+M)"
+msgid "Hide “{name}” overlay"
+msgstr "הסתר שכבת “{name}”"
+
+#: crates/glint-views/src/components/preview/frame.rs
+msgid "Show “{name}” over preview"
+msgstr "הצג “{name}” מעל התצוגה המקדימה"
+
+#: crates/glint-views/src/components/preview/frame.rs
+msgid "Open full view"
+msgstr "פתח תצוגה מלאה"
+
+#: crates/glint-views/src/components/preview/frame.rs
+msgid "Hide overlay"
+msgstr "הסתר שכבה"
 
 #: crates/glint-views/src/components/preview/frame.rs
 msgid "Restore: back into {folder}"
@@ -10830,14 +11396,6 @@ msgstr "תצוגה מקדימה של {name}"
 #: crates/glint-views/src/components/preview/hex.rs
 msgid "Go to 0x1F00 or 8192"
 msgstr "עבור אל 0x1F00 או 8192"
-
-#: crates/glint-views/src/components/preview/hex.rs
-#: crates/glint-views/src/components/preview/pdf.rs
-#: crates/glint-views/src/components/preview/picture.rs
-#: crates/glint-views/src/components/preview/player/mod.rs
-#: crates/glint-views/src/components/preview/sheet.rs
-msgid "Extracting from the archive…"
-msgstr "מחלץ מהארכיון…"
 
 #: crates/glint-views/src/components/preview/hex.rs
 msgid "Type an offset: 0x1F00, or 8192"
@@ -11034,6 +11592,11 @@ msgstr "{oldest} – {newest}"
 #: crates/glint-views/src/components/preview/pane/several.rs
 msgid "Selected items"
 msgstr "פריטים נבחרים"
+
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/components/preview/pane/several.rs
+msgid "Not for items on the device"
+msgstr "לא לפריטים שבמכשיר"
 
 #: crates/glint-views/src/components/preview/pane/several.rs
 msgid "Not for items in an archive, the Recycle Bin or a closed folder"
@@ -11441,6 +12004,11 @@ msgstr "ב-{time}"
 msgid "The plugin “{name}” shows this file once you allow it."
 msgstr "התוסף \"{name}\" יציג קובץ זה לאחר שתאפשר אותו."
 
+#: crates/glint-views/src/components/preview/plugin.rs
+#: crates/glint-views/src/plugins/page/draw.rs
+msgid "Working…"
+msgstr "עובד…"
+
 #: crates/glint-views/src/components/preview/previewer.rs
 msgid "Copied {hex}"
 msgstr "הועתק {hex}"
@@ -11512,6 +12080,15 @@ msgstr "קובץ זה ריק."
 #: crates/glint-views/src/components/preview/states.rs
 msgid "Preview shows the beginning of the file. Open it to see the rest."
 msgstr "התצוגה המקדימה מציגה את תחילת הקובץ. פתח אותו כדי לראות את השאר."
+
+#: crates/glint-views/src/components/preview/states.rs
+msgid "Extracting from the archive…"
+msgstr "מחלץ מהארכיון…"
+
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/components/preview/states.rs
+msgid "Copying from the device…"
+msgstr "מעתיק מהמכשיר…"
 
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/preview/table/draw.rs
@@ -11702,9 +12279,10 @@ msgctxt "two"
 msgid "First {n} lines"
 msgstr "שתי השורות הראשונות"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/preview/text/status.rs
-msgid "Go to line (Ctrl+G)"
-msgstr "עבור לשורה (Ctrl+G)"
+msgid "Go to line ({0})"
+msgstr "עבור לשורה ({0})"
 
 #: crates/glint-views/src/components/preview/text/status.rs
 msgid "Show more"
@@ -11922,6 +12500,16 @@ msgstr "ערכת נושא"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Theme switch in the title bar"
+msgstr "מתג בהיר/כהה בשורת הכותרת"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"One press goes from light to dark and back, handy while you make a theme"
+msgstr "לחיצה אחת עוברת מבהיר לכהה ובחזרה, שימושי בזמן יצירת ערכת נושא"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Accent color"
 msgstr "צבע הדגשה"
 
@@ -12007,13 +12595,14 @@ msgstr ""
 msgid "Hide the toolbar"
 msgstr "הסתר את סרגל הכלים"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid ""
-"Its commands are in the right-click menus and the command palette (Ctrl+K) "
-"too. The basket still shows once something is in it"
+"Its commands are in the right-click menus and the command palette ({0}) too. "
+"The basket still shows once something is in it"
 msgstr ""
-"הפקודות שלו נמצאות גם בתפריטי הלחיצה הימנית ובלוח הפקודות (Ctrl+K). סל "
-"האיסוף עדיין מופיע כשיש בו משהו"
+"הפקודות שלו נמצאות גם בתפריטי הלחיצה הימנית ובלוח הפקודות ({0}). סל האיסוף "
+"עדיין מופיע כשיש בו משהו"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
@@ -12276,16 +12865,9 @@ msgid "Right-click menu"
 msgstr "תפריט לחיצה ימנית"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
-msgid ""
-"Other programs' Open, Save As and folder dialogs show Glint in their place "
-"while Glint is running. To keep that when its window is closed, turn on Keep "
-"running in the tray. Programs that run as administrator keep Windows' "
-"dialogs."
-msgstr ""
-"תיבות הדו-שיח לפתיחה, לשמירה בשם ולבחירת תיקייה בתוכניות אחרות מציגות במקומן "
-"את Glint כל עוד Glint פועל. כדי שזה יימשך גם כשהחלון שלו סגור, הפעל את "
-"\"המשך לרוץ במגש המערכת\". תוכניות שפועלות כמנהל מערכת ממשיכות עם תיבות "
-"הדו-שיח של Windows."
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint in Open and Save dialogs"
+msgstr "השתמש ב-Glint בתיבות הדו-שיח לפתיחה ולשמירה"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid ""
@@ -12298,11 +12880,6 @@ msgstr ""
 "את Glint כל עוד Glint פועל. כדי שהוא יהיה זמין בכל עת, הפעל את \"המשך לרוץ "
 "במגש המערכת\" ואת \"הפעל עם Windows\". תוכניות שפועלות כמנהל מערכת ממשיכות "
 "עם תיבות הדו-שיח של Windows."
-
-#: crates/glint-views/src/components/settings/file_dialogs.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Use Glint in Open and Save dialogs"
-msgstr "השתמש ב-Glint בתיבות הדו-שיח לפתיחה ולשמירה"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid "Programs that keep Windows' dialogs"
@@ -12351,14 +12928,36 @@ msgstr "התיקייה האחרונה"
 msgid "When Glint starts"
 msgstr "כאשר Glint מופעל"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Files and folders Windows marks as hidden · Ctrl+H"
-msgstr "קבצים ותיקיות ש-Windows מסמן כמוסתרים · Ctrl+H"
+msgid "Files and folders Windows marks as hidden · {0}"
+msgstr "קבצים ותיקיות ש-Windows מסמן כמוסתרים · {0}"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Folders first"
-msgstr "תיקיות תחילה"
+msgid "Folders and files"
+msgstr "תיקיות וקבצים"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In every folder. Sort by, in a folder's right-click menu, changes it for "
+"that folder alone"
+msgstr ""
+"בכל תיקייה. „מיין לפי” בתפריט הלחיצה הימנית של תיקייה משנה זאת עבור אותה "
+"תיקייה בלבד"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folders open as"
+msgstr "תצוגת התיקיות בפתיחה"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Another view you choose in a folder is for that folder alone"
+msgstr "תצוגה אחרת שתבחר בתיקייה היא עבור אותה תיקייה בלבד"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Another view you choose in a tab is for every folder in that tab"
+msgstr "תצוגה אחרת שתבחר בכרטיסייה היא עבור כל התיקיות באותה כרטיסייה"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12367,37 +12966,41 @@ msgstr "כל תיקייה שומרת על התצוגה שלה"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
-"Its columns, sort, grouping and list or grid, as you last set them there; "
-"until then, its kind's (a folder of pictures shows dimensions and when each "
-"was taken). Right-click the list's header for the columns"
+"Its columns, sort, grouping and view, as you last set them there; until "
+"then, its kind's (a folder of pictures shows dimensions and when each was "
+"taken). Off, all folders are sorted alike, and a tab shows them all in the "
+"view you choose in it. Right-click the list's header for the columns"
 msgstr ""
-"העמודות, המיון, הקיבוץ ותצוגת הרשימה או הרשת, כפי שקבעת לאחרונה שם; עד אז, "
-"לפי הסוג (תיקיית תמונות מציגה מידות ומתי כל תמונה צולמה). לחץ לחיצה ימנית על "
-"כותרת הרשימה עבור העמודות"
+"העמודות, המיון, הקיבוץ והתצוגה, כפי שקבעת לאחרונה שם; עד אז, לפי הסוג "
+"(תיקיית תמונות מציגה מידות ומתי כל תמונה צולמה). כשזה כבוי, כל התיקיות "
+"ממוינות באותו אופן, וכרטיסייה מציגה את כולן בתצוגה שתבחר בה. לחץ לחיצה ימנית "
+"על כותרת הרשימה עבור העמודות"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Double-click an empty part to go up"
 msgstr "לחיצה כפולה על מקום ריק עולה תיקייה אחת"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. Alt+Up does the same"
-msgstr "ליד הקבצים, ברשימה וברשת. Alt+Up עושה אותו דבר"
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "ליד הקבצים, ברשימה וברשת. {0} עושה אותו דבר"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Thumbnails in the list"
 msgstr "תמונות ממוזערות ברשימה"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
 "Pictures and videos show a small one in place of their type's icon. Programs "
-"and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows "
-"thumbnails for every file Windows has one of."
+"and shortcuts show their own icon. The grid view ({0}) shows thumbnails for "
+"every file Windows has one of."
 msgstr ""
 "תמונות וסרטונים מציגים תמונה קטנה במקום סמל הסוג שלהם. תוכנות וקיצורי דרך "
-"מציגים את הסמל שלהם. תצוגת הרשת (Ctrl+Shift+2) מציגה תמונות ממוזערות לכל "
-"קובץ של-Windows יש עבורו."
+"מציגים את הסמל שלהם. תצוגת הרשת ({0}) מציגה תמונות ממוזערות לכל קובץ "
+"של-Windows יש עבורו."
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12421,12 +13024,14 @@ msgstr "קובץ README.md שלה, מקופל לכותרת שלו עד שתפת�
 msgid "The list"
 msgstr "הרשימה"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
-"In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
-"tab."
+"In every tab, and for Photos too. Ctrl+wheel, {0} and {1} there change it "
+"for one tab."
 msgstr ""
-"בכל כרטיסייה. Ctrl+גלגלת, Ctrl+= ו-Ctrl+- ברשת משנים זאת עבור כרטיסייה אחת."
+"בכל כרטיסייה, וגם בתצוגת „תמונות”. Ctrl+גלגלת, {0} ו-{1} שם משנים זאת עבור "
+"כרטיסייה אחת."
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12449,10 +13054,22 @@ msgstr "תמונות על תיקיות"
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
 "In the grid, the first pictures in a folder stand in its pocket, or its "
-"album's cover does. The folders of a network drive stay plain."
+"album's cover does."
 msgstr ""
-"ברשת, התמונות הראשונות בתיקייה מופיעות בכיס שלה, או תמונת העטיפה של האלבום. "
-"תיקיות בכונן רשת נשארות רגילות."
+"ברשת, התמונות הראשונות בתיקייה מופיעות בכיס שלה, או תמונת העטיפה של האלבום."
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Larger folders in the grid"
+msgstr "תיקיות גדולות יותר ברשת"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"As wide as photos at every tile size, so the pictures on them are larger "
+"too. Off, they leave some room at their sides in smaller tiles."
+msgstr ""
+"ברוחב של תמונות בכל גודל אריח, וכך גם התמונות שעליהן גדולות יותר. כשכבוי, הן "
+"משאירות מעט מקום בצדדים באריחים קטנים יותר."
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The grid"
@@ -12507,6 +13124,19 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Open the tree's folders with a click"
+msgstr "פתח את תיקיות העץ בלחיצה"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A click on a folder under a drive or a place in the sidebar goes to it. Off, "
+"a click shows the folders in it"
+msgstr ""
+"לחיצה על תיקייה שמתחת לכונן או למקום בסרגל הצד עוברת אליה. כשהאפשרות כבויה, "
+"לחיצה מציגה את התיקיות שבתוכה"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Open the sidebar to the folder shown"
 msgstr "פתח את סרגל הצד לתיקייה המוצגת"
 
@@ -12538,6 +13168,18 @@ msgstr "מוצמדים כאריחים"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Compact sidebar footer"
+msgstr "כותרת תחתונה קומפקטית בסרגל הצד"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Show Plugins, Themes and Settings as icons side by side instead of labeled "
+"rows"
+msgstr "הצג תוספים, ערכות נושא והגדרות כסמלים זה לצד זה במקום שורות עם תוויות"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Cloud drives in the sidebar"
 msgstr "כונני ענן בסרגל הצד"
 
@@ -12555,8 +13197,8 @@ msgid "What the sidebar shows"
 msgstr "מה שסרגל הצד מציג"
 
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Hide sections and places, or put them in another order"
-msgstr "הסתר מקטעים ומיקומים, או סדר אותם מחדש"
+msgid "Hide sections, places, or footer buttons, and put them in another order"
+msgstr "הסתר מקטעים, מקומות או לחצני כותרת תחתונה וסדר אותם מחדש"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Add them"
@@ -12613,10 +13255,6 @@ msgstr "הסר מהגלריה"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Take {folder} out of the gallery"
 msgstr "הסר את {folder} מהגלריה"
-
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Alt+P"
-msgstr "Alt+P"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12712,13 +13350,14 @@ msgstr "העתקה והעברה"
 msgid "Ask before deleting for good"
 msgstr "שאל לפני מחיקה לצמיתות"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
-"Without it, Shift+Del deletes at once, and nothing brings it back. Glint "
-"still asks in the Recycle Bin, and about what is too big for it"
+"Without it, {0} deletes at once, and nothing brings it back. Glint still "
+"asks in the Recycle Bin, and about what is too big for it"
 msgstr ""
-"בלי השאלה, Shift+Del מוחק מיד, ואין דרך להחזיר את מה שנמחק. Glint ממשיך "
-"לשאול בסל המיחזור, ועל מה שגדול מדי בשבילו"
+"בלי השאלה, {0} מוחק מיד, ואין דרך להחזיר את מה שנמחק. Glint ממשיך לשאול בסל "
+"המיחזור, ועל מה שגדול מדי בשבילו"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Deleting"
@@ -12867,6 +13506,7 @@ msgid "Find files by name"
 msgstr "מצא קבצים לפי שם"
 
 #: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
 #: crates/glint-views/src/components/settings/overview.rs
 msgid "Off"
 msgstr "כבוי"
@@ -12887,6 +13527,13 @@ msgstr "הגדר"
 #: crates/glint-views/src/components/settings/general.rs
 msgid "A shortcut of your own"
 msgstr "קיצור מקשים משלך"
+
+#. under “Start with Windows” of a portable Glint, which goes from one PC to the next.
+#: crates/glint-views/src/components/settings/general.rs
+msgid ""
+"In the tray, when you sign in to this PC. Other PCs keep what you chose there"
+msgstr ""
+"במגש המערכת, כשאתה נכנס לחשבון במחשב זה. במחשבים אחרים נשאר מה שבחרת שם"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "In the tray, when you sign in"
@@ -13004,9 +13651,10 @@ msgstr "שני חיפושים בהיסטוריה"
 msgid "Clear history"
 msgstr "נקה היסטוריה"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/general.rs
-msgid "The command palette (Ctrl+K) offers the folders you use most first"
-msgstr "לוח הפקודות (Ctrl+K) מציע קודם את התיקיות הנפוצות ביותר שלך"
+msgid "The command palette ({0}) offers the folders you use most first"
+msgstr "לוח הפקודות ({0}) מציע קודם את התיקיות הנפוצות ביותר שלך"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Clear folders"
@@ -13170,6 +13818,16 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/instant.rs
 msgid ""
+"The service is installed in Windows, not in Glint's folder. It removes "
+"itself a few hours after that folder is deleted, or after a week without "
+"Glint when the folder is on a USB stick or a network drive."
+msgstr ""
+"השירות מותקן ב-Windows, לא בתיקייה של Glint. הוא מסיר את עצמו כמה שעות לאחר "
+"שתיקייה זו נמחקת, או לאחר שבוע ללא Glint כשהתיקייה נמצאת בכונן USB או בכונן "
+"רשת."
+
+#: crates/glint-views/src/components/settings/instant.rs
+msgid ""
 "The service updates itself when it can; otherwise Windows asks for "
 "administrator approval"
 msgstr "השירות מתעדכן בעצמו כשהוא יכול; אחרת Windows מבקש אישור מנהל מערכת"
@@ -13210,6 +13868,14 @@ msgid ""
 msgstr ""
 "אחרי כיבוי, Glint נשאר במגש המערכת וממשיך לפעול עם הפעלת Windows: המתגים לכך "
 "נמצאים ב\"חיפוש מהיר\"."
+
+#: crates/glint-views/src/components/settings/integration.rs
+msgid ""
+"A portable Glint changes this PC only while it runs: File Explorer has "
+"everything back when it quits. Other PCs keep what you chose there."
+msgstr ""
+"Glint נייד משנה מחשב זה רק בזמן שהוא פועל: כשהוא נסגר, סייר הקבצים מקבל הכול "
+"בחזרה. במחשבים אחרים נשאר מה שבחרת שם."
 
 #: crates/glint-views/src/components/settings/integration.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -13272,6 +13938,107 @@ msgstr ""
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Win+E opens Glint"
 msgstr "Win+E פותח את Glint"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Find a shortcut"
+msgstr "מצא קיצור מקשים"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Every command has Glint's keys again"
+msgstr "לכל הפקודות יש שוב המקשים של Glint"
+
+#. said about a letter, a digit or a sign that a person pressed for a command. Pressed in a folder, they go to the file whose name starts with them.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid ""
+"Letters, digits and signs find a file by its name. Hold Ctrl or Alt with "
+"them."
+msgstr "אותיות, ספרות וסימנים מאתרים קובץ לפי שמו. החזק איתם את Ctrl או Alt."
+
+#. said about an arrow key, Home, End, Page Up or Page Down that a person pressed for a command.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "These keys move through the files. Hold Alt with them."
+msgstr "מקשים אלה עוברים בין הקבצים. החזק איתם את Alt."
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Glint has these keys for moving around with the keyboard."
+msgstr "Glint שומר מקשים אלה לניווט באמצעות המקלדת."
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Windows has these keys for itself."
+msgstr "Windows שומר מקשים אלה לעצמו."
+
+#. said about keys such as Ctrl+C that a person pressed for a command of a part of the window that has a text box. "There" is that part.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "These keys edit text there."
+msgstr "מקשים אלה עורכים שם טקסט."
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Add keys to “{name}”"
+msgstr "הוסף מקשים אל \"{name}\""
+
+#. about the keys of a command, in Settings. Delete is the key.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Press to change, Delete to remove"
+msgstr "לחץ כדי לשנות, Delete כדי להסיר"
+
+#. beside a command whose keys a person changed. Glint gives it none.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Reset to no keys"
+msgstr "אפס ללא מקשים"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Reset to {keys}"
+msgstr "אפס אל {keys}"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Press the new keys"
+msgstr "לחץ על המקשים החדשים"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Esc cancels"
+msgstr "Esc מבטל"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "It has these keys already"
+msgstr "לפקודה הזו כבר יש את המקשים האלה"
+
+#. {keys} are keys that a person pressed for a command, such as Ctrl+T, and {commands} what they run now, such as “New tab”. A button beside it says "Use it here". Enter is the key.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "{keys} runs {commands} now. Press Enter to use it here."
+msgstr "{keys} מפעיל כעת את {commands}. לחץ על Enter כדי להשתמש בו כאן."
+
+#. a button: take the keys from the command that has them, for the one that they were pressed for.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Use it here"
+msgstr "השתמש כאן"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/components/settings/tools.rs
+#: crates/glint-views/src/components/style/own.rs
+#: crates/glint-views/src/dialogs/plugin/market/about.rs
+#: crates/glint-views/src/dialogs/plugin/market/model.rs
+#: crates/glint-views/src/dialogs/remote.rs
+msgid "Remove"
+msgstr "הסר"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Quick search, from any app"
+msgstr "חיפוש מהיר מכל אפליקציה"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Reset all"
+msgstr "אפס הכול"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Press a command's keys to change them"
+msgstr "לחץ על המקשים של פקודה כדי לשנות אותם"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "No shortcut has “{words}” in it"
+msgstr "אין קיצור מקשים שמכיל \"{words}\""
 
 #: crates/glint-views/src/components/settings/labels.rs
 msgid "Sky"
@@ -13576,9 +14343,10 @@ msgstr "תמונות מאחורי החלון של Glint, מועדי ההחלפה
 msgid "What folders show, how they open, and the sidebar beside them"
 msgstr "מה תיקיות מציגות, כיצד הן נפתחות, וסרגל הצד שלידן"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "The preview pane, and Quick Look on Space"
-msgstr "חלונית התצוגה המקדימה, והצצה מהירה במקש הרווח"
+msgid "The preview pane, and Quick Look ({0})"
+msgstr "חלונית התצוגה המקדימה, והצצה מהירה ({0})"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Who copies and moves, how it is checked, and what is asked first"
@@ -13591,6 +14359,11 @@ msgstr "צבעים, תגיות והערות על הקבצים שלך, והיכן
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Commands of your own, plugins, and names given in one press"
 msgstr "פקודות משלך, תוספים, ושמות שניתנים בלחיצה אחת"
+
+#. under "Keyboard shortcuts", the title of a page of Settings.
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "The keys of every command, and your own in their place"
+msgstr "המקשים של כל פקודה, ומקשים משלך במקומם"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Where you've been, and what Glint remembers of it"
@@ -13759,6 +14532,11 @@ msgstr "צבע הבחירה"
 #: crates/glint-views/src/components/style/paint.rs
 msgid "Line color"
 msgstr "צבע הקווים"
+
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/paint.rs
+msgid "Drive bar color"
+msgstr "צבע פסי הכוננים"
 
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/paint.rs
@@ -14167,6 +14945,7 @@ msgstr "הוסף"
 
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/settings/plugins.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 msgid "{n} update"
 msgstr "עדכון אחד"
@@ -14174,6 +14953,7 @@ msgstr "עדכון אחד"
 #. a count other than one: {n} is the number
 #. and in this language 0, 3 and up, and the next form if left empty
 #: crates/glint-views/src/components/settings/plugins.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 msgid "{n} updates"
 msgstr "{n} עדכונים"
@@ -14328,6 +15108,26 @@ msgid ""
 msgstr "פותח את המראה בעורך שלך. בכל פעם שתשמור אותו שם, החלון ישתנה."
 
 #: crates/glint-views/src/components/settings/themes.rs
+msgid "Press Submit"
+msgstr "לחץ על שלח"
+
+#: crates/glint-views/src/components/settings/themes.rs
+msgid "Glint sends it to the gallery. You need no account for that."
+msgstr "Glint שולח אותה לגלריה. לא נדרש חשבון לשם כך."
+
+#: crates/glint-views/src/components/settings/themes.rs
+msgid "Press Share"
+msgstr "לחץ על שתף"
+
+#: crates/glint-views/src/components/settings/themes.rs
+msgid ""
+"The theme is copied and GitHub opens with an empty file. Paste it there, "
+"then press Commit changes and Propose changes."
+msgstr ""
+"ערכת הנושא מועתקת, ו-GitHub נפתח עם קובץ ריק. הדבק אותה שם, ולאחר מכן לחץ על "
+"Commit changes ועל Propose changes."
+
+#: crates/glint-views/src/components/settings/themes.rs
 msgid "Make it yours"
 msgstr "הפוך אותה לשלך"
 
@@ -14342,18 +15142,6 @@ msgstr "שמור אותה תחת שם"
 #: crates/glint-views/src/components/settings/themes.rs
 msgid "A line about it and a few tags help others find it"
 msgstr "שורה עליה וכמה תגיות עוזרות לאחרים למצוא אותה"
-
-#: crates/glint-views/src/components/settings/themes.rs
-msgid "Press Share"
-msgstr "לחץ על שתף"
-
-#: crates/glint-views/src/components/settings/themes.rs
-msgid ""
-"The theme is copied and GitHub opens with an empty file. Paste it there, "
-"then press Commit changes and Propose changes."
-msgstr ""
-"ערכת הנושא מועתקת, ו-GitHub נפתח עם קובץ ריק. הדבק אותה שם, ולאחר מכן לחץ על "
-"Commit changes ועל Propose changes."
 
 #: crates/glint-views/src/components/settings/themes.rs
 msgid "See who gets it"
@@ -14422,14 +15210,6 @@ msgid "Update to {version}"
 msgstr "עדכן אל {version}"
 
 #: crates/glint-views/src/components/settings/tools.rs
-#: crates/glint-views/src/components/style/own.rs
-#: crates/glint-views/src/dialogs/plugin/market/about.rs
-#: crates/glint-views/src/dialogs/plugin/market/model.rs
-#: crates/glint-views/src/dialogs/remote.rs
-msgid "Remove"
-msgstr "הסר"
-
-#: crates/glint-views/src/components/settings/tools.rs
 msgid "Looking for them…"
 msgstr "מחפש אותם…"
 
@@ -14495,8 +15275,8 @@ msgid "Search history"
 msgstr "היסטוריית חיפוש"
 
 #: crates/glint-views/src/components/settings/transfer.rs
-msgid "Folders Ctrl+K ranks"
-msgstr "תיקיות ש-Ctrl+K מדרג"
+msgid "Folders the command palette ranks"
+msgstr "תיקיות שלוח הפקודות מדרג"
 
 #: crates/glint-views/src/components/settings/transfer.rs
 msgid "Folders' own views"
@@ -14960,7 +15740,9 @@ msgid "What's tagged “{tag}”"
 msgstr "פריטים עם התגית \"{tag}\""
 
 #: crates/glint-views/src/components/sidebar/draw.rs
+#: crates/glint-views/src/components/sidebar/hidden.rs
 #: crates/glint-views/src/components/sidebar/interact.rs
+#: crates/glint-views/src/components/sidebar/mod.rs
 msgid "Add a connection"
 msgstr "הוסף חיבור"
 
@@ -14976,6 +15758,10 @@ msgstr "הצמד לגישה מהירה"
 msgid "Alt+Shift+Up and Alt+Shift+Down move it"
 msgstr "Alt+Shift+Up ו-Alt+Shift+Down מזיזים אותו"
 
+#: crates/glint-views/src/components/sidebar/foot.rs
+msgid "{count} available"
+msgstr "{count} זמין"
+
 #: crates/glint-views/src/components/sidebar/hidden.rs
 msgid "Edit sidebar shows it again: right-click the sidebar."
 msgstr "\"ערוך סרגל צד\" מציג אותו שוב: לחץ לחיצה ימנית על סרגל הצד."
@@ -14983,6 +15769,21 @@ msgstr "\"ערוך סרגל צד\" מציג אותו שוב: לחץ לחיצה �
 #: crates/glint-views/src/components/sidebar/hidden.rs
 msgid "{name} is hidden from the sidebar"
 msgstr "{name} מוסתר מסרגל הצד"
+
+#: crates/glint-views/src/components/sidebar/hidden.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+#: crates/glint-views/src/components/sidebar/mod.rs
+#: crates/glint-views/src/components/sidebar/workspaces.rs
+msgid "Workspaces"
+msgstr "סביבות עבודה"
+
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Move left"
+msgstr "הזז שמאלה"
+
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Move right"
+msgstr "הזז ימינה"
 
 #: crates/glint-views/src/components/sidebar/interact.rs
 #: crates/glint-views/src/components/sidebar/mod.rs
@@ -15060,11 +15861,6 @@ msgstr "הקבצים שפתחת לאחרונה, כאן או בכל אפליקצ�
 #: crates/glint-views/src/components/sidebar/rows.rs
 msgid "Your photos and videos, newest first by when each was taken"
 msgstr "התמונות והסרטונים שלך, מהחדש לישן לפי מועד הצילום"
-
-#: crates/glint-views/src/components/sidebar/rows.rs
-#: crates/glint-views/src/components/this_pc/mod.rs
-msgid "Portable device"
-msgstr ""
 
 #: crates/glint-views/src/components/sidebar/tag_dialogs.rs
 msgid "Give the tag another name"
@@ -15173,10 +15969,6 @@ msgstr ""
 #: crates/glint-views/src/components/sidebar/workspaces.rs
 msgid "Workspace name"
 msgstr "שם סביבת העבודה"
-
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-msgid "Workspaces"
-msgstr "סביבות עבודה"
 
 #: crates/glint-views/src/components/sidebar/workspaces.rs
 msgid "Save the tabs and panes as a workspace, or switch to one"
@@ -15330,9 +16122,10 @@ msgstr "הועתקו: {paths}"
 msgid "Status bar"
 msgstr "שורת מצב"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/status_bar/pieces.rs
-msgid "Copy selected paths (Ctrl+Shift+C)"
-msgstr "העתק נתיבים נבחרים (Ctrl+Shift+C)"
+msgid "Copy selected paths ({0})"
+msgstr "העתק נתיבים נבחרים ({0})"
 
 #: crates/glint-views/src/components/status_bar/pieces.rs
 msgid "A page of the plugin “{name}”"
@@ -15342,9 +16135,10 @@ msgstr "דף של התוסף \"{name}\""
 msgid "X-Ray"
 msgstr "שיקוף (X-Ray)"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/status_bar/pieces.rs
-msgid "Rename the selected items (F2)"
-msgstr "שנה שם לפריטים הנבחרים (F2)"
+msgid "Rename the selected items ({0})"
+msgstr "שנה שם לפריטים הנבחרים ({0})"
 
 #: crates/glint-views/src/components/status_bar/pieces.rs
 msgid "Compress the selected items to a .zip archive"
@@ -15767,6 +16561,19 @@ msgid "Exported {name}"
 msgstr "ייצוא {name} הושלם"
 
 #: crates/glint-views/src/components/style/keep.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "Submit"
+msgstr "שלח"
+
+#: crates/glint-views/src/components/style/keep.rs
+msgid "Sends the theme to the gallery, where everyone can have it"
+msgstr "שולח את ערכת הנושא לגלריה, שם כל אחד יכול לקבל אותה"
+
+#: crates/glint-views/src/components/style/keep.rs
+msgid "Copies the theme and opens GitHub, where you offer it to everyone"
+msgstr "מעתיק את ערכת הנושא ופותח את GitHub, שם תציע אותה לכולם"
+
+#: crates/glint-views/src/components/style/keep.rs
 msgid "Couldn't copy the theme"
 msgstr "לא ניתן היה להעתיק את ערכת הנושא"
 
@@ -16001,6 +16808,10 @@ msgid "Behind the files that are selected"
 msgstr "מאחורי הקבצים שנבחרו"
 
 #: crates/glint-views/src/components/style/paint.rs
+msgid "How full each drive is. One that is nearly full stays red"
+msgstr "כמה מלא כל כונן. הפס של כונן כמעט מלא נשאר אדום"
+
+#: crates/glint-views/src/components/style/paint.rs
 msgid "The pictures of folders that have no color of their own"
 msgstr "תמונות של תיקיות שאין להן צבע משלהן"
 
@@ -16071,14 +16882,17 @@ msgid "Colors of the light theme"
 msgstr "צבעי ערכת הנושא הבהירה"
 
 #: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Name of the theme"
 msgstr "שם ערכת הנושא"
 
 #: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Your name (optional)"
 msgstr "שמך (לא חובה)"
 
 #: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "A line about it (optional)"
 msgstr "שורה עליה (לא חובה)"
 
@@ -16105,10 +16919,6 @@ msgstr "שמור במקום הקיימת"
 #: crates/glint-views/src/components/style/saving.rs
 msgid "Think of a name"
 msgstr "המצא שם"
-
-#: crates/glint-views/src/components/style/saving.rs
-msgid "Copies the theme and opens GitHub, where you offer it to everyone"
-msgstr "מעתיק את ערכת הנושא ופותח את GitHub, שם תציע אותה לכולם"
 
 #: crates/glint-views/src/components/style/saving.rs
 #: crates/glint-views/src/components/theme_gallery/menu.rs
@@ -16437,6 +17247,12 @@ msgstr "נסה אותה"
 #: crates/glint-views/src/components/theme_gallery/tells.rs
 msgid "Show its page on the web"
 msgstr "הצג את הדף שלה באינטרנט"
+
+#: crates/glint-views/src/components/theme_gallery/menu.rs
+#: crates/glint-views/src/components/theme_gallery/room.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "Submit to the gallery"
+msgstr "שלח לגלריה"
 
 #: crates/glint-views/src/components/theme_gallery/menu.rs
 msgid "Deleted {name}"
@@ -16769,6 +17585,11 @@ msgstr "המראה הנוכחי"
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Not ready"
 msgstr "לא מוכן"
+
+#. a phone, a camera or a music player that is plugged in.
+#: crates/glint-views/src/components/this_pc/mod.rs
+msgid "Portable device"
+msgstr "מכשיר נייד"
 
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid ""
@@ -17577,6 +18398,14 @@ msgid "Clean up another folder"
 msgstr "נקה תיקייה אחרת"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/dialogs/history/chrome.rs
+#: crates/glint-views/src/dialogs/timeline/chrome.rs
+#: crates/glint-views/src/dialogs/versions.rs
+#: crates/glint-views/src/dialogs/xray.rs
+msgid "Refresh (F5)"
+msgstr "רענון (F5)"
+
+#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid "What to look for"
 msgstr "מה לחפש"
 
@@ -17621,13 +18450,14 @@ msgid ""
 "There is no Recycle Bin on this drive: they can't be restored afterwards"
 msgstr "בכונן הזה אין סל מיחזור: לא ניתן יהיה לשחזר אותם אחר כך"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid ""
-"Move them to the Recycle Bin: Ctrl+Z takes it back. Windows asks first about "
+"Move them to the Recycle Bin: {0} takes it back. Windows asks first about "
 "one too big for the Recycle Bin."
 msgstr ""
-"העבר אותם לסל המיחזור: Ctrl+Z מבטל זאת. Windows שואל קודם על פריט שגדול מדי "
-"לסל המיחזור."
+"העבר אותם לסל המיחזור: {0} מבטל זאת. Windows שואל קודם על פריט שגדול מדי לסל "
+"המיחזור."
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid "Select none"
@@ -17651,15 +18481,18 @@ msgid "Move {what} ({size}) to the Recycle Bin?"
 msgstr "להעביר את {what} ({size}) לסל המיחזור?"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
 msgid "Move {what} to the Recycle Bin?"
 msgstr "להעביר את {what} לסל המיחזור?"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
 #: crates/glint-views/src/plugins/page/wishes/plan.rs
 msgid "Move to the Recycle Bin"
 msgstr "העבר לסל המיחזור"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
 #: crates/glint-views/src/plugins/page/wishes/plan.rs
 msgid "Move"
 msgstr "העבר"
@@ -18140,6 +18973,16 @@ msgstr "בכתובת 0x{offset}"
 msgid "First difference at 0x{offset}"
 msgstr "הבדל ראשון בכתובת 0x{offset}"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/dialogs/compare_files/bytes.rs
+msgid "Previous difference ({0})"
+msgstr "הבדל קודם ({0})"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/dialogs/compare_files/bytes.rs
+msgid "Next difference ({0})"
+msgstr "הבדל הבא ({0})"
+
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
@@ -18149,14 +18992,6 @@ msgstr "השוואה"
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Go to byte offset"
 msgstr "עבור להיסט בית"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Previous difference (Alt+Up)"
-msgstr "הבדל קודם (Alt+Up)"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Next difference (Alt+Down)"
-msgstr "הבדל הבא (Alt+Down)"
 
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Reading the files…"
@@ -18368,17 +19203,20 @@ msgstr "שינויים"
 msgid "Only the lines that changed"
 msgstr "רק השורות שהשתנו"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Find in files (Ctrl+F)"
-msgstr "חפש בקבצים (Ctrl+F)"
+msgid "Find in files ({0})"
+msgstr "חפש בקבצים ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Previous change (Alt+Up)"
-msgstr "שינוי קודם (Alt+Up)"
+msgid "Previous change ({0})"
+msgstr "שינוי קודם ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Next change (Alt+Down)"
-msgstr "שינוי הבא (Alt+Down)"
+msgid "Next change ({0})"
+msgstr "שינוי הבא ({0})"
 
 #: crates/glint-views/src/dialogs/compare_files/text.rs
 msgid "Comparing the files…"
@@ -18625,10 +19463,6 @@ msgstr "XYplorer"
 #: crates/glint-views/src/dialogs/marks_export.rs
 msgid "A file XYplorer's tagload brings in"
 msgstr "קובץ ש-tagload של XYplorer מייבא"
-
-#: crates/glint-views/src/dialogs/marks_export.rs
-msgid "Choose…"
-msgstr "בחר…"
 
 #: crates/glint-views/src/dialogs/marks_export.rs
 msgid "Exporting…"
@@ -18933,8 +19767,12 @@ msgid "Make a copy that plays"
 msgstr "צור עותק שמתנגן"
 
 #: crates/glint-views/src/dialogs/password.rs
-msgid "Its password stays in memory until Glint closes."
-msgstr "הסיסמה שלו נשארת בזיכרון עד ש-Glint נסגר."
+msgid ""
+"The password is forgotten when Glint's window closes, when the PC sleeps, "
+"and after 15 minutes without use."
+msgstr ""
+"הסיסמה נשכחת כשהחלון של Glint נסגר, כשהמחשב עובר למצב שינה ואחרי 15 דקות ללא "
+"שימוש."
 
 #: crates/glint-views/src/dialogs/password.rs
 msgid "“{name}” is password-protected"
@@ -18953,6 +19791,10 @@ msgid "The password again"
 msgstr "הסיסמה שוב"
 
 #: crates/glint-views/src/dialogs/password.rs
+msgid "The two aren't the same."
+msgstr "השתיים אינן זהות."
+
+#: crates/glint-views/src/dialogs/password.rs
 msgid "Compress with a password"
 msgstr "דחוס עם סיסמה"
 
@@ -18961,10 +19803,6 @@ msgid ""
 "AES-256. Glint doesn't keep the password: without it, nothing in the archive "
 "can be read."
 msgstr "AES-256. Glint אינו שומר את הסיסמה: בלעדיה, לא ניתן לקרוא דבר בארכיון."
-
-#: crates/glint-views/src/dialogs/password.rs
-msgid "The two aren't the same."
-msgstr "השתיים אינן זהות."
 
 #: crates/glint-views/src/dialogs/password.rs
 msgid "Compress"
@@ -19296,10 +20134,6 @@ msgid "In the command palette, after “{keyword}”"
 msgstr "בלוח הפקודות, אחרי \"{keyword}\""
 
 #: crates/glint-views/src/dialogs/plugin/market/about.rs
-msgid "In the command palette"
-msgstr "בלוח הפקודות"
-
-#: crates/glint-views/src/dialogs/plugin/market/about.rs
 msgid "A page of its own"
 msgstr "דף משלו"
 
@@ -19376,6 +20210,7 @@ msgid "In the marketplace it can't be changed any more."
 msgstr "בחנות כבר לא ניתן לשנות אותו."
 
 #: crates/glint-views/src/dialogs/plugin/market/make.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Made by"
 msgstr "יוצר"
 
@@ -19531,6 +20366,7 @@ msgstr "שתי בדיקות עברו"
 #. a count of one: {n} is 1
 #: crates/glint-views/src/dialogs/plugin/market/submit.rs
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "And {n} more fault"
 msgstr "ועוד שגיאה אחת"
 
@@ -19538,6 +20374,7 @@ msgstr "ועוד שגיאה אחת"
 #. and in this language 0, 3 and up, and the next form if left empty
 #: crates/glint-views/src/dialogs/plugin/market/submit.rs
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "And {n} more faults"
 msgstr "ועוד {n} שגיאות"
 
@@ -19740,13 +20577,15 @@ msgstr "הקוד שלו תקין"
 msgid "Try it"
 msgstr "נסה אותו"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Choose a file of these types and open the preview (Alt+P): {types}"
-msgstr "פתח את התצוגה המקדימה (Alt+P) ובחר קובץ מהסוגים האלה: {types}"
+msgid "Choose a file of these types and open the preview ({0}): {types}"
+msgstr "פתח את התצוגה המקדימה ({0}) ובחר קובץ מהסוגים האלה: {types}"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Look at files of these types in the grid (Ctrl+Shift+2): {types}"
-msgstr "הסתכל ברשת (Ctrl+Shift+2) על קבצים מהסוגים האלה: {types}"
+msgid "Look at files of these types in the grid ({0}): {types}"
+msgstr "הסתכל ברשת ({0}) על קבצים מהסוגים האלה: {types}"
 
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
 msgid "Right-click a column's head in the file list and tick it there"
@@ -19756,13 +20595,15 @@ msgstr "לחץ לחיצה ימנית על כותרת עמודה ברשימת ה�
 msgid "Look at the names in the file list"
 msgstr "הסתכל על השמות ברשימת הקבצים"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Press Ctrl+K and type “{keyword}” first"
-msgstr "לחץ על Ctrl+K והקלד תחילה \"{keyword}\""
+msgid "Press {0} and type “{keyword}” first"
+msgstr "לחץ על {0} והקלד תחילה \"{keyword}\""
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Press Ctrl+K and type something"
-msgstr "לחץ על Ctrl+K והקלד משהו"
+msgid "Press {0} and type something"
+msgstr "לחץ על {0} והקלד משהו"
 
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
 msgid "Open it in the sidebar, under Plugins"
@@ -19989,10 +20830,6 @@ msgid "Anywhere"
 msgstr "בכל מקום"
 
 #: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Compare two files"
-msgstr "השווה שני קבצים"
-
-#: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "The next name starting with what's typed"
 msgstr "השם הבא שמתחיל במה שהוקלד"
 
@@ -20057,21 +20894,78 @@ msgstr "החזקה: הצצה רק כל עוד המקש לחוץ"
 msgid "To the Recycle Bin, then on to the next item"
 msgstr "לסל המיחזור, ואז אל הפריט הבא"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Quick search, from any app"
-msgstr "חיפוש מהיר מכל אפליקציה"
+msgid "{0} shows this sheet from anywhere in Glint"
+msgstr "{0} מציג גיליון זה מכל מקום ב-Glint"
 
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Find a shortcut"
-msgstr "מצא קיצור מקשים"
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "dark, calm, blue"
+msgstr "כהה, רגועה, כחולה"
 
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "No shortcut has “{words}” in it"
-msgstr "אין קיצור מקשים שמכיל \"{words}\""
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "About it"
+msgstr "כמה מילים עליה"
 
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "F1 or Ctrl+/ shows this sheet from anywhere in Glint"
-msgstr "F1 או Ctrl+/ מציגים גיליון זה מכל מקום ב-Glint"
+#. a count of one: {n} is 1
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "{n} drawing of its own goes with it."
+msgstr "ציור אחד משלה נשלח איתה."
+
+#. a count other than one: {n} is the number
+#. and in this language 0, 3 and up, and the next form if left empty
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "{n} drawings of its own go with it."
+msgstr "{n} ציורים משלה נשלחים איתה."
+
+#. the count is 2: {n} may be left out
+msgctxt "two"
+msgid "{n} drawings of its own go with it."
+msgstr "שני ציורים משלה נשלחים איתה."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"The picture behind the window is no part of a theme. It stays on this PC."
+msgstr "התמונה שמאחורי החלון אינה חלק מערכת הנושא. היא נשארת במחשב הזה."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"I made this theme, or whoever did is fine with this. Everybody may use and "
+"change it, under the MIT license."
+msgstr ""
+"יצרתי את ערכת הנושא הזו, או שמי שיצר אותה מסכים לכך. כולם רשאים להשתמש בה "
+"ולשנות אותה, לפי רישיון MIT."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "Do it on GitHub"
+msgstr "המשך ב-GitHub"
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"Everybody can see what you send, with the name you give. Somebody looks at "
+"it first, and then it hangs in the gallery."
+msgstr ""
+"מה שתשלח גלוי לכולם, עם השם שתיתן. קודם מישהו בודק אותו, ואז הוא נתלה בגלריה."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "The theme is sent"
+msgstr "ערכת הנושא נשלחה"
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"Somebody looks at it first. Once it's accepted it hangs in the gallery for "
+"everyone, and you see there how many have it."
+msgstr ""
+"קודם מישהו בודק אותה. לאחר שהיא מתקבלת היא נתלית בגלריה לכולם, ושם תראה כמה "
+"אנשים הורידו אותה."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "See it on GitHub"
+msgstr "הצג ב-GitHub"
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "You have sent a theme with this name before. This one takes its place."
+msgstr "כבר שלחת בעבר ערכת נושא בשם הזה. זו באה במקומה."
 
 #: crates/glint-views/src/dialogs/tags/dialog.rs
 msgid "Work, Taxes 2026, Red"
@@ -21663,6 +22557,25 @@ msgid "What “{name}” did with {n} items"
 msgstr "השינויים של \"{name}\" בשני פריטים"
 
 #: crates/glint-views/src/notices.rs
+msgid "Shared by {server}"
+msgstr "משותף על ידי {server}"
+
+#. {device} is a phone, a camera or a player that is plugged in. Its storages are the memory in it and its cards.
+#: crates/glint-views/src/notices.rs
+msgid "Storages of {device}"
+msgstr "אמצעי האחסון של {device}"
+
+#. {device} is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/notices.rs
+msgid "Only what is inside the storages of {device} can be changed"
+msgstr "אפשר לשנות רק את מה שבתוך אמצעי האחסון של {device}"
+
+#. {device} is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/notices.rs
+msgid "Not possible on {device}"
+msgstr "לא אפשרי ב-{device}"
+
+#: crates/glint-views/src/notices.rs
 msgid "Archives are read-only: open a folder in the other pane to copy into"
 msgstr "ארכיונים הם לקריאה בלבד: פתח תיקייה בחלונית השנייה כדי להעתיק אליה"
 
@@ -21699,6 +22612,15 @@ msgctxt "two"
 msgid "Made {n} copies in the selected folders"
 msgstr "נוצרו שני עותקים בתיקיות שנבחרו"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/notices.rs
+msgid "Copy or cut some first ({0}, {1})."
+msgstr "העתק או גזור תחילה פריטים ({0}, {1})."
+
+#: crates/glint-views/src/notices.rs
+msgid "There are no files on the clipboard"
+msgstr "אין קבצים בלוח"
+
 #. the title of a notice, once Redo (Ctrl+Y) has done again what Undo had taken back. The line under it says what that was, as in "Moved 3 items".
 #: crates/glint-views/src/notices.rs
 msgid "Done again"
@@ -21721,14 +22643,6 @@ msgstr "נגזרו: {what}"
 #: crates/glint-views/src/notices.rs
 msgid "Emptied the Recycle Bin"
 msgstr "סל המיחזור רוקן"
-
-#: crates/glint-views/src/notices.rs
-msgid "Copy or cut some first (Ctrl+C, Ctrl+X)."
-msgstr "העתק או גזור תחילה פריטים (Ctrl+C, Ctrl+X)."
-
-#: crates/glint-views/src/notices.rs
-msgid "There are no files on the clipboard"
-msgstr "אין קבצים בלוח"
 
 #: crates/glint-views/src/notices.rs
 msgid "Copy files, a picture or text first, here or in another app."
@@ -21937,6 +22851,11 @@ msgstr "מה שאתה מקליד כבר מצמצם את מה שמוצג כאן."
 msgid "Nothing to search below the Recycle Bin"
 msgstr "אין מה לחפש מתחת לסל המיחזור"
 
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/notices.rs
+msgid "Folders on {device} can't be searched"
+msgstr "לא ניתן לחפש בתיקיות שב-{device}"
+
 #: crates/glint-views/src/notices.rs
 msgid ""
 "It reads each drive's file table once and keeps up with every change. "
@@ -22014,6 +22933,10 @@ msgid "Copying out “{name}”"
 msgstr "מעתיק החוצה את \"{name}\""
 
 #: crates/glint-views/src/notices.rs
+msgid "Copying out {what}"
+msgstr "מעתיק החוצה: {what}"
+
+#: crates/glint-views/src/notices.rs
 msgid "Couldn't compress “{name}”"
 msgstr "לא ניתן לדחוס את \"{name}\""
 
@@ -22036,6 +22959,14 @@ msgstr "לא ניתן לחלץ את \"{name}\""
 #: crates/glint-views/src/notices.rs
 msgid "Couldn't extract {what}"
 msgstr "לא ניתן לחלץ: {what}"
+
+#: crates/glint-views/src/notices.rs
+msgid "Couldn't copy out “{name}”"
+msgstr "לא ניתן להעתיק החוצה את \"{name}\""
+
+#: crates/glint-views/src/notices.rs
+msgid "Couldn't copy out {what}"
+msgstr "לא ניתן להעתיק החוצה: {what}"
 
 #: crates/glint-views/src/notices.rs
 msgid "Couldn't copy the dropped files"
@@ -22258,10 +23189,6 @@ msgid "The plugin has changed since this began."
 msgstr "התוסף השתנה מאז ההפעלה הזו."
 
 #: crates/glint-views/src/plugins/page/draw.rs
-msgid "Working…"
-msgstr "עובד…"
-
-#: crates/glint-views/src/plugins/page/draw.rs
 msgid "{what} · {n}%"
 msgstr "{what} · {n}%"
 
@@ -22456,6 +23383,282 @@ msgstr "אפשר…"
 #: crates/glint-views/src/plugins/showing.rs
 msgid "The plugin “{name}” needs {engine}, which runs its code."
 msgstr "התוסף \"{name}\" צריך את {engine}, שמריץ את הקוד שלו."
+
+#~ msgid "To the Recycle Bin (Shift: for good)"
+#~ msgstr "לסל המיחזור (Shift: לצמיתות)"
+
+#~ msgid "The menu of what's selected (or the menu key)"
+#~ msgstr "התפריט של הפריטים שנבחרו (או מקש התפריט)"
+
+#~ msgid "Next tab (Shift: previous)"
+#~ msgstr "הכרטיסייה הבאה (Shift: הקודמת)"
+
+#~ msgid "The menu of what's previewed (or the menu key)"
+#~ msgstr "התפריט של הפריט בתצוגה המקדימה (או מקש התפריט)"
+
+#~ msgid "In Ctrl+K"
+#~ msgstr "ב-Ctrl+K"
+
+#~ msgid "Every one on a sheet: F1 or Ctrl+/ anywhere"
+#~ msgstr "כל הקיצורים בגיליון אחד: F1 או Ctrl+/ מכל מקום"
+
+#~ msgid ""
+#~ "For something inside an archive, the preview pane (Alt+P) shows its "
+#~ "details."
+#~ msgstr ""
+#~ "עבור פריט בתוך ארכיון, חלונית התצוגה המקדימה (Alt+P) מציגה את פרטיו."
+
+#~ msgid "Or one in each pane, side by side (Ctrl+Shift+D)."
+#~ msgstr "או אחד בכל חלונית, זה לצד זה (Ctrl+Shift+D)."
+
+#~ msgid "Type a path (Ctrl+L)"
+#~ msgstr "הקלדת נתיב (Ctrl+L)"
+
+#~ msgid "Copy folder path (Ctrl+Shift+C)"
+#~ msgstr "העתקת נתיב התיקייה (Ctrl+Shift+C)"
+
+#~ msgid "Filter this folder, or press Enter to search subfolders (Ctrl+F)"
+#~ msgstr "סינון תיקייה זו, או הקשה על Enter לחיפוש בתיקיות משנה (Ctrl+F)"
+
+#~ msgid "Match case, inside files (Alt+C)"
+#~ msgstr "התאמת רישיות, בתוך קבצים (Alt+C)"
+
+#~ msgid "Whole words, inside files (Alt+W)"
+#~ msgstr "מילים שלמות, בתוך קבצים (Alt+W)"
+
+#~ msgid "Regular expression, inside files (Alt+R)"
+#~ msgstr "ביטוי רגולרי, בתוך קבצים (Alt+R)"
+
+#~ msgid "Up (Alt+Up, Ctrl+Backspace)"
+#~ msgstr "למעלה (Alt+Up, Ctrl+Backspace)"
+
+#~ msgid "Back (Alt+Left)"
+#~ msgstr "הקודם (Alt+Left)"
+
+#~ msgid "Forward (Alt+Right)"
+#~ msgstr "הבא (Alt+Right)"
+
+#~ msgid "Back to every file in {place} (Alt+Left)"
+#~ msgstr "חזרה לכל הקבצים בתוך {place} (Alt+Left)"
+
+#~ msgid "Forward to every file in {place} (Alt+Right)"
+#~ msgstr "קדימה לכל הקבצים בתוך {place} (Alt+Right)"
+
+#~ msgid "Back to the results for “{query}” (Alt+Left)"
+#~ msgstr "חזרה לתוצאות עבור \"{query}\" (Alt+Left)"
+
+#~ msgid "Forward to the results for “{query}” (Alt+Right)"
+#~ msgstr "קדימה לתוצאות עבור \"{query}\" (Alt+Right)"
+
+#~ msgid "Back to {place} (Alt+Left)"
+#~ msgstr "חזרה אל {place} (Alt+Left)"
+
+#~ msgid "Forward to {place} (Alt+Right)"
+#~ msgstr "קדימה אל {place} (Alt+Right)"
+
+#~ msgid "Space shows it full size; Alt+P the preview pane."
+#~ msgstr "Space מציג בגודל מלא; Alt+P פותח את חלונית התצוגה המקדימה."
+
+#~ msgid ""
+#~ "Glint opens archives read-only. Copy (Ctrl+C), copy to the other pane or "
+#~ "drag items to get them out; to change what's in the archive, copy it out "
+#~ "first."
+#~ msgstr ""
+#~ "Glint פותח ארכיונים לקריאה בלבד. העתק (Ctrl+C), העתק לחלונית השנייה או "
+#~ "גרור פריטים כדי להוציא אותם; כדי לשנות את תוכן הארכיון, העתק אותו החוצה "
+#~ "תחילה."
+
+#~ msgid "Tile size: {size} (Ctrl+wheel, Ctrl+= and Ctrl+-)"
+#~ msgstr "גודל אריחים: {size} (Ctrl+גלגלת, Ctrl+= ו-Ctrl+-)"
+
+#~ msgid "Ctrl+Shift+B puts the selection in it, from any folder."
+#~ msgstr "Ctrl+Shift+B מוסיף אליו את הבחירה, מכל תיקייה."
+
+#~ msgid "Drop files here, or paste them with Ctrl+V."
+#~ msgstr "שחרר קבצים כאן, או הדבק אותם באמצעות Ctrl+V."
+
+#~ msgid ""
+#~ "Time Machine: scrub back through this folder's history (Ctrl+Shift+H)"
+#~ msgstr "Time Machine: גלוש אחורה בהיסטוריית התיקייה (Ctrl+Shift+H)"
+
+#~ msgid "Compare “{a}” and “{b}” (Ctrl+M)"
+#~ msgstr "השווה בין \"{a}\" ל-\"{b}\" (Ctrl+M)"
+
+#~ msgid "Go to line (Ctrl+G)"
+#~ msgstr "עבור לשורה (Ctrl+G)"
+
+#~ msgid ""
+#~ "Its commands are in the right-click menus and the command palette "
+#~ "(Ctrl+K) too. The basket still shows once something is in it"
+#~ msgstr ""
+#~ "הפקודות שלו נמצאות גם בתפריטי הלחיצה הימנית ובלוח הפקודות (Ctrl+K). סל "
+#~ "האיסוף עדיין מופיע כשיש בו משהו"
+
+#~ msgid "Files and folders Windows marks as hidden · Ctrl+H"
+#~ msgstr "קבצים ותיקיות ש-Windows מסמן כמוסתרים · Ctrl+H"
+
+#~ msgid "Beside the files, in the list and the grid. Alt+Up does the same"
+#~ msgstr "ליד הקבצים, ברשימה וברשת. Alt+Up עושה אותו דבר"
+
+#~ msgid ""
+#~ "Pictures and videos show a small one in place of their type's icon. "
+#~ "Programs and shortcuts show their own icon. The grid view (Ctrl+Shift+2) "
+#~ "shows thumbnails for every file Windows has one of."
+#~ msgstr ""
+#~ "תמונות וסרטונים מציגים תמונה קטנה במקום סמל הסוג שלהם. תוכנות וקיצורי דרך "
+#~ "מציגים את הסמל שלהם. תצוגת הרשת (Ctrl+Shift+2) מציגה תמונות ממוזערות לכל "
+#~ "קובץ של-Windows יש עבורו."
+
+#~ msgid ""
+#~ "In every tab, and for Photos too. Ctrl+wheel, Ctrl+= and Ctrl+- there "
+#~ "change it for one tab."
+#~ msgstr ""
+#~ "בכל כרטיסייה, וגם בתצוגת „תמונות”. Ctrl+גלגלת, Ctrl+= ו-Ctrl+- שם משנים "
+#~ "זאת עבור כרטיסייה אחת."
+
+#~ msgid "Alt+P"
+#~ msgstr "Alt+P"
+
+#~ msgid ""
+#~ "Without it, Shift+Del deletes at once, and nothing brings it back. Glint "
+#~ "still asks in the Recycle Bin, and about what is too big for it"
+#~ msgstr ""
+#~ "בלי השאלה, Shift+Del מוחק מיד, ואין דרך להחזיר את מה שנמחק. Glint ממשיך "
+#~ "לשאול בסל המיחזור, ועל מה שגדול מדי בשבילו"
+
+#~ msgid "The command palette (Ctrl+K) offers the folders you use most first"
+#~ msgstr "לוח הפקודות (Ctrl+K) מציע קודם את התיקיות הנפוצות ביותר שלך"
+
+#~ msgid "The preview pane, and Quick Look on Space"
+#~ msgstr "חלונית התצוגה המקדימה, והצצה מהירה במקש הרווח"
+
+#~ msgid "Folders Ctrl+K ranks"
+#~ msgstr "תיקיות ש-Ctrl+K מדרג"
+
+#~ msgid "Copy selected paths (Ctrl+Shift+C)"
+#~ msgstr "העתק נתיבים נבחרים (Ctrl+Shift+C)"
+
+#~ msgid "Rename the selected items (F2)"
+#~ msgstr "שנה שם לפריטים הנבחרים (F2)"
+
+#~ msgid ""
+#~ "Move them to the Recycle Bin: Ctrl+Z takes it back. Windows asks first "
+#~ "about one too big for the Recycle Bin."
+#~ msgstr ""
+#~ "העבר אותם לסל המיחזור: Ctrl+Z מבטל זאת. Windows שואל קודם על פריט שגדול "
+#~ "מדי לסל המיחזור."
+
+#~ msgid "Previous difference (Alt+Up)"
+#~ msgstr "הבדל קודם (Alt+Up)"
+
+#~ msgid "Next difference (Alt+Down)"
+#~ msgstr "הבדל הבא (Alt+Down)"
+
+#~ msgid "Find in files (Ctrl+F)"
+#~ msgstr "חפש בקבצים (Ctrl+F)"
+
+#~ msgid "Previous change (Alt+Up)"
+#~ msgstr "שינוי קודם (Alt+Up)"
+
+#~ msgid "Next change (Alt+Down)"
+#~ msgstr "שינוי הבא (Alt+Down)"
+
+#~ msgid "Choose a file of these types and open the preview (Alt+P): {types}"
+#~ msgstr "פתח את התצוגה המקדימה (Alt+P) ובחר קובץ מהסוגים האלה: {types}"
+
+#~ msgid "Look at files of these types in the grid (Ctrl+Shift+2): {types}"
+#~ msgstr "הסתכל ברשת (Ctrl+Shift+2) על קבצים מהסוגים האלה: {types}"
+
+#~ msgid "Press Ctrl+K and type “{keyword}” first"
+#~ msgstr "לחץ על Ctrl+K והקלד תחילה \"{keyword}\""
+
+#~ msgid "Press Ctrl+K and type something"
+#~ msgstr "לחץ על Ctrl+K והקלד משהו"
+
+#~ msgid "F1 or Ctrl+/ shows this sheet from anywhere in Glint"
+#~ msgstr "F1 או Ctrl+/ מציגים גיליון זה מכל מקום ב-Glint"
+
+#~ msgid "Copy or cut some first (Ctrl+C, Ctrl+X)."
+#~ msgstr "העתק או גזור תחילה פריטים (Ctrl+C, Ctrl+X)."
+
+#~ msgid "Tile size: {size} (Ctrl+wheel, Ctrl+= and Ctrl+- in the grid)"
+#~ msgstr "גודל אריחים: {size} (Ctrl+גלגלת, Ctrl+= ו-Ctrl+- ברשת)"
+
+#~ msgid ""
+#~ "Its columns, sort, grouping and list or grid, as you last set them there; "
+#~ "until then, its kind's (a folder of pictures shows dimensions and when "
+#~ "each was taken). Right-click the list's header for the columns"
+#~ msgstr ""
+#~ "העמודות, המיון, הקיבוץ ותצוגת הרשימה או הרשת, כפי שקבעת לאחרונה שם; עד "
+#~ "אז, לפי הסוג (תיקיית תמונות מציגה מידות ומתי כל תמונה צולמה). לחץ לחיצה "
+#~ "ימנית על כותרת הרשימה עבור העמודות"
+
+#~ msgid ""
+#~ "In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
+#~ "tab."
+#~ msgstr ""
+#~ "בכל כרטיסייה. Ctrl+גלגלת, Ctrl+= ו-Ctrl+- ברשת משנים זאת עבור כרטיסייה "
+#~ "אחת."
+
+#~ msgid ""
+#~ "Keep this drive connected. Without it, Glint has its default settings and "
+#~ "saves nothing."
+#~ msgstr ""
+#~ "השאר כונן זה מחובר. בלעדיו, Glint משתמש בהגדרות ברירת המחדל ואינו שומר "
+#~ "דבר."
+
+#~ msgid ""
+#~ "Your settings and everything else that Glint keeps are in {folder}. "
+#~ "Connect that drive, then start Glint again. Without it, Glint has its "
+#~ "default settings and saves nothing."
+#~ msgstr ""
+#~ "ההגדרות שלך וכל מה ש-Glint שומר נמצאים ב-{folder}. חבר את הכונן הזה והפעל "
+#~ "את Glint מחדש. בלעדיו, Glint משתמש בהגדרות ברירת המחדל ואינו שומר דבר."
+
+#~ msgid ""
+#~ "A portable Glint uses instant search when an installed Glint has turned "
+#~ "it on. It can't turn it on, update it or turn it off itself."
+#~ msgstr ""
+#~ "Glint נייד משתמש בחיפוש המיידי כאשר Glint מותקן הפעיל אותו. הוא אינו יכול "
+#~ "להפעיל, לעדכן או לכבות אותו בעצמו."
+
+#~ msgid "Open the settings folder"
+#~ msgstr "פתח את תיקיית ההגדרות"
+
+#~ msgid "Settings folder"
+#~ msgstr "תיקיית ההגדרות"
+
+#~ msgid ""
+#~ "This portable Glint is also open elsewhere, on this PC or on another one, "
+#~ "and that one does the saving. To save here, close it there and start "
+#~ "Glint again."
+#~ msgstr ""
+#~ "Glint נייד זה פתוח גם במקום אחר, במחשב זה או במחשב אחר, ושם מתבצעת "
+#~ "השמירה. כדי לשמור כאן, סגור אותו שם והפעל את Glint מחדש."
+
+#~ msgid ""
+#~ "Other programs' Open, Save As and folder dialogs show Glint in their "
+#~ "place while Glint is running. To keep that when its window is closed, "
+#~ "turn on Keep running in the tray. Programs that run as administrator keep "
+#~ "Windows' dialogs."
+#~ msgstr ""
+#~ "תיבות הדו-שיח לפתיחה, לשמירה בשם ולבחירת תיקייה בתוכניות אחרות מציגות "
+#~ "במקומן את Glint כל עוד Glint פועל. כדי שזה יימשך גם כשהחלון שלו סגור, "
+#~ "הפעל את \"המשך לרוץ במגש המערכת\". תוכניות שפועלות כמנהל מערכת ממשיכות עם "
+#~ "תיבות הדו-שיח של Windows."
+
+#~ msgid ""
+#~ "In the grid, the first pictures in a folder stand in its pocket, or its "
+#~ "album's cover does. The folders of a network drive stay plain."
+#~ msgstr ""
+#~ "ברשת, התמונות הראשונות בתיקייה מופיעות בכיס שלה, או תמונת העטיפה של "
+#~ "האלבום. תיקיות בכונן רשת נשארות רגילות."
+
+#~ msgid "Its password stays in memory until Glint closes."
+#~ msgstr "הסיסמה שלו נשארת בזיכרון עד ש-Glint נסגר."
+
+#~ msgid "Hide sections and places, or put them in another order"
+#~ msgstr "הסתר מקטעים ומיקומים, או סדר אותם מחדש"
 
 #~ msgid "it isn't a RAR archive UnRAR can read"
 #~ msgstr "זה אינו ארכיון RAR ש-UnRAR מסוגל לקרוא"

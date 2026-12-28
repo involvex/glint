@@ -13,21 +13,22 @@ pub mod kept;
 pub mod undo;
 
 use crate::components::copy_queue::some_of;
+use crate::components::keyed::keyed;
 use crate::components::preview::quick_look;
 use crate::components::settings::{Backend as _, CoreBackend, Fut as SettingsFut, IndexInfo};
 use crate::components::status_bar::index::IndexError;
 use crate::explorer::{
     self, ActionFailure, ActionNotice, ArchiveFailure, ArchiveNotice, Ask, BusyEvent, ClipboardMode, Doing, Explorer,
-    Failing, FindNotice, JobKind, MoveItem, NewItem, OpNotice, OtherPane, PinState, Promise, SkippedVerb, Subject,
-    Taken, UndoId, UndoWhat, Working,
+    Failing, FindNotice, JobKind, MoveItem, NewItem, OpNotice, OtherPane, PinState, Promise, RecycleAsk, SkippedVerb,
+    Subject, Taken, UndoId, UndoWhat, Working,
 };
 use crate::kit::NotificationType;
 use crate::kit::prelude::*;
 use crate::platform::window_state::{self, ProgressState};
-use crate::{dialogs, i18n, t};
+use crate::{actions, dialogs, i18n, t};
 use glint_model::format::{format_count, plural, plural_sentence};
 use glint_model::num::usize_from_u64;
-use glint_model::paths::{base_name, into_text};
+use glint_model::paths::{Keeper, base_name, into_text};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
@@ -86,6 +87,15 @@ fn undo_offer(message: SharedString, undo: UndoId) -> Notification {
         .hide_after(OFFER_FOR)
 }
 
+/// The notification of what was done, which offers Undo for the step `undo`. What nothing takes back is only told, as a copy
+/// onto a phone.
+fn done(message: SharedString, undo: Option<UndoId>) -> Notification {
+    match undo {
+        Some(undo) => undo_offer(message, undo),
+        None => Notification::success(message).id::<UndoToast>(),
+    }
+}
+
 /// The notification that the step `what` wasn't taken back. While the step can be tried `again`, a button does that.
 fn undo_failed(what: &UndoWhat, message: String, again: Option<UndoId>) -> Notification {
     let failed = Notification::error(message)
@@ -104,13 +114,38 @@ fn undo_failed(what: &UndoWhat, message: String, again: Option<UndoId>) -> Notif
     })
 }
 
-/// Why a shared folder isn't renamed, moved or deleted here, and nothing is put beside it: `server` does that itself.
+/// Whose folders a list has that `keeper` alone changes: the title over [`kept_by`].
 #[must_use]
-pub fn on_server_only(server: &str) -> SharedString {
-    t!(
-        "Shared folders are added, renamed and removed on {server} itself",
-        server = server
-    )
+pub fn list_of(keeper: Keeper<'_>) -> SharedString {
+    match keeper {
+        Keeper::Server(server) => t!("Shared by {server}", server = server),
+        // For translators: {device} is a phone, a camera or a player that is plugged in. Its storages are the memory in it
+        // and its cards.
+        Keeper::Device(device) => t!("Storages of {device}", device = device),
+    }
+}
+
+/// Why a folder in the list of `keeper` isn't renamed, moved or deleted here, and nothing is put beside it.
+#[must_use]
+pub fn kept_by(keeper: Keeper<'_>) -> SharedString {
+    match keeper {
+        Keeper::Server(server) => t!(
+            "Shared folders are added, renamed and removed on {server} itself",
+            server = server
+        ),
+        // For translators: {device} is a phone, a camera or a player that is plugged in.
+        Keeper::Device(device) => t!(
+            "Only what is inside the storages of {device} can be changed",
+            device = device
+        ),
+    }
+}
+
+/// Why something isn't done with what is on `device`, where no program but Windows can reach it.
+#[must_use]
+pub fn not_on(device: &str) -> SharedString {
+    // For translators: {device} is a phone, a camera or a player that is plugged in.
+    t!("Not possible on {device}", device = device)
 }
 
 /// Why nothing can be copied into the other pane.
@@ -147,6 +182,12 @@ fn copied_into_each(count: usize) -> SharedString {
     .into()
 }
 
+/// There is nothing to paste as files, and how there would be.
+fn no_files_on_clipboard() -> Notification {
+    let how = keyed("Copy or cut some first ({0}, {1}).", &[&actions::Copy, &actions::Cut]);
+    Notification::info(how).title(t!("There are no files on the clipboard"))
+}
+
 /// Shows what an operation says. Call with the main window.
 pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
     let note = match notice {
@@ -156,7 +197,7 @@ pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
         }
         OpNotice::Copied { count, dest, undo } => {
             let message = t!("Copied {what} to “{dest}”", what = items(*count), dest = name_of(dest));
-            undo_offer(message, *undo)
+            done(message, *undo)
         }
         OpNotice::Stopped {
             kind,
@@ -168,10 +209,10 @@ pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
             undo_offer(some_of(*did, *of, &name_of(dest)), *undo).with_type(NotificationType::Info)
         }
         OpNotice::Synced { count, undo } => undo_offer(t!("Synced {what}", what = items(*count)), *undo),
-        OpNotice::CopiedIntoEach { count, undo } => undo_offer(copied_into_each(*count), *undo),
+        OpNotice::CopiedIntoEach { count, undo } => done(copied_into_each(*count), *undo),
         OpNotice::Moved { count, dest, undo } => {
             let message = t!("Moved {what} to “{dest}”", what = items(*count), dest = name_of(dest));
-            undo_offer(message, *undo)
+            done(message, *undo)
         }
         OpNotice::Renamed { to, undo } => {
             let message = t!("Renamed to “{name}”", name = name_of(to));
@@ -214,8 +255,7 @@ pub fn show(notice: &OpNotice, window: &mut Window, cx: &mut App) {
             Notification::success(message)
         }
         OpNotice::EmptiedBin => Notification::success(t!("Emptied the Recycle Bin")).id::<EmptiedToast>(),
-        OpNotice::NoFilesOnClipboard => Notification::info(t!("Copy or cut some first (Ctrl+C, Ctrl+X)."))
-            .title(t!("There are no files on the clipboard")),
+        OpNotice::NoFilesOnClipboard => no_files_on_clipboard(),
         OpNotice::NothingToPaste => {
             Notification::info(t!("Copy files, a picture or text first, here or in another app."))
                 .title(t!("Nothing to paste"))
@@ -348,6 +388,7 @@ pub fn ask(question: &Ask, window: &mut Window, cx: &mut App) {
         Ask::Purge(purge) => (t!("Delete for good"), purge),
         Ask::TooBig(purge) => (t!("Too big for the Recycle Bin"), purge),
         Ask::Taken(items) => return ask_taken(items, window, cx),
+        Ask::Recycle(going) => return ask_recycle(going, window, cx),
     };
     let one = match purge.names.as_slice() {
         [one] => Some(one.as_str()),
@@ -382,6 +423,24 @@ pub(crate) fn for_good_question(one: Option<&str>, what: &str) -> SharedString {
             what = what
         ),
     }
+}
+
+/// Asks whether items go to the Recycle Bin. Ctrl+Z brings them back, so Enter is yes, as in File Explorer.
+fn ask_recycle(going: &RecycleAsk, window: &mut Window, cx: &mut App) {
+    let what = match going.count {
+        1 => i18n::quoted(&going.name),
+        count => items(count),
+    };
+    let yes = going.yes.clone();
+    dialogs::confirm(
+        window,
+        cx,
+        t!("Move to the Recycle Bin"),
+        t!("Move {what} to the Recycle Bin?", what = what),
+        t!("Move"),
+        dialogs::Question::Plain,
+        move |_, _| yes.say(),
+    );
 }
 
 /// Asks what to do with `items`, whose names are taken where they go back to from the Recycle Bin.
@@ -437,6 +496,12 @@ pub fn find(notice: &FindNotice, window: &mut Window, cx: &mut App) {
         FindNotice::NothingBelowRecycleBin => window.push_notification(
             Notification::info(t!("What you type already narrows what's shown in it."))
                 .title(t!("Nothing to search below the Recycle Bin")),
+            cx,
+        ),
+        FindNotice::NothingBelowDevice { device } => window.push_notification(
+            Notification::info(t!("What you type already narrows what's shown in it."))
+                // For translators: the device is a phone, a camera or a player that is plugged in.
+                .title(t!("Folders on {device} can't be searched", device = device)),
             cx,
         ),
         FindNotice::OfferInstantSearch => {
@@ -663,7 +728,8 @@ fn doing(what: &Doing) -> SharedString {
         // For translators: a picture that was dragged out of a web page, or a mail's attachments, before they are copied.
         Doing::Fetching(Promise::Dropped) => t!("Getting the dropped files"),
         Doing::Mounting(name) => t!("Mounting “{name}”", name = name),
-        Doing::CopyingOut(name) => t!("Copying out “{name}”", name = name),
+        Doing::CopyingOut(Subject::One(name)) => t!("Copying out “{name}”", name = name),
+        Doing::CopyingOut(Subject::Many(count)) => t!("Copying out {what}", what = items(*count)),
     }
 }
 
@@ -686,6 +752,8 @@ fn failed_title(what: &ArchiveFailure) -> SharedString {
         ),
         ArchiveFailure::Extract(Subject::One(name)) => t!("Couldn't extract “{name}”", name = name),
         ArchiveFailure::Extract(Subject::Many(count)) => t!("Couldn't extract {what}", what = items(*count)),
+        ArchiveFailure::CopyOut(Subject::One(name)) => t!("Couldn't copy out “{name}”", name = name),
+        ArchiveFailure::CopyOut(Subject::Many(count)) => t!("Couldn't copy out {what}", what = items(*count)),
         ArchiveFailure::Paste => t!("Couldn't paste"),
         ArchiveFailure::Drop => t!("Couldn't copy the dropped files"),
         ArchiveFailure::Drag => t!("Couldn't drag these items"),
@@ -1055,9 +1123,11 @@ mod skipped_tests {
 mod ask_tests {
     use super::{Ask, ask, explorer};
     use crate::explorer::fake::{FakeDisk, file};
-    use crate::explorer::{MoveItem, PurgeAsk};
+    use crate::explorer::{Deleting, ExplorerEvent, MoveItem, PurgeAsk};
     use crate::testing::{by_id, click, has_id, lock, window};
     use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[gpui_kit::test]
     fn what_is_too_big_for_the_recycle_bin_goes_for_good_on_yes_alone(cx: &mut TestAppContext) {
@@ -1089,6 +1159,51 @@ mod ask_tests {
         assert!(disk.exists("C:\\a\\film.mkv"));
         asks("confirm-ok");
         assert!(!disk.exists("C:\\a\\film.mkv"));
+    }
+
+    #[gpui_kit::test]
+    fn a_delete_waits_for_the_answer_where_settings_ask_first(cx: &mut TestAppContext) {
+        let _guard = lock();
+        let disk = FakeDisk::new();
+        disk.folder(
+            "C:\\a",
+            vec![file("C:\\a", "a.txt", 1, 0), file("C:\\a", "b.txt", 1, 0)],
+        );
+        let mut visual = window(cx);
+        let questions = Rc::new(RefCell::new(Vec::new()));
+        visual.update(|_, cx| {
+            explorer::init_with(cx, disk.source());
+            crate::state::update(cx, |s| s.file_ops.confirm_delete = true);
+            let heard = questions.clone();
+            cx.subscribe(&explorer::explorer(cx), move |_, event: &ExplorerEvent, _| {
+                if let ExplorerEvent::Ask(question) = event {
+                    heard.borrow_mut().push(question.clone());
+                }
+            })
+            .detach();
+        });
+        let mut asks = |names: &[&str], message, answer| {
+            let paths = names.iter().map(|name| format!("C:\\a\\{name}").into()).collect();
+            visual.update(|_, cx| {
+                explorer::explorer(cx).update(cx, |e, cx| {
+                    e.delete_paths(paths, Deleting::ToRecycleBin, None, cx).detach();
+                });
+            });
+            visual.run_until_parked();
+            let question = questions.borrow_mut().pop().expect("it asks");
+            visual.update(|window, cx| ask(&question, window, cx));
+            drop(question);
+            let asked = by_id(&mut visual, "confirm");
+            assert_eq!(asked.label(), Some("Move to the Recycle Bin"));
+            assert_eq!(asked.description(), Some(message));
+            click(&mut visual, answer);
+            visual.run_until_parked();
+            assert!(!has_id(&mut visual, "confirm"));
+        };
+        asks(&["a.txt"], "Move “a.txt” to the Recycle Bin?", "confirm-cancel");
+        assert_eq!(disk.bin_names(), Vec::<String>::new());
+        asks(&["a.txt", "b.txt"], "Move 2 items to the Recycle Bin?", "confirm-ok");
+        assert_eq!(disk.names("C:\\a"), Vec::<String>::new());
     }
 
     /// An item in a stand-in for the Recycle Bin, where its name says nothing, that was `C:\a\{name}`.
@@ -1485,10 +1600,12 @@ mod service_tests {
 mod tests {
     use super::show;
     use crate::explorer::fake::FakeDisk;
-    use crate::explorer::{self, Failing, OpNotice, UndoAction, UndoWhat};
+    use crate::explorer::{self, ArchiveNotice, Doing, Failing, OpNotice, Promise, UndoAction, UndoWhat};
     use crate::kit::prelude::*;
     use crate::{testing, theme};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::Duration;
 
     /// Bug: why a copy or a zip had failed was gone after five seconds, sooner than "Copied 3 items", and whoever was at
@@ -1524,6 +1641,83 @@ mod tests {
         assert!(stays(true, 7));
         assert!(!stays(true, 12));
         assert!(stays(false, 60));
+    }
+
+    /// Bug: each percent was a new notice in the place of the last one, so it slid in and faded in again, many times a
+    /// second, and a press of Stop was lost when a percent came before the button was let go.
+    #[gpui_kit::test]
+    fn the_notice_of_work_that_goes_on_stays_the_same_one_at_every_percent(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = testing::window(cx);
+        visual.update(|_, cx| explorer::init_with(cx, FakeDisk::new().source()));
+        let at = |visual: &mut VisualTestContext, id: u64, percent: u8| {
+            visual.update(|window, cx| {
+                let notice = ArchiveNotice::Progress {
+                    id,
+                    doing: Doing::Fetching(Promise::Dropped),
+                    percent,
+                    done: percent.into(),
+                    total: 100,
+                    shown: true,
+                };
+                super::archive(&notice, window, cx);
+                let notices = window.notifications(cx);
+                notices.iter().map(Entity::entity_id).collect::<Vec<_>>()
+            })
+        };
+        let first = at(&mut visual, 1, 60);
+        assert_eq!(at(&mut visual, 1, 61), first);
+        // Two at a time don't change places either.
+        let both = at(&mut visual, 2, 5);
+        assert_eq!(both.len(), 2);
+        assert_eq!(at(&mut visual, 1, 62), both);
+        // One that is on its way out would take the next percent with it, so a new one comes, and stays.
+        visual.update(|window, cx| window.remove_notification1::<super::ArchiveToast>(1_usize, cx));
+        let again = at(&mut visual, 1, 63);
+        assert_eq!(again.len(), 2);
+        assert!(!again.contains(&first[0]));
+        testing::settle_notifications(&mut visual);
+        assert_eq!(at(&mut visual, 1, 64), again);
+    }
+
+    /// Bug: the button that was let go was that of the next percent's notice, not the one that was pressed. And the keyboard
+    /// was on none of them for longer than a percent.
+    #[gpui_kit::test]
+    fn a_press_of_stop_counts_also_when_the_next_percent_comes_in_the_middle_of_it(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let mut visual = testing::window(cx);
+        let stopped = Rc::new(Cell::new(0));
+        let say = |visual: &mut VisualTestContext, percent: u8| {
+            let stopped = stopped.clone();
+            let note = Notification::info(format!("{percent}%"))
+                .id::<super::ArchiveToast>()
+                .action(move |_, _, _| {
+                    let stopped = stopped.clone();
+                    Button::new("stop-it")
+                        .label(format!("Stop at {percent}%"))
+                        .on_click(move |_, _, _| stopped.set(stopped.get() + 1))
+                });
+            visual.update(|window, cx| super::corner::show_under_way(note, window, cx));
+            visual.run_until_parked();
+        };
+        say(&mut visual, 60);
+        testing::settle_notifications(&mut visual);
+        let stop = testing::bounds_of(&mut visual, "stop-it").center();
+        visual.simulate_mouse_down(stop, MouseButton::Left, Modifiers::none());
+        say(&mut visual, 61);
+        assert!(testing::has(&mut visual, "Stop at 61%"), "it says the new percent");
+        visual.simulate_mouse_up(stop, MouseButton::Left, Modifiers::none());
+        assert_eq!(stopped.get(), 1);
+
+        // The notices themselves have the keyboard first.
+        for _ in 0..2 {
+            visual.update(Window::focus_next);
+        }
+        assert_eq!(testing::heard(&mut visual), "Stop at 61%, Button");
+        say(&mut visual, 62);
+        assert_eq!(testing::heard(&mut visual), "Stop at 62%, Button");
+        testing::press(&mut visual, "enter");
+        assert_eq!(stopped.get(), 2);
     }
 
     /// There is one notice after each press, and the one of what Redo did takes it back.

@@ -9,7 +9,7 @@ use crate::actions as keys;
 use crate::components::menus::MenuEvent;
 use crate::explorer::fake::file;
 use crate::explorer::{QuarterTurn, TabId, UndoWhat, ViewMode};
-use glint_model::entries::{FileEntry, SortKey};
+use glint_model::entries::{FileEntry, FoldersAt, SortKey};
 use glint_model::location::{Location, Place};
 use gpui_kit::Action;
 use std::path::PathBuf;
@@ -133,7 +133,7 @@ fn the_recycle_bin_restores_and_deletes_the_selection_for_good() {
     assert_eq!(
         menu_event(&inputs, "restore"),
         MenuEvent::Restore {
-            paths: inputs.selected.clone()
+            paths: inputs.selected.clone().into()
         }
     );
     let Some(Run::Action(make)) = run_of(&inputs, "purge") else {
@@ -345,9 +345,9 @@ fn extract_all_and_archive_properties_are_for_the_archive_shown() {
 fn every_view_leads_back_from_what_stands_in_the_files_place() {
     let mut inputs = in_folder();
     inputs.view.covered = true;
-    for mode in [ViewMode::List, ViewMode::Grid, ViewMode::Columns] {
+    for mode in [ViewMode::List, ViewMode::Grid, ViewMode::Photos, ViewMode::Columns] {
         inputs.view.mode = mode;
-        for id in ["view-list", "view-grid", "view-columns", "tiles-medium"] {
+        for id in ["view-list", "view-grid", "view-photos", "view-columns", "tiles-medium"] {
             assert!(listed(&inputs, id), "{id}, from {mode:?}");
         }
         assert!(!listed(&inputs, "zoom-in"), "there are no tiles to see");
@@ -387,12 +387,26 @@ fn the_columns_view_and_the_sorts_are_offered_where_a_list_is() {
     for id in ["sort-size", "sort-ascending", "sort-descending"] {
         assert!(find(&typed, id).is_some(), "{id} is found by \"sort\"");
     }
+    // Where the folders are too, but not where they are now.
+    inputs.view.folders_at = Some(FoldersAt::First);
+    let typed = rank(&actions(&inputs), "sort f");
+    assert!(find(&typed, "folders-first").is_none());
+    let places = ["files-first", "folders-among"].map(|id| find(&typed, id).map(|command| command.run.clone()));
+    assert!(matches!(
+        places[0],
+        Some(Run::Change(Change::FoldersAt(FoldersAt::Last)))
+    ));
+    assert!(matches!(
+        places[1],
+        Some(Run::Change(Change::FoldersAt(FoldersAt::Among)))
+    ));
     // This PC lists nothing to sort, to group or to show another way, unless it is searched.
     inputs.path = Location::default();
     for id in [
         "view-columns",
         "sort-name",
         "sort-ascending",
+        "files-first",
         "group-kind",
         "group-none",
     ] {
@@ -460,7 +474,7 @@ fn turning_pictures_mounting_checking_and_previous_versions_follow_the_selection
         assert!(!listed(&none, id), "{id} with nothing selected");
     }
     let picture = choosing(named("a.jpg"));
-    let turned = vec![PathBuf::from("C:\\work\\a.jpg")];
+    let turned: std::sync::Arc<[PathBuf]> = [PathBuf::from("C:\\work\\a.jpg")].into();
     assert_eq!(
         menu_event(&picture, "rotate-right"),
         MenuEvent::Rotate {

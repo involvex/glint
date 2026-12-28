@@ -11,13 +11,14 @@ use super::{MAIN, Workspace};
 use crate::components::command_bar::compare_pair;
 use crate::components::disk_usage;
 use crate::components::file_grid::FileGrid;
+use crate::components::keyed::keyed;
 use crate::components::menus;
 use crate::components::time_machine;
 use crate::explorer;
 use crate::explorer::Explorer;
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{self, DragEnd, Offer};
-use crate::{dialogs, t};
+use crate::{actions, dialogs, t};
 use glint_model::entries::FileEntry;
 use glint_model::format::plural;
 use glint_model::location::Location;
@@ -96,7 +97,7 @@ impl Workspace {
             .cloned()
     }
 
-    /// A file inside an archive, extracted first, then opened `how`.
+    /// A file inside an archive or on a phone, copied out first, then opened `how`.
     fn open_archived(path: &Path, how: explorer::OpenHow, cx: &mut App) {
         if let Some(entry) = Self::entry_of(path, cx) {
             Self::explorer(cx, |_, cx| Explorer::open_archived_with(&entry, how, cx).detach());
@@ -108,7 +109,7 @@ impl Workspace {
         match compare_pair(explorer::explorer(cx).read(cx)) {
             Some(pair) => dialogs::compare_files::open(window, cx, pair.left, pair.right),
             None => window.push_notification(
-                Notification::info(t!("Or one in each pane, side by side (Ctrl+Shift+D)."))
+                Notification::info(keyed("Or one in each pane, side by side ({0}).", &[&actions::DualPane]))
                     .title(t!("Select two files to compare")),
                 cx,
             ),
@@ -129,9 +130,8 @@ impl Workspace {
             &explorer::Subject::of(&paths),
             explorer::CompressFormat::SevenZ,
             move |format, password, _, cx| {
-                let password = (!password.is_empty()).then_some(password);
                 let paths = paths.clone();
-                Self::explorer(cx, |e, cx| e.compress(paths, format, password, cx).detach());
+                Self::explorer(cx, |e, cx| e.compress(paths, format, Some(password), cx).detach());
             },
         );
     }

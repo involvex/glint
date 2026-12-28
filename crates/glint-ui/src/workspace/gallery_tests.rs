@@ -166,6 +166,28 @@ fn the_gallery_has_all_of_the_window_and_gives_it_back(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn what_the_gallery_drew_is_let_go_of_once_it_is_closed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut shown = open(cx, community());
+    shown.tells(actions::OpenThemes);
+    assert!(!crate::art::lets_go());
+    let workspace = shown.workspace.clone();
+    let waits = shown.visual.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.uncover_files(window, cx));
+        crate::art::lets_go()
+    });
+    assert!(waits, "its pictures may be on the screen yet");
+    // The window asks for the frames by itself: nobody moves anything.
+    shown.visual.run_until_parked();
+    for _ in 0..2 {
+        shown.visual.update(Window::simulate_next_frame);
+        shown.visual.run_until_parked();
+    }
+    assert!(!crate::art::lets_go());
+    assert!(!shown.has_id(GALLERY));
+}
+
+#[gpui_kit::test]
 fn a_theme_that_is_tried_on_is_on_the_window_over_a_bar(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut shown = open(cx, community());
@@ -327,6 +349,48 @@ fn a_look_that_settings_puts_on_ends_the_trial_and_leaves_the_keyboard_there(cx:
     shown.click("settings-button-theme-surprise");
     assert!(!shown.has_id(BAR) && shown.is_under_a_dialog());
     assert!(!shown.is_on_the_files(), "a key would be for what is behind Settings");
+}
+
+#[gpui_kit::test]
+fn the_title_bars_switch_shows_the_other_side_of_a_theme_that_stays_tried_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut tide = listed("Tide", [12, 96, 60], Style::default());
+    tide.theme.mode = None;
+    tide.theme.style.light.window = Some(Color([200, 240, 220]).into());
+    let mut shown = open(cx, vec![tide, listed("Harbor", [12, 24, 96], Style::default())]);
+    shown
+        .visual
+        .update(|_, cx| state::update(cx, |s| s.title_bar.mode_switch = true));
+    frames(&mut shown.visual);
+    let own = shown.window();
+    shown.tells(actions::OpenThemes);
+    let mut turns = Vec::new();
+    for _ in 0..2 {
+        shown.press("space");
+        let name = by_id(&mut shown.visual, "trial-name")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        let before = shown.window();
+        shown.click("mode-switch");
+        let is_other = shown.window() != before;
+        shown.click("mode-switch");
+        assert_eq!(shown.window(), before, "{name} is back");
+        turns.push((name, is_other));
+        let is_held = shown.visual.update(|_, cx| persistence::held_look(cx).is_some());
+        assert!(is_held && shown.has_id(BAR), "nobody has said that it stays");
+        // Off again, and to the other one.
+        shown.press("escape");
+        assert_eq!(shown.window(), own);
+        shown.press("right");
+    }
+    turns.sort_unstable();
+    let named = |name: &str, turns: bool| (name.to_owned(), turns);
+    assert_eq!(
+        turns,
+        [named("Harbor", false), named("Tide", true)],
+        "one is for the dark alone"
+    );
 }
 
 #[gpui_kit::test]

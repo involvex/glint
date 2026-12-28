@@ -9,10 +9,12 @@
 //! or submenu, and no leading, trailing or doubled separator.
 
 use super::event::MenuEvent;
-use crate::actions::{self, BINDINGS};
+use crate::actions;
 use crate::components::file_grid::label_read;
+use crate::components::keyed::keys_of;
 use crate::i18n;
 use crate::kit::prelude::*;
+use crate::t;
 use glint_model::location::Location;
 use glint_model::mosaic::Arrangement;
 use std::any::Any;
@@ -59,6 +61,17 @@ impl Node {
             items: items.into_iter().flatten().collect(),
         }
     }
+
+    /// The rows of a menu that are wanted least, under More. One that is alone there stands in its place.
+    #[must_use]
+    pub fn more(items: Vec<Option<Node>>) -> Option<Node> {
+        let mut items = visible_items(items.into_iter().flatten().collect());
+        if items.len() == 1 {
+            return items.pop();
+        }
+        let items = items.into_iter().map(Some).collect();
+        Some(Node::menu(t!("More"), IconName::Ellipsis, items))
+    }
 }
 
 /// What stands before the name of a submenu.
@@ -98,10 +111,11 @@ impl Head {
         i18n::join(&self.facts, i18n::Separator::Dot).into()
     }
 
-    /// The head with its folder, the one at `path`, in the color that the rows draw it in.
+    /// The head with its folder, the one at `path`, as the rows draw it.
     #[must_use]
-    pub(super) fn labeled(mut self, path: &Path, cx: &App) -> Self {
-        if let HeadPicture::Folder(label) = &mut self.picture {
+    pub(super) fn of_folder_at(mut self, path: &Path, cx: &App) -> Self {
+        if let HeadPicture::Folder { place, label } = &mut self.picture {
+            *place = Some(Location::from_path(path));
             *label = label_read(path, cx);
         }
         self
@@ -113,10 +127,23 @@ impl Head {
 pub enum HeadPicture {
     /// The file that is called as the head's title says.
     File,
-    /// A folder, in the color of its label if it has one.
-    Folder(Option<Hsla>),
+    /// A folder.
+    Folder {
+        /// Where it is, once that is known: it can have an icon of its own.
+        place: Option<Location>,
+        /// The color of its label, if it has one.
+        label: Option<Hsla>,
+    },
     /// Several items.
     Several,
+}
+
+impl HeadPicture {
+    /// A folder of which no more is known.
+    pub const FOLDER: Self = Self::Folder {
+        place: None,
+        label: None,
+    };
 }
 
 /// One thing worth pointing out in a menu's head: "In use by Word", "From github.com".
@@ -199,7 +226,7 @@ impl Entry {
         }
     }
 
-    /// A row that dispatches a workspace command; its key is the command's, from [`BINDINGS`].
+    /// A row that dispatches a workspace command; its key is the command's.
     #[must_use]
     pub fn command(label: SharedString, icon: IconName, command: Command) -> Entry {
         let mut entry = Entry::new(label, icon, Run::Command(command));
@@ -254,7 +281,7 @@ impl Entry {
         self
     }
 
-    /// Shows `text` as the key (for a row whose key isn't one of [`Command`]'s: "F7").
+    /// Shows `text` as the key: one that is the view's own, and no command's.
     #[must_use]
     pub fn hinted(mut self, text: &'static str) -> Entry {
         self.hint = Some(text.into());
@@ -263,8 +290,14 @@ impl Entry {
 
     /// Shows the key `command` has, for a row that does the same thing by other means.
     #[must_use]
-    pub fn hint_of(mut self, command: Command) -> Entry {
-        self.hint = command.hint();
+    pub fn hint_of(self, command: Command) -> Entry {
+        self.key_of(&*command.action())
+    }
+
+    /// Shows the key that runs `action`, for a row that does the same thing by other means and is none of [`Command`]'s.
+    #[must_use]
+    pub fn key_of(mut self, action: &dyn Action) -> Entry {
+        self.hint = keys_of(action);
         self
     }
 
@@ -435,6 +468,7 @@ pub enum Command {
     SendToFolder,
     ListView,
     GridView,
+    PhotosView,
     ColumnsView,
     ToggleHidden,
     TogglePreview,
@@ -468,6 +502,7 @@ impl Command {
             Command::SendToFolder => Box::new(actions::SendToFolder),
             Command::ListView => Box::new(actions::ListView),
             Command::GridView => Box::new(actions::GridView),
+            Command::PhotosView => Box::new(actions::PhotosView),
             Command::ColumnsView => Box::new(actions::ColumnsView),
             Command::ToggleHidden => Box::new(actions::ToggleHidden),
             Command::TogglePreview => Box::new(actions::TogglePreview),
@@ -476,52 +511,11 @@ impl Command {
         }
     }
 
-    /// The key bound to it, as text: what the menus show, so what is shown is what is bound
-    /// ([`BINDINGS`] is the one table). None for a command with no key.
+    /// The key that runs it, as the menus show it. None for a command with no key.
     #[must_use]
     pub fn hint(self) -> Option<SharedString> {
-        let action = self.action();
-        BINDINGS
-            .iter()
-            .find(|binding| action.partial_eq(&*(binding.action)()))
-            .map(|binding| key_text(binding.keys).into())
+        keys_of(&*self.action())
     }
-}
-
-/// A GPUI keystroke ("ctrl-shift-c") as menus word it ("Ctrl+Shift+C"; Delete is "Del", as File Explorer's menu has
-/// it).
-#[must_use]
-pub fn key_text(keys: &str) -> String {
-    let mut rest = keys;
-    let mut parts: Vec<String> = Vec::new();
-    // Modifiers come in any order in a binding; "ctrl--" is Ctrl and the minus key.
-    loop {
-        let mut found = false;
-        for (prefix, word) in [("ctrl-", "Ctrl"), ("alt-", "Alt"), ("shift-", "Shift"), ("cmd-", "Win")] {
-            if let Some(after) = rest.strip_prefix(prefix)
-                && !after.is_empty()
-            {
-                parts.push(word.to_string());
-                rest = after;
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            break;
-        }
-    }
-    parts.push(match rest {
-        "delete" => "Del".to_string(),
-        key => {
-            let mut chars = key.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => String::new(),
-            }
-        }
-    });
-    parts.join("+")
 }
 
 /// What Glint does itself, with the explorer and the app's services, when an item is chosen.
@@ -562,7 +556,7 @@ pub enum Task {
     /// Windows' "Continue": asks for access to a folder that is closed.
     GetAccess(Option<crate::explorer::TabId>),
     /// "Show more options": Windows' own menu for these paths, at the point the menu opened.
-    WindowsMenu { paths: Vec<PathBuf> },
+    WindowsMenu { paths: Arc<[PathBuf]> },
     /// A terminal in a folder.
     OpenTerminal(Location),
     /// Windows' "Open with" picker.
@@ -588,6 +582,8 @@ pub enum Task {
     SortBy(glint_model::entries::SortKey),
     /// Turns the list's order round to this one, keeping the column.
     SortOrder { desc: bool },
+    /// Puts the list's folders before its files, after them or among them.
+    FoldersAt(glint_model::entries::FoldersAt),
     /// Groups the list (Group by).
     GroupBy(glint_model::groups::GroupBy),
     /// Shows the grid with tiles of this size.
@@ -620,31 +616,32 @@ pub fn visible_items(items: Vec<Node>) -> Vec<Node> {
             node => Some(node),
         })
         .collect();
-    // A heading needs a real item under it.
-    let headed: Vec<Node> = kept
-        .iter()
-        .enumerate()
-        .filter(|(i, node)| {
-            !matches!(node, Node::Heading(_))
-                || kept
-                    .get(i + 1)
-                    .is_some_and(|next| !matches!(next, Node::Separator | Node::Heading(_)))
-        })
-        .map(|(_, node)| node.clone())
-        .collect();
+    // A heading needs a real item under it. The items are moved, here and below: a row can hold the path of every
+    // item selected, and a copy of the rows is a copy of all of them.
+    let mut headed: Vec<Node> = Vec::with_capacity(kept.len());
+    let mut rest = kept.into_iter().peekable();
+    while let Some(node) = rest.next() {
+        let item_under = rest
+            .peek()
+            .is_some_and(|next| !matches!(next, Node::Separator | Node::Heading(_)));
+        if !matches!(node, Node::Heading(_)) || item_under {
+            headed.push(node);
+        }
+    }
     // A line only between two items: not first, not after another line, a strip or the head, not before a heading,
     // and not last (lines left at the end by items that were dropped all go).
     let mut lined: Vec<Node> = Vec::with_capacity(headed.len());
-    for (i, node) in headed.iter().enumerate() {
+    let mut rest = headed.into_iter().peekable();
+    while let Some(node) = rest.next() {
         if matches!(node, Node::Separator)
             && (lined
                 .last()
                 .is_none_or(|before| matches!(before, Node::Separator | Node::Strip(_) | Node::Head(_)))
-                || matches!(headed.get(i + 1), Some(Node::Heading(_))))
+                || matches!(rest.peek(), Some(Node::Heading(_))))
         {
             continue;
         }
-        lined.push(node.clone());
+        lined.push(node);
     }
     while matches!(lined.last(), Some(Node::Separator)) {
         lined.pop();
@@ -697,17 +694,6 @@ mod tests {
                 Node::Swatches(entries) => format!("({})", entries.len()),
             })
             .collect()
-    }
-
-    #[test]
-    fn keys_read_the_way_menus_word_them() {
-        assert_eq!(key_text("ctrl-shift-c"), "Ctrl+Shift+C");
-        assert_eq!(key_text("delete"), "Del");
-        assert_eq!(key_text("f2"), "F2");
-        assert_eq!(key_text("alt-enter"), "Alt+Enter");
-        assert_eq!(key_text("ctrl--"), "Ctrl+-");
-        assert_eq!(key_text("ctrl-="), "Ctrl+=");
-        assert_eq!(key_text("space"), "Space");
     }
 
     #[test]

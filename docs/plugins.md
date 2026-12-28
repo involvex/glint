@@ -18,7 +18,7 @@ The marketplace is a list on GitHub Pages, and each version of a plugin is a fil
 
 **Make a plugin** in `Ctrl+K` asks for a name and what it begins with, and writes a small plugin that works. **Open the code** on its page opens it in your editor. Glint takes each change as soon as a file is saved, and says what is wrong with the file and the line. **Send it in…** looks at all of it as the marketplace does, and opens the form that brings it there.
 
-A plugin of your own is a folder in Glint's plugins folder: **Open its folder** on its page leads there. It is `%APPDATA%\com.shado.shadui-ripgrep\plugins`, or `data\plugins` in the folder of a portable Glint ([portable.md](portable.md)). A folder that you copy there is a plugin too.
+A plugin of your own is a folder in Glint's plugins folder: **Open its folder** on its page leads there. It is `%APPDATA%\com.shado.shadui-ripgrep\plugins`, `data\plugins` in the folder of a portable Glint ([portable.md](portable.md)), or `plugins` in the data folder that you chose ([data-folder.md](data-folder.md)). A folder that you copy there is a plugin too.
 
 ## What holds a plugin back
 
@@ -32,7 +32,7 @@ The code of a plugin runs in a process of its own, which can reach no file, no p
 -   **How Glint looks**: it can change that, and save themes.
 -   **Your own agent**: Claude Code, Gemini CLI or opencode can work on the plugin's page. That uses your account, and costs what it costs there. Glint starts an agent only after you have pressed something on the page, ten times at most for one press. The agent gets the tools of the page and none of its own: no files, no programs, nothing from the web. The plugin reads what it answers. An agent that you connect to the page yourself keeps its own tools. opencode's free models can't be used here, as they answer only while opencode has its own tools.
 
-What you agreed to is kept on this PC, or in the folder of a portable Glint. It isn't in the settings you export. When a plugin wants more later, Glint asks again. Passwords that a plugin keeps are in Windows Credential Manager, locked with your sign-in to Windows. Plugins don't run while Glint runs as administrator.
+What you agreed to is kept on this PC, or in the folder of a portable Glint. It isn't in the settings you export. When a plugin wants more later, Glint asks again. Passwords that a plugin keeps are in Windows Credential Manager, locked with your sign-in to Windows. Plugins don't run when you start Glint as administrator. Where User Account Control is off, all programs run as administrator, and plugins do run: Glint starts what they run with the rights of an ordinary program.
 
 ## A plugin without code
 
@@ -113,9 +113,11 @@ For whoever writes one, that means:
 -   **Write nothing into the plugin's folder.** A log or a cache there has Glint ask each time. Python puts a `__pycache__` beside the modules a script imports: start it with `-B`.
 -   **Keep it small.** A folder with more than 2,000 files and folders or 512 MB in it doesn't run. A Node tool is best made into one file, without its `node_modules`.
 -   **It can be a repository.** The `.git` in the plugin's folder isn't read. A folder in the plugins folder whose name starts with a dot is no plugin.
--   **It can be a link** to the folder you write it in. Uninstalling Glint with **Delete the application data** ticked takes only the link away.
+-   **It can be a link** to the folder you write it in. Uninstalling Glint without **Keep my Glint data** takes only the link away.
 
-What you allowed is kept on this PC, or in the folder of a portable Glint, which takes it along to another PC. It isn't in the settings you export. In a window from **Open in new window** it holds until that window closes. Plugins don't run while Glint runs as administrator, since what they start would be one too.
+What you allowed is kept on this PC, or in the folder of a portable Glint, which takes it along to another PC. It isn't in the settings you export. In a window from **Open in new window** it holds until that window closes.
+
+Plugins don't run when you start Glint as administrator, since what they start would be one too. Where User Account Control is off, all programs are, and plugins do run: what Glint starts for them gets the rights of an ordinary program. So it doesn't change what only administrators may, such as Program Files, and it can't ask Windows for more. That is no protection from one that means harm, as all your other programs are administrators there. Git would take a repository that belongs to the administrators for a stranger's then, so Glint tells it that it is yours.
 
 ## How plugins run
 

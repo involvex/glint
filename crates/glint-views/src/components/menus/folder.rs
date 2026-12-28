@@ -4,11 +4,11 @@
 //! change it is greyed out, as it is in a folder Windows keeps this account out of ([`FolderView::no_access`]),
 //! where Get access comes first and what needs to read the folder goes, unless the index listed it
 //! ([`FolderView::from_index`]). A server's list of shares is no folder on a disk: what needs one goes, and only the
-//! server adds to it.
+//! server adds to it. So is a phone, whose storages are its own, and what is on it.
 
 use super::data::MenuData;
 use super::event::MenuEvent;
-use super::item::{closed_note, open_in_menu, read_only_note, shared_note};
+use super::item::{closed_note, keeper_note, open_in_menu, read_only_note};
 use super::kinds::on_a_drive;
 use super::spec::{Command, Entry, Node, Task, separator, visible_items, when};
 use super::{NoCleanup, custom, plugins, quick, why_not_clean_up};
@@ -18,11 +18,12 @@ use crate::explorer::{NoAccess, Tab, TabId};
 use crate::kit::prelude::*;
 use crate::{i18n, notices, t};
 use glint_model::custom::Menu;
-use glint_model::entries::{InArchive, Sort, SortKey};
+use glint_model::entries::{FoldersAt, InArchive, Sort, SortKey};
 use glint_model::format::plural_sentence;
 use glint_model::grid::{TILE_SIZES, TileSize};
 use glint_model::groups::{GROUP_BYS, GroupBy};
 use glint_model::location::Location;
+use glint_model::paths::Keeper;
 use glint_model::sidebar::{SidebarPart, SidebarSection};
 use glint_model::store::ViewMode;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,8 @@ pub struct FolderView {
 pub struct Look {
     pub view: ViewMode,
     pub sort: Sort,
+    /// Where the folders are among the files. None where there are never any.
+    pub folders_at: Option<FoldersAt>,
     pub group: GroupBy,
     pub hidden: bool,
     pub preview: bool,
@@ -67,6 +70,7 @@ impl Default for Look {
                 key: SortKey::Name,
                 desc: false,
             },
+            folders_at: Some(FoldersAt::First),
             group: GroupBy::None,
             hidden: false,
             preview: true,
@@ -138,8 +142,8 @@ struct Facts<'a> {
     /// Windows keeps this account out of the folder (the open one).
     shut: Option<Shut>,
     in_archive: bool,
-    /// The server whose shared folders it lists.
-    server: Option<&'a str>,
+    /// Who alone changes the list of folders that it is: the server that shares them, or the phone whose storages they are.
+    keeper: Option<Keeper<'a>>,
 }
 
 /// What is known of a folder Windows keeps this account out of.
@@ -178,7 +182,7 @@ impl<'a> Facts<'a> {
             archive,
             shut,
             in_archive,
-            server: place.server(),
+            keeper: place.keeper(),
         }
     }
 
@@ -198,10 +202,10 @@ impl<'a> Facts<'a> {
         self.shut.is_some_and(|shut| shut.can_get)
     }
 
-    /// The folder can be read as one on a disk: it isn't a place such as Recent and the Gallery, in an archive or a
-    /// server's list of shares, and Windows lets the account in.
+    /// The folder can be read as one on a disk: it isn't a place such as Recent and the Gallery, in an archive, on a phone or
+    /// a server's list of shares, and Windows lets the account in.
     fn reads(&self) -> bool {
-        self.is_folder() && self.can_search() && !self.place.is_shell()
+        self.is_folder() && self.can_search()
     }
 
     /// Whether there is a folder that something can be put in, and that has a path.
@@ -210,18 +214,19 @@ impl<'a> Facts<'a> {
     }
 
     fn can_search(&self) -> bool {
-        !self.in_archive && !self.is_shut() && self.server.is_none()
+        !self.in_archive && !self.is_shut() && !self.place.is_on_device() && self.keeper.is_none()
     }
 
     /// Why nothing is put in the folder: the first cause that holds (inside an archive, a folder Windows keeps closed,
-    /// a server's list of shares, a search's results shown). None when it takes what is put in it.
+    /// a server's list of shares or a phone's of its storages, a search's results shown). None when it takes what is put in
+    /// it.
     fn why_not(&self) -> Option<SharedString> {
         if self.in_archive {
             Some(t!("Nothing changes inside an archive"))
         } else if self.is_shut() {
             Some(why_shut())
-        } else if let Some(server) = self.server {
-            Some(notices::on_server_only(server))
+        } else if let Some(keeper) = self.keeper {
+            Some(notices::kept_by(keeper))
         } else if self.find {
             Some(why_find())
         } else {
@@ -271,14 +276,13 @@ pub fn folder_menu(place: &Location, current: bool, c: &FolderCtx) -> Vec<Node> 
     // How the folder is shown, sorted and grouped: the dock's and the header's choices, by the same actions.
     if let Some(look) = &look {
         m.push(Some(view_menu(look)));
-        m.push(Some(sort_menu(look.sort)));
+        m.push(Some(sort_menu(look)));
         m.push(Some(group_menu(look.group)));
         m.push(Some(separator()));
     }
     f.place_rows(&mut m);
 
-    let more = f.more_rows();
-    m.push(Some(Node::menu(t!("More"), IconName::Ellipsis, more)));
+    m.push(Node::more(f.more_rows()));
     m.push(Some(separator()));
     f.end_rows(&mut m);
     visible_items(m.into_iter().flatten().collect())
@@ -398,7 +402,9 @@ fn recycle_bin_menu(place: &Location, current: bool, c: &FolderCtx, view: Option
             Entry::ask(
                 label.clone(),
                 IconName::RotateCcw,
-                MenuEvent::Restore { paths: paths.clone() },
+                MenuEvent::Restore {
+                    paths: paths.as_slice().into(),
+                },
             )
             .node()
         }),
@@ -495,7 +501,8 @@ impl Facts<'_> {
         } = *self;
         let (pinned, unlisted, can_get) = (self.pinned(), self.unlisted(), self.can_get());
         let (takes, why_not) = (current && self.is_folder(), self.why_not());
-        let new_menu = when(takes, || Node::Menu {
+        // A phone takes an empty folder, and no file that an app makes.
+        let new_menu = when(takes && !place.is_on_device(), || Node::Menu {
             label: t!("New"),
             icon: Some(IconName::FilePlus.into()),
             disabled: why_not.is_some(),
@@ -555,7 +562,7 @@ impl Facts<'_> {
             current,
             c,
             find,
-            server,
+            keeper,
             ..
         } = *self;
         let (unlisted, reads) = (self.unlisted(), self.reads());
@@ -588,16 +595,14 @@ impl Facts<'_> {
                 },
             ))
         }));
-        m.push(when(
-            current && self.is_folder() && server.is_none() && !self.place.is_shell(),
-            || {
-                let why = if unlisted { why_shut() } else { why_find() };
-                Node::Item(
-                    Entry::ask(t!("Folder sizes"), IconName::HardDrive, MenuEvent::FolderSizes)
-                        .disabled_because(find || unlisted, Some(&why)),
-                )
-            },
-        ));
+        let has_sizes = current && self.is_folder() && keeper.is_none() && !place.is_on_device();
+        m.push(when(has_sizes, || {
+            let why = if unlisted { why_shut() } else { why_find() };
+            Node::Item(
+                Entry::ask(t!("Folder sizes"), IconName::HardDrive, MenuEvent::FolderSizes)
+                    .disabled_because(find || unlisted, Some(&why)),
+            )
+        }));
         m.push(Some(self.clean_up_row()));
         m.push(Some(separator()));
     }
@@ -632,6 +637,8 @@ impl Facts<'_> {
             ..
         } = *self;
         let (reads, why_not) = (self.reads(), self.why_not());
+        // Neither the queue nor a link reaches a phone.
+        let is_there = self.is_folder() && !place.is_on_device();
         let mut more: Vec<Option<Node>> = vec![
             Some(
                 match &archive {
@@ -658,7 +665,7 @@ impl Facts<'_> {
             open_in_menu(Path::new(&*place.os_text()), &c.data)
         }));
         more.push(Some(separator()));
-        more.push(when(current && self.is_folder(), || {
+        more.push(when(current && is_there, || {
             Node::Item(
                 Entry::ask(
                     t!("Paste with the copy queue"),
@@ -670,7 +677,7 @@ impl Facts<'_> {
                 .disabled_because(why_not.is_some(), why_not.as_ref()),
             )
         }));
-        more.push(when(self.is_folder() && c.files_on_clipboard, || {
+        more.push(when(is_there && c.files_on_clipboard, || {
             Node::Item(
                 Entry::ask(
                     t!("Paste as link"),
@@ -742,10 +749,11 @@ impl Facts<'_> {
             current,
             view,
             ref archive,
-            server,
+            keeper,
             ..
         } = *self;
-        m.push(when(self.is_folder() && server.is_none(), || {
+        let is_server = matches!(keeper, Some(Keeper::Server(_)));
+        m.push(when(self.is_folder() && !is_server, || {
             if let Some(archive) = archive {
                 Entry::task(
                     t!("Archive properties"),
@@ -768,7 +776,7 @@ impl Facts<'_> {
             .node()
         }));
         let from_index = view.is_some_and(|v| v.from_index);
-        if archive.is_some() || from_index || server.is_some() {
+        if archive.is_some() || from_index || keeper.is_some() {
             m.push(Some(separator()));
         }
         if archive.is_some() {
@@ -777,8 +785,8 @@ impl Facts<'_> {
         if from_index {
             m.push(Some(closed_note()));
         }
-        if let Some(server) = server {
-            m.push(Some(shared_note(server)));
+        if let Some(keeper) = keeper {
+            m.push(Some(keeper_note(keeper)));
         }
     }
 }
@@ -790,14 +798,15 @@ fn view_menu(look: &Look) -> Node {
         entry.icon = None;
         Some(Node::Item(entry))
     };
-    let grid = look.view == ViewMode::Grid;
-    let mut items: Vec<Option<Node>> = vec![
-        choice(t!("List"), Command::ListView, look.view == ViewMode::List),
-        choice(t!("Grid, with thumbnails"), Command::GridView, grid),
-        choice(t!("Columns"), Command::ColumnsView, look.view == ViewMode::Columns),
+    let views = [
+        (t!("List"), Command::ListView, ViewMode::List),
+        (t!("Grid, with thumbnails"), Command::GridView, ViewMode::Grid),
+        (t!("Photos"), Command::PhotosView, ViewMode::Photos),
+        (t!("Columns"), Command::ColumnsView, ViewMode::Columns),
     ];
-    // Tile sizes are for the grid.
-    if grid {
+    let views = views.map(|(label, command, view)| choice(label, command, look.view == view));
+    let mut items: Vec<Option<Node>> = views.into();
+    if look.view.is_tiles() {
         items.push(Some(Node::Heading(t!("Tile size"))));
         items.push(Some(Node::Item(Entry::command(
             t!("Larger tiles"),
@@ -826,8 +835,14 @@ fn view_menu(look: &Look) -> Node {
     Node::menu(t!("View"), IconName::LayoutGrid, items)
 }
 
-/// Sort by: the columns the list's header sorts by, then which way.
-fn sort_menu(sort: Sort) -> Node {
+/// Sort by: the columns the list's header sorts by, which way, then where the folders are.
+fn sort_menu(look: &Look) -> Node {
+    let sort = look.sort;
+    let choice = |label: SharedString, task: Task, on: bool| {
+        let mut entry = Entry::task(label, IconName::Check, task).checked(on);
+        entry.icon = None;
+        Some(Node::Item(entry))
+    };
     let mut items: Vec<Option<Node>> = Vec::new();
     for (key, label) in [
         (SortKey::Name, t!("Name")),
@@ -836,15 +851,17 @@ fn sort_menu(sort: Sort) -> Node {
         (SortKey::Size, t!("Size")),
         (SortKey::Taken, t!("Date taken")),
     ] {
-        let mut entry = Entry::task(label, IconName::Check, Task::SortBy(key)).checked(sort.key == key);
-        entry.icon = None;
-        items.push(Some(Node::Item(entry)));
+        items.push(choice(label, Task::SortBy(key), sort.key == key));
     }
     items.push(Some(separator()));
     for (desc, label) in [(false, t!("Ascending")), (true, t!("Descending"))] {
-        let mut entry = Entry::task(label, IconName::Check, Task::SortOrder { desc }).checked(sort.desc == desc);
-        entry.icon = None;
-        items.push(Some(Node::Item(entry)));
+        items.push(choice(label, Task::SortOrder { desc }, sort.desc == desc));
+    }
+    if let Some(now) = look.folders_at {
+        items.push(Some(separator()));
+        for at in FoldersAt::ALL {
+            items.push(choice(i18n::translate(at.label()), Task::FoldersAt(at), at == now));
+        }
     }
     Node::menu(t!("Sort by"), IconName::ArrowUpDown, items)
 }

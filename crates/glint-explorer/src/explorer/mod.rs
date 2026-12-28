@@ -74,6 +74,7 @@
 //! | `requested.rs` | folders a later launch hands over |
 //! | `archive_types.rs` | archives' types: [`CompressFormat`], [`Staged`], [`Doing`], [`ArchiveNotice`]… |
 //! | `archive.rs` | compress, extract here, copy out, drag out, open from an archive, mount, previous versions |
+//! | `passwords.rs` | the passwords of archives: when Glint forgets them, and what is on screen then |
 //! | `ops_types.rs` | file operations' types: [`FileOp`], [`OpNotice`], [`Ask`], [`Failing`]… |
 //! | `ops.rs` | copy, move, delete, drops, the busy toast |
 //! | `gone.rs` | what a move or a delete took, out of the lists at once, and back in with Undo |
@@ -111,6 +112,7 @@ mod create;
 mod errors;
 mod find;
 mod find_types;
+mod folder_icons;
 mod freeze;
 mod gone;
 mod history;
@@ -127,6 +129,7 @@ mod ops;
 mod ops_state;
 mod ops_types;
 mod pages;
+mod passwords;
 mod plan;
 mod queue;
 mod recycle;
@@ -161,6 +164,8 @@ mod choose_tests;
 mod compare_tests;
 #[cfg(test)]
 mod core_source_tests;
+#[cfg(test)]
+mod device_tests;
 /// A fake disk for tests: views' tests use it too (`crate::explorer::fake::{FakeDisk, file, folder}`).
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -189,7 +194,7 @@ mod ops_tests;
 #[cfg(test)]
 mod pages_tests;
 #[cfg(test)]
-mod phone_tests;
+mod passwords_tests;
 #[cfg(test)]
 mod sets_tests;
 #[cfg(test)]
@@ -213,6 +218,7 @@ pub use core_source::CoreSource;
 pub use find_types::{FindEngine, FindNotice, Wider};
 #[cfg(any(test, feature = "test-support"))]
 pub use find_types::{Found, SearchIndex};
+pub use folder_icons::Reach;
 pub use freeze::FrozenInfo;
 pub use history::Visit;
 pub use memory::Memory;
@@ -223,6 +229,7 @@ pub use nav::{Opening, Refresh};
 pub use open::{OPENED_UNASKED, is_disk_image};
 pub use ops::{droppable, is_bin};
 pub use ops_types::*;
+pub use passwords::KEPT_FOR;
 pub use plan::{Plan, PlanDone};
 pub use rows::{HitLine, Line, RowCells, RowFileMarks, RowFileMedia, Rows};
 pub use rows::{RowSpec, build_rows};

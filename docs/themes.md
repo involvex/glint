@@ -25,7 +25,7 @@ Only what isn't the default is written, so a file says what somebody chose and n
 - **`light` and `dark`** are two `Palette`s, one for each mode. A palette's grounds (`window`, `title`, `sidebar`, `head`, `toolbar`, `preview`, `accent`, `selection`, `glow`) are `Fill`s: `#1b2430`, or `#1b2430 to #402040 at 90`. The others are plain colors: `sheet` is the paper the files are on, `card` is what stands out from it, and `panel` is what floats over the window.
 - **Choices** are enums made with `choice!` (corners, density, tabs, sheet, icons, rows, tiles, scene, weather…). The macro gives each its word in the file, its name on screen and its default.
 - **`stickers`** (`style/sticker.rs`): up to 24. Each has a `Motif` (a Lucide sign, an emoji, a few words, one of Glint's drawings, `art:cat-sleeping`, or one of the theme's own, `own:moon`), which layer it is on (behind everything, under the files, on the folder's head, on that and out over its top, in the sidebar, on top), which of nine places it keeps to, an offset, a size, a turn and a color. It can move (`Moves`: it floats, drifts, glows or passes by), say that it is never seen in a mirror (`mirrors: false`, for one with letters in it), and how wide the part it is on has to be for it to be there (`room`). At the top or the foot of the sidebar it can have its place for itself (`keepsClear`): the rows there begin under it or end over it, and where it would take more than a third of a low sidebar, it isn't there (`kept_clear`).
-- **`drawings`** (`style/drawings.rs`): up to 64 SVG drawings by name. Some names take the place of something Glint draws: `scene`, `pattern`, `head` (behind the folder's name; it is as high as the head and kept at its end, so it is drawn about 20 times as wide as it is high), `folder`, `folder-music`, `file-code`, `place-home`… Any other is for stickers and the emblem. Each can have a version for one mode alone, which is there in that mode in place of the one for both: `scene-dark`, `folder-light`, `moon-dark` (`Drawings::in_mode`).
+- **`drawings`** (`style/drawings.rs`): up to 64 SVG drawings by name. Some names take the place of something Glint draws: `scene`, `pattern`, `head` (behind the folder's name; it is as high as the head and kept at its end, so it is drawn about 20 times as wide as it is high), `folder`, `folder-music`, `file-code`, `place-home`… Any other is for stickers and the emblem. Each can have a version for one mode alone, which is there in that mode in place of the one for both: `scene-dark`, `folder-light`, `moon-dark` (`Drawings::in_mode`). The buttons at the sidebar's foot (`place-plugins`, `place-themes`, `place-settings`) have no names beside them, so a picture has to say which is which: a theme without these three has them drawn as its `place` with their signs, and as Glint's own where that has no `mark` or one smaller than two fifths of the drawing (`sidebar/foot.rs`).
 
 A color can be named by what it is for (`Role`: accent, text, folder…), so that a sticker or a drawing goes with whatever colors the theme has.
 
@@ -105,7 +105,9 @@ Two more things are there for every plugin: `"beside": true` has a page stand be
 
 `glint_core::themes` asks `https://shadijhade.github.io/glint-themes/index.json` for the list, and only when somebody opens the gallery. The last list is kept on the PC, so the gallery is there at once and without a connection. The list has every theme in it, so looking at one and trying it on need no other request. A theme whose drawings are large is listed without them (`partial`), and these come from `whole/` beside the list once it is looked at. **Keep it** downloads the theme's file from the repository's release, because GitHub counts those downloads; the repository's own workflow reads the counts and writes them into the list. Looking and trying count as nothing. Glint sends nothing about the person or the PC.
 
-**Share** copies the theme and opens GitHub's page for a new file, `themes/<name>.json`, in the repository. The rest is a pull request in the person's own name, checked by the repository's workflow.
+**Submit to the gallery** is for people who have the Theme Studio (`dialogs/submit_theme.rs`). It sends the theme's file, which has all of its drawings in it, to a server that opens a pull request with it (`glint_core::themes::offer`), so nobody needs an account at GitHub. The server is the folder `server` of the repository, and looks at a theme as the repository's workflow does. Beside the theme it gets a key that Glint made up for this and nothing else, and it writes that down nowhere. Whoever sends a theme with the same name and the same key again changes the one that waits, or proposes a new version of the one that was taken in. `ThemeMemory` keeps the key, and the number of the pull request that each theme is in.
+
+**Share** is there without the Studio, and the dialog offers it too when the server takes nothing. It copies the theme and opens GitHub's page for a new file, `themes/<name>.json`, in the repository. The rest is a pull request in the person's own name.
 
 To work on this without the internet, build the repository's site and point a debug build at it:
 
@@ -113,6 +115,8 @@ To work on this without the internet, build the repository's site and point a de
 node scripts/build.mjs --local; python -m http.server 8137 --directory dist
 $env:GLINT_THEMES = "http://127.0.0.1:8137"; .\Glint.exe
 ```
+
+`GLINT_THEMES_SERVER` does the same for the server that takes themes. `tests/pulls.mjs` in the repository has a GitHub for it that is made up.
 
 ## Adding an option
 
@@ -122,6 +126,6 @@ $env:GLINT_THEMES = "http://127.0.0.1:8137"; .\Glint.exe
 4. If it changes the shape of the window, draw it in the pictures of it (`components/miniature/`), so that the gallery shows it. What a theme changes is told by the same `Knob`s; a new section of them is named in `theme_gallery/changes.rs`.
 5. Let the theme maker use it where it suits a family (`style/make/cuts.rs`).
 6. In `glint-themes`, describe it in `scripts/format.mjs` and run `node scripts/describe.mjs`, which writes the schema and the tables of `OPTIONS.md` again. With `GLINT_SOURCE` set to this folder, a test there fails while the two differ.
-7. Look at it in the dark and the light theme, in Arabic, in a narrow window, with a compact and a roomy density, and with a theme that has gradients and a scene.
+7. Look at it in the dark and the light theme (**Settings → Appearance → Theme switch in the title bar** has a button for that), in Arabic, in a narrow window, with a compact and a roomy density, and with a theme that has gradients and a scene.
 
 An option can be added at any time. A word of a theme's file is never renamed or removed, because themes that people made use it.

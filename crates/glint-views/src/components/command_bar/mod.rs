@@ -19,14 +19,15 @@ mod tests;
 mod tests_paste;
 
 pub use facts::{Facts, Fold, Folding, Pair, compare_pair};
-pub use menus::{Pick, keyed, keyed_with, keys_of};
+pub use menus::Pick;
 
 use crate::actions;
 use crate::components::basket_drawer::{BasketDrawer, BasketDrawerEvent};
+use crate::components::keyed::keyed;
 use crate::components::menus::{
     MenuEvent, MenuViewEvent, Node, OpenMenu, Opens, Run, Task as MenuTask, quick, visible_items,
 };
-use crate::components::shown::{choose_view, cover};
+use crate::components::shown::{choose_tiles, choose_view, cover};
 use crate::components::{disk_usage, time_machine};
 use crate::dialogs::action_run::CoreError;
 use crate::explorer::{self, Explorer, JobKind};
@@ -36,7 +37,7 @@ use crate::kit::prelude::*;
 use crate::platform::dragdrop::{Answer, Under};
 use crate::theme::glass::{OnPane as _, Pane};
 use crate::theme::{self, Region, Tokens};
-use crate::{aware, i18n, state, t};
+use crate::{aware, i18n, notices, state, t};
 use glint_model::aware::Clip;
 use glint_model::format::now_ms;
 use glint_model::grid::TileSize;
@@ -165,6 +166,8 @@ pub struct CommandBar {
     overhead: f32,
     /// The island was held to a width in the last frame.
     was_pinned: bool,
+    /// Draws the bar again once the window is resized no longer (see [`Self::settle_after_a_resize`]).
+    settling: Option<Task<()>>,
     /// Where the buttons that open menus were painted, by name.
     anchors: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// Folder sizes are being measured (the window says so).
@@ -247,6 +250,7 @@ impl CommandBar {
             ease: Ease::default(),
             overhead: ISLAND_OWN + ISLAND_BORDER / 16.,
             was_pinned: false,
+            settling: None,
             anchors: Rc::new(RefCell::new(HashMap::new())),
             sizing: false,
             grip: place::Grip::default(),
@@ -298,6 +302,26 @@ impl CommandBar {
             self.side_room = rems;
             cx.notify();
         }
+    }
+
+    /// Draws the bar once more when a resize is over. Left to its content the island is a hair narrower than it is
+    /// held at, and it was held again in the next frame that anything drew: after a start that was the pointer's
+    /// first move over the window.
+    fn settle_after_a_resize(&mut self, cx: &mut Context<Self>) {
+        if self.settling.is_some() || cx.reduce_motion() {
+            return;
+        }
+        let Some(wait) = self.ease.snaps_for(Instant::now()) else {
+            return;
+        };
+        self.settling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.settling = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// What the last paint measured, in pixels: the width of the island's place (the dock) and of the island
@@ -375,7 +399,7 @@ impl CommandBar {
             f.access.closed,
             f.access.bin,
             f.whole_archive.is_some(),
-            &f.server,
+            f.keeper().map(notices::list_of),
             self.sizing,
             i18n::language(),
             saturating_u32(f32::from(window.rem_size()) * 10.),
@@ -388,7 +412,7 @@ impl CommandBar {
             f.shows.find,
             f.folder.has_folders,
             f.folder.can_flat || f.shows.flat,
-            f.view == Some(ViewMode::Grid),
+            f.view.is_some_and(ViewMode::is_tiles),
             f.shows.mapped,
             f.panes.other,
             f.can_view(),
@@ -416,12 +440,6 @@ impl CommandBar {
         self.explorer.read(cx).zoomed_size(steps, None, cx)
     }
 
-    /// A tile size for the active tab, shown as a grid.
-    fn choose_tiles(&self, size: TileSize, cx: &mut App) {
-        self.explorer.update(cx, |e, cx| e.set_tile_size(size, None, cx));
-        choose_view(ViewMode::Grid, cx);
-    }
-
     /// Highlight the differences between the two panes, or stop (the explorer computes the comparison).
     fn toggle_compare_panes(&self, cx: &mut App) {
         self.explorer.update(cx, Explorer::toggle_compare_panes);
@@ -446,9 +464,9 @@ impl CommandBar {
             Pick::Dual => action(Box::new(actions::DualPane), self, window, cx),
             Pick::ComparePanes => self.toggle_compare_panes(cx),
             Pick::View(view) => choose_view(view, cx),
-            Pick::Tiles(size) => self.choose_tiles(size, cx),
-            Pick::Larger => self.choose_tiles(self.zoomed_size(1, cx), cx),
-            Pick::Smaller => self.choose_tiles(self.zoomed_size(-1, cx), cx),
+            Pick::Tiles(size) => choose_tiles(size, cx),
+            Pick::Larger => choose_tiles(self.zoomed_size(1, cx), cx),
+            Pick::Smaller => choose_tiles(self.zoomed_size(-1, cx), cx),
             Pick::Palette => action(Box::new(actions::CommandPalette), self, window, cx),
             Pick::DiskUsage => action(Box::new(actions::DiskUsage), self, window, cx),
             Pick::FolderSizes => {
@@ -475,7 +493,7 @@ impl CommandBar {
     /// A terminal window in the folder shown ("Open in Terminal"), telling the person if it can't.
     fn open_terminal(&self, folder: Location, window: &mut Window, cx: &mut Context<Self>) {
         let opening = (self.sources.terminal)(folder);
-        crate::notices::report(t!("Couldn't open a terminal"), opening, window, cx);
+        notices::report(t!("Couldn't open a terminal"), opening, window, cx);
     }
 
     /// Shows `nodes` over the button `by`, taking the keyboard.
@@ -657,8 +675,11 @@ impl CommandBar {
         }
         if self.explorer.read(cx).basket().is_empty() {
             window.push_notification(
-                Notification::info(t!("Ctrl+Shift+B puts the selection in it, from any folder."))
-                    .title(t!("The basket is empty")),
+                Notification::info(keyed(
+                    "{0} puts the selection in it, from any folder.",
+                    &[&actions::AddToBasket],
+                ))
+                .title(t!("The basket is empty")),
                 cx,
             );
             return;
@@ -884,9 +905,7 @@ impl Ease {
             self.dock = dock;
             self.dock_moved = Some(now);
         }
-        let resizing = self
-            .dock_moved
-            .is_some_and(|at| now.saturating_duration_since(at) < RESIZING);
+        let resizing = self.snaps_for(now).is_some();
         let cur = self.current(now);
         let Some(n) = natural else {
             return cur;
@@ -907,6 +926,12 @@ impl Ease {
             self.shown = Some(to);
         }
         self.current(now)
+    }
+
+    /// How long the window is still taken to be resized: until then the island is left to its content.
+    fn snaps_for(&self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.dock_moved?);
+        RESIZING.checked_sub(since).filter(|left| !left.is_zero())
     }
 
     /// A move is in flight (another frame is needed).
@@ -1099,6 +1124,7 @@ impl Render for CommandBar {
         if self.ease.moving() {
             window.request_animation_frame();
         }
+        self.settle_after_a_resize(cx);
 
         let (left, starts) = self.left_group(fold, &t, cx);
         let right = self.right_group(fold, &t, cx);

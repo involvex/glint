@@ -659,6 +659,25 @@ fn a_ranked_search_keeps_the_best_of_what_every_task_found() {
 }
 
 #[test]
+fn says_whether_a_file_is_there_unless_a_link_may_lead_to_it() {
+    let mut tree = sample();
+    let mut link = dir(1, &[(21, "link")]);
+    link.attrs = super::FILE_ATTRIBUTE_REPARSE_POINT;
+    tree.set_record(60, &link);
+    for (path, there) in [
+        ("users/ME/A.txt", Some(true)),
+        ("Users/me/b.txt", Some(false)),
+        ("Users/nobody/a.txt", Some(false)),
+        ("Users/me/docs", Some(false)),
+        ("", Some(false)),
+        ("Users/me/link/a.txt", None),
+        ("Users/me/link/deep/a.txt", None),
+    ] {
+        assert_eq!(tree.has_file(path.as_bytes()), there, "{path}");
+    }
+}
+
+#[test]
 fn resolves_paths_and_lists_folder_sizes() {
     let tree = sample();
     assert_eq!(tree.resolve(r"users\ME\Docs"), Some(23));
@@ -957,4 +976,32 @@ fn random_changes_keep_totals_exact() {
     tree.compact();
     assert!(tree.names.len() < arena);
     assert_eq!(find(&tree, "*", ROOT, true, &[]), before);
+}
+
+#[test]
+fn a_search_finds_an_i_with_or_without_its_dot_but_a_path_names_one_folder() {
+    let mut tree = sample();
+    tree.set_record(50, &dir(1, &[(21, "İstanbul")]));
+    tree.set_record(51, &file(1, &[(50, "IŞIK.txt")]));
+    assert_eq!(find(&tree, "istanbul", ROOT, false, &[]), [r"Users\me\İstanbul"]);
+    assert_eq!(find(&tree, "ışık", ROOT, false, &[]), [r"Users\me\İstanbul\IŞIK.txt"]);
+    assert_eq!(
+        find(&tree, r"istanbul\ışık", ROOT, false, &[]),
+        [r"Users\me\İstanbul\IŞIK.txt"]
+    );
+    // To Windows İ, ı and i are three letters, so these are three folders.
+    assert_eq!(tree.resolve(r"users\me\İSTANBUL"), Some(50));
+    assert_eq!(tree.resolve(r"users\me\istanbul"), None);
+    tree.set_record(52, &dir(1, &[(21, "ıstanbul")]));
+    tree.set_record(53, &dir(1, &[(21, "istanbul")]));
+    assert_eq!(tree.resolve(r"users\me\İSTANBUL"), Some(50));
+    assert_eq!(tree.resolve(r"users\me\ıSTANBUL"), Some(52));
+    assert_eq!(tree.resolve(r"users\me\ISTANBUL"), Some(53));
+    // An exclusion names one of them, too.
+    tree.set_record(54, &file(1, &[(52, "x.log")]));
+    tree.set_record(55, &file(1, &[(53, "y.log")]));
+    assert_eq!(
+        find(&tree, "*.log", ROOT, false, &["istanbul"]),
+        [r"Users\me\ıstanbul\x.log"]
+    );
 }

@@ -373,11 +373,14 @@ mod tests {
                 nearly_full: false,
             },
             Emblem::Removable { nearly_full: false },
+            Emblem::Phone { nearly_full: false },
             Emblem::Network,
             Emblem::Disc,
             Emblem::Wsl,
             Emblem::Cloud,
             Emblem::RecycleBin,
+            Emblem::Plugins,
+            Emblem::Themes,
             Emblem::Settings,
         ];
         let of_kinds = kinds.into_iter().filter_map(kind_mark);

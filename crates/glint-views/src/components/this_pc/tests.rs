@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::drops::dispatch;
-use crate::explorer::fake::{FakeDisk, file, path_with_unit};
+use crate::explorer::fake::{FakeDisk, file, folder, path_with_unit};
 use crate::explorer::{Explorer, FileOp, KnownFolder, KnownId};
 use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent};
 use crate::state;
@@ -193,27 +193,44 @@ fn folders_and_drives_are_named_buttons_and_the_totals_add_up(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn a_portable_device_is_a_tile_that_opens_the_phone(cx: &mut TestAppContext) {
+fn a_phone_is_a_tile_that_opens_and_says_what_it_is(cx: &mut TestAppContext) {
     let _guard = testing::lock();
-    let (mut visual, _view, explorer, disk) = setup(cx, standard_drives(), false);
-    let phone = glint_model::shell_path::identity(
-        r"\\?\usb#vid_2717&pid_ff48#serial#{6ac27878-a6fa-4155-ba85-f98f491d4f33}",
-        &["POCO X8 Pro Max"],
-    );
-    disk.set_phones(vec![Phone {
-        path: phone.clone(),
-        name: "POCO X8 Pro Max".into(),
-        total: 64,
-        free: 32,
-    }]);
-    disk.folder(&phone, vec![]);
-    visual.update(|_, cx| explorer.update(cx, |e, cx| e.refresh_drives(cx).detach()));
-    settle(&mut visual);
-    frame(&mut visual);
-    assert_eq!(role_of(&mut visual, "POCO X8 Pro Max"), Some(Role::Button));
-    // Two known folders, then three drives, then the phone.
-    click(&mut visual, ("this-pc-drive", 5usize));
+    let phone = r"shell:Devices\Pixel 8";
+    let drives = vec![
+        drive("C:\\", "", DriveKind::Fixed, "NTFS", 500, 200),
+        drive(phone, "Pixel 8", DriveKind::Device, "", 0, 0),
+    ];
+    let (mut visual, view, explorer, disk) = setup(cx, drives, false);
+    disk.folder(phone, vec![folder(phone, "Storage")]);
+    assert_eq!(role_of(&mut visual, "Pixel 8"), Some(Role::Button));
+    view.read_with(&visual, |view, _| {
+        let tile = view.drives.last().expect("the phone is the last one");
+        assert_eq!(tile.subtitle, "Portable device");
+    });
+    click(&mut visual, ("this-pc-drive", 3usize));
     assert_eq!(path(&mut visual, &explorer), phone);
+}
+
+#[gpui_kit::test]
+fn a_drives_bar_has_the_themes_color_for_it_and_is_red_on_one_nearly_full(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let drives = vec![
+        drive("C:\\", "", DriveKind::Fixed, "NTFS", 500, 200),
+        drive("E:\\", "", DriveKind::Fixed, "NTFS", 500, 10),
+    ];
+    let (mut visual, ..) = setup(cx, drives, false);
+    let (accent, red) = visual.update(|_, cx| {
+        let t = theme::tokens(cx);
+        (t.primary, t.destructive)
+    });
+    // The two folders come before the drives.
+    let fills = |visual: &mut VisualTestContext| [2usize, 3].map(|ix| testing::fills_in(visual, ("this-pc-drive", ix)));
+    let [roomy, full] = fills(&mut visual);
+    assert!(roomy.contains(&accent) && full.contains(&red), "{roomy:?} {full:?}");
+    let own = testing::color_drive_bars(&mut visual);
+    let [roomy, full] = fills(&mut visual);
+    assert!(roomy.contains(&own) && !roomy.contains(&accent), "{roomy:?}");
+    assert!(full.contains(&red) && !full.contains(&own), "{full:?}");
 }
 
 #[gpui_kit::test]
@@ -505,6 +522,17 @@ fn an_arabic_drive_name_is_drawn_and_the_arrows_mirror(cx: &mut TestAppContext) 
     press(&mut visual, "enter");
     assert_eq!(path(&mut visual, &explorer), DOWNLOADS);
     testing::set_rtl(false);
+}
+
+/// Issue #140.
+#[gpui_kit::test]
+fn a_known_folder_has_the_icon_that_a_person_chose_for_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _view, explorer, disk) = setup(cx, standard_drives(), false);
+    assert!(!testing::has_given_icon(&mut visual));
+    testing::give_icon(&disk, DOWNLOADS);
+    explorer.update(&mut visual, Explorer::look_again);
+    testing::settle(&mut visual, "its icon", testing::has_given_icon);
 }
 
 #[gpui_kit::test]

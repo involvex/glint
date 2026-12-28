@@ -7,8 +7,8 @@ mod files;
 mod groups;
 
 use super::select::Shown;
-use crate::actions::{self, Binding};
-use crate::components::menus::{MenuEvent, key_text};
+use crate::components::keyed::keys_of;
+use crate::components::menus::MenuEvent;
 use crate::components::settings::pages;
 use crate::explorer::{Drive, EarlierStep, JobKind, KnownId, TabId, UndoId, UndoWhat, droppable};
 use crate::kit::prelude::*;
@@ -16,7 +16,7 @@ use crate::plugins::Opens;
 use crate::{i18n, t};
 use glint_core::openers::Opener;
 use glint_model::custom::CustomCommand;
-use glint_model::entries::{FileEntry, SortKey};
+use glint_model::entries::{FileEntry, FoldersAt, SortKey};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
 use glint_model::i18n::Language;
@@ -25,7 +25,7 @@ use glint_model::paths::path_key;
 use glint_model::plugins::Plugin;
 use glint_model::rank::{Visit, are_initials, begins_word, frecency, fuzzy_indices, fuzzy_score, is_meant};
 use glint_model::store::{PreviewPlace, RemoteConnection, SavedSearch, Theme, ViewMode};
-use glint_model::text::trim;
+use glint_model::text::{fold, trim};
 use groups::{
     Place, Shape, app_commands, basket_and_properties, edit_commands, file_commands, find_and_view, lists_files,
     pane_commands, places_and_windows, tab_commands, tile_commands, toggles_and_navigation,
@@ -75,6 +75,8 @@ pub enum Change {
     Sort(SortKey),
     /// Sort the tab by the key it is sorted by: up (false) or down (true).
     SortOrder(bool),
+    /// Put the tab's folders before its files, after them or among them.
+    FoldersAt(FoldersAt),
     /// Tiles of this size, in the grid.
     Tiles(TileSize),
     /// Dark or light theme.
@@ -247,7 +249,7 @@ impl Command {
 
     fn action(id: &str, label: impl Into<SharedString>, icon: IconName, maker: ActionMaker) -> Self {
         let mut command = Command::new(id, label, icon, Kind::Action, Run::Action(maker));
-        command.shortcut = shortcut_of(maker);
+        command.shortcut = keys_of(&*maker());
         command
     }
 
@@ -258,15 +260,6 @@ impl Command {
     fn go(id: impl Into<String>, label: impl Into<SharedString>, icon: IconName, place: Location) -> Self {
         Command::new(id, label, icon, Kind::Action, Run::Navigate(place))
     }
-}
-
-/// The first key bound to the action `maker` makes, worded for the list (`None` for an action without a key).
-pub fn shortcut_of(maker: ActionMaker) -> Option<SharedString> {
-    let name = maker().name();
-    actions::BINDINGS
-        .iter()
-        .find(|binding: &&Binding| (binding.action)().name() == name)
-        .map(|binding| SharedString::from(key_text(binding.keys)))
 }
 
 /// What the tab lists: search results, an archive's files or the flat view.
@@ -287,6 +280,8 @@ pub struct View {
     pub can_flat: bool,
     /// The view the tab shows it in.
     pub mode: ViewMode,
+    /// Where its folders are among its files. None where there are never any.
+    pub folders_at: Option<FoldersAt>,
     /// The tab shows its disk usage map.
     pub mapped: bool,
     /// That map, or Time Machine, is on screen in the place of the files.
@@ -298,6 +293,7 @@ impl Default for View {
         Self {
             can_flat: false,
             mode: ViewMode::List,
+            folders_at: None,
             mapped: false,
             covered: false,
         }
@@ -730,6 +726,13 @@ fn is_whole(path: &str) -> bool {
     path.starts_with(['\\', '~', '%']) || path.ends_with(':') || Path::new(path).is_absolute()
 }
 
+impl Inputs {
+    /// Whether tools and other programs reach what the tab lists by its path: it isn't in an archive, nor on a phone.
+    pub(super) fn is_on_disk(&self) -> bool {
+        !self.listing.in_archive && !self.path.is_on_device()
+    }
+}
+
 impl Sending {
     /// What is selected, where it can be taken out of the folder shown.
     #[must_use]
@@ -809,10 +812,16 @@ pub fn actions_with(inputs: &Inputs, labels: &[String]) -> Vec<Command> {
         (true, _) if inputs.view.covered => Shape::Covered,
         (true, ViewMode::List) => Shape::List,
         (true, ViewMode::Grid) => Shape::Grid,
+        (true, ViewMode::Photos) => Shape::Photos,
         (true, ViewMode::Columns) => Shape::Columns,
     };
     find_and_view(inputs, &place, shape, &mut push);
-    tile_commands(inputs, can_grid, shape == Shape::Grid, &mut push);
+    tile_commands(
+        inputs,
+        can_grid,
+        matches!(shape, Shape::Grid | Shape::Photos),
+        &mut push,
+    );
     toggles_and_navigation(inputs, in_folder, &mut push);
     places_and_windows(inputs, bin, &mut push);
     tab_commands(inputs, &mut push);
@@ -826,11 +835,12 @@ pub fn actions_with(inputs: &Inputs, labels: &[String]) -> Vec<Command> {
 
 /// The commands that help to find files and to choose among them. A window that answers a program's dialog has no others:
 /// they take a tab, a pane or a window of their own, or change what Glint's own window keeps.
-pub(super) const FOR_CHOOSING: [&str; 28] = [
+pub(super) const FOR_CHOOSING: [&str; 29] = [
     "get-access",
     "find",
     "view-list",
     "view-grid",
+    "view-photos",
     "zoom-in",
     "zoom-out",
     "quick-look",
@@ -972,8 +982,8 @@ fn texts(command: &Command) -> impl Iterator<Item = &SharedString> {
 
 /// Whether one of the command's texts has `q` as it is.
 fn in_one_piece(command: &Command, q: &str) -> bool {
-    let q = q.to_lowercase();
-    texts(command).any(|text| text.to_lowercase().contains(&q))
+    let q = fold(q);
+    texts(command).any(|text| fold(text).contains(&q))
 }
 
 /// The one of `readings` to list the matches of: the first that a command has in one piece, or else the first with any

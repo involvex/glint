@@ -3,18 +3,18 @@
 
 use super::copies::{Purpose, copy_of, head_of};
 use super::locate::locate;
-use super::read::Source;
+use super::read::{ItemIndex, Source};
 use super::tree::{ROOT, Tree};
-use super::{CACHE_NODES, Failure, Format, Opened, Spot, guarded, state, stream};
+use super::{CACHE_NODES, Failure, Format, Opened, REST, Spot, State, guarded, state, stream};
 use crate::fsx::{self, ms_since};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 /// The archive at `path` (lowercase key `key`), from memory when it was read before and its archive
-/// file hasn't changed since; otherwise read from the file `file()` gives. Also says whether it was
-/// in memory.
+/// file hasn't changed since; otherwise read from the file `file()` gives. `protected` says whether
+/// that is a file in another archive that only a password opens. Also says whether it was in memory.
 ///
 /// # Errors
 ///
@@ -24,6 +24,7 @@ fn opened(
     outer: &str,
     stamp: (u64, i64),
     format: Format,
+    protected: bool,
     file: impl FnOnce() -> Result<PathBuf, Failure>,
 ) -> Result<(Arc<Opened>, bool), Failure> {
     let key = path.to_lowercase();
@@ -32,6 +33,7 @@ fn opened(
         let at = state.opened.iter().position(|o| o.path.to_lowercase() == key)?;
         let found = state.opened.remove(at);
         (found.stamp == stamp).then(|| {
+            state.used(&found);
             state.opened.push(found.clone());
             found
         })
@@ -59,7 +61,7 @@ fn opened(
         let size = std::fs::metadata(&file).map_or(0, |m| m.len());
         let scan = Arc::new(stream::Scan::new(size));
         state().scans.insert(key.clone(), (path.to_string(), scan.clone()));
-        let read = guarded(|| Source::open(&file, format, &scan, password.as_deref())).map_err(|e| e.of_archive(path));
+        let read = guarded(|| Source::open(&file, format, &scan, password.as_ref())).map_err(|e| e.of_archive(path));
         state().scans.remove(&key);
         read.map(|read| (file, read))
     });
@@ -75,16 +77,19 @@ fn opened(
         path: path.to_string(),
         outer: outer.to_string(),
         stamp,
+        protected,
         file,
         format,
         source,
         tree,
         read_ms: ms_since(started),
         blocks: std::sync::OnceLock::new(),
+        used: AtomicU64::new(0),
     });
-    {
+    let rests = {
         let mut state = state();
         state.opened.retain(|o| o.path.to_lowercase() != key);
+        state.used(&opened);
         state.opened.push(opened.clone());
         // Within the budget, keeping the newest (this one) whatever its size.
         let mut kept = 0;
@@ -97,9 +102,26 @@ fn opened(
             keep_from = i;
         }
         state.opened.drain(..keep_from);
+        std::mem::replace(&mut state.resting, true)
+    };
+    if !rests {
+        crate::host::async_runtime::rounds(REST, rest);
     }
     done_loading();
     Ok((opened, false))
+}
+
+/// A round of the rest of the archives in memory. Whether one is still kept that a later round lets go of.
+fn rest() -> bool {
+    let (gone, more) = {
+        let mut state = state();
+        let gone = state.let_go_unused();
+        state.resting = state.opened.iter().any(|archive| State::rests(archive));
+        (gone, state.resting)
+    };
+    // Their trees are freed once the lock is let go of.
+    drop(gone);
+    more
 }
 
 /// The size and date of the archive file on disk: a change means reading it again.
@@ -127,7 +149,7 @@ pub(super) fn spot(path: &str) -> Option<Result<Spot, Failure>> {
 /// When `outer` isn't a file, an archive on the way can't be opened, or `inner` isn't in it.
 fn spot_in(outer: &str, inner: &str, format: Format) -> Result<Spot, Failure> {
     let stamp = stamp_of(outer)?;
-    let (mut archive, mut cached) = opened(outer, outer, stamp, format, || Ok(PathBuf::from(outer)))?;
+    let (mut archive, mut cached) = opened(outer, outer, stamp, format, false, || Ok(PathBuf::from(outer)))?;
     let mut read_ms = if cached { 0.0 } else { archive.read_ms };
     let mut node = ROOT;
     for part in inner.split('\\').filter(|p| !p.is_empty()) {
@@ -166,14 +188,15 @@ pub(super) fn enter(parent: &Arc<Opened>, node: u32) -> Result<(Arc<Opened>, boo
             .ok_or(Failure::NotAFolder)?,
     };
     let path = format!("{}\\{}", parent.path, parent.tree.path_of(node));
-    opened(&path, &parent.outer, parent.stamp, format, || {
+    let protected = parent.is_protected(n.item as ItemIndex);
+    opened(&path, &parent.outer, parent.stamp, format, protected, || {
         copy_of(parent, node, Purpose::Nested)
     })
 }
 
 /// Whether `path` is `key` or inside it. A prefix only counts at a folder boundary, so
 /// `c:\a.zip` doesn't match `c:\a.zip2\x`; both are lowercase, and `/` separates too.
-fn under(path: &str, key: &str) -> bool {
+pub(super) fn under(path: &str, key: &str) -> bool {
     path == key || path.strip_prefix(key).is_some_and(|rest| rest.starts_with(['\\', '/']))
 }
 

@@ -10,10 +10,11 @@ use super::rows::{RowCells, RowFileMarks, RowFileMedia, RowSpec, Rows};
 use super::types::{FindRun, Listed, LoadState, NoAccess, TabId, ViewMode};
 use super::view_mode::Usual;
 use glint_model::columns::{ColumnId, FolderKind};
-use glint_model::entries::{FileEntry, Sort, SortKey, ready_query, terms};
+use glint_model::entries::{FileEntry, FoldersAt, Sort, SortKey, ready_query, terms};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
 use glint_model::location::{Crumb, Location};
+use glint_model::paths::Keeper;
 use glint_model::since::ChangedSince;
 use glint_model::store::Settings;
 use gpui_kit::Task;
@@ -520,6 +521,9 @@ pub struct Tab {
     pub tiles: Option<TileSize>,
     /// The sort in force here: the folder's own, else its kind's, else Settings' (resolved, not stored).
     pub sort: Sort,
+    /// Where the folders are among the files here: the folder's own place for them, else Settings' (resolved like
+    /// [`Tab::sort`]).
+    pub folders_at: FoldersAt,
     /// Group by in force (the list only): the folder's own, else Settings' (resolved like [`Tab::sort`]).
     pub group: GroupBy,
     /// The grouping chosen for its search's results, if one was: else they are grouped as the folder is. The next search
@@ -565,10 +569,10 @@ impl Tab {
         self.changed.as_ref().filter(|_| self.find.is_none())
     }
 
-    /// Whether it shows a real folder: not This PC, the Recycle Bin, Recent, a server's list of shares, or a search's
-    /// results. A folder on a portable device is one.
+    /// Whether it shows a real folder: not This PC, the Recycle Bin, Recent, a server's list of shares, a phone's of its
+    /// storages, or a search's results.
     pub fn shows_a_folder(&self) -> bool {
-        self.find.is_none() && self.location.is_folder_path() && self.server().is_none()
+        self.find.is_none() && self.location.is_folder_path() && self.keeper().is_none()
     }
 
     /// Whether it shows `folder` with all that is in it, or will once it has read it: not a search's results, nor what the
@@ -580,10 +584,9 @@ impl Tab {
         self.location.same(folder) && self.find.is_none() && self.filter.trim().is_empty() && !leaves
     }
 
-    /// A tab that opens `location` when it's first shown, as `view` unless the folder has its own, with `select`
-    /// selected.
+    /// A tab that opens `location` when it's first shown, with `select` selected.
     #[must_use]
-    pub fn blank(id: TabId, location: Location, view: ViewMode, select: Option<&Path>) -> Tab {
+    pub fn blank(id: TabId, location: Location, select: Option<&Path>) -> Tab {
         Tab {
             id,
             ready: false,
@@ -608,13 +611,14 @@ impl Tab {
             chosen: None,
             renaming: None,
             rename_busy: false,
-            view,
-            usual: Usual::of(view),
+            view: ViewMode::default(),
+            usual: Usual::default(),
             tiles: None,
             sort: Sort {
                 key: SortKey::Name,
                 desc: false,
             },
+            folders_at: FoldersAt::default(),
             group: GroupBy::None,
             results_group: None,
             columns: Vec::new(),
@@ -635,11 +639,16 @@ impl Tab {
         }
     }
 
-    /// The same tab, its grid's tiles at `size` (none to follow Settings).
+    /// The same tab, showing the folders without a view of their own as `usual`, its grid's tiles at `tiles` (none to
+    /// follow Settings).
     #[must_use]
-    pub(super) fn with_tiles(mut self, size: Option<TileSize>) -> Tab {
-        self.tiles = size;
-        self
+    pub(super) fn shown_as(self, usual: Usual, tiles: Option<TileSize>) -> Tab {
+        Tab {
+            view: usual.view(),
+            usual,
+            tiles,
+            ..self
+        }
     }
 
     /// How big its grid's tiles are: the size it was zoomed to, or Settings'.
@@ -785,9 +794,10 @@ impl Tab {
         }
     }
 
-    /// The server whose shared folders the tab lists (`\\nas`). It alone adds to them, renames them and removes them.
-    pub fn server(&self) -> Option<&str> {
-        self.location.server()
+    /// The one that alone changes the folders the tab lists: the server that shares them (`\\nas`), or the phone whose
+    /// storages they are.
+    pub fn keeper(&self) -> Option<Keeper<'_>> {
+        self.location.keeper()
     }
 
     /// Whether the tab shows the Recycle Bin.
@@ -799,6 +809,12 @@ impl Tab {
     /// search's results have their files' own dates.
     pub fn is_gallery(&self) -> bool {
         self.location.is_gallery() && self.find.is_none()
+    }
+
+    /// Where its list has its folders among its files. None in the Gallery, which has no folders.
+    #[must_use]
+    pub fn place_of_folders(&self) -> Option<FoldersAt> {
+        (!self.is_gallery()).then_some(self.folders_at)
     }
 
     /// Whether the tab is on This PC.
@@ -874,16 +890,16 @@ impl Tab {
     }
 
     /// The folder on disk to watch for this tab: its own, or the one its archive is in. `None` for a place, and for a
-    /// server's list of shares, whose changes Windows doesn't tell.
+    /// server's list of shares and what is on a phone, whose changes Windows doesn't tell.
     pub fn watched_folder(&self) -> Option<&Path> {
         // The listing names the archive file even when the location doesn't, as for a renamed zip.
         if let Some(archive) = self.archive() {
             return archive.outer.parent();
         }
         match &self.location {
-            Location::Disk(path) => self.server().is_none().then_some(path),
+            Location::Disk(path) => self.keeper().is_none().then_some(path),
             Location::Archive { file, .. } => file.parent(),
-            Location::Place(_) | Location::Shell(_) => None,
+            Location::Device(_) | Location::Place(_) => None,
         }
     }
 
@@ -1036,12 +1052,7 @@ mod tests {
 
     #[test]
     fn a_blank_tab_opens_with_the_asked_for_item_selected_and_no_history() {
-        let tab = Tab::blank(
-            TabId(3),
-            Location::parse("C:\\x"),
-            ViewMode::List,
-            Some(Path::new("C:\\x\\a.txt")),
-        );
+        let tab = Tab::blank(TabId(3), Location::parse("C:\\x"), Some(Path::new("C:\\x\\a.txt")));
         assert_eq!(tab.id.to_string(), "tab3");
         assert!(!tab.ready);
         assert!(tab.selection.contains(Path::new("C:\\x\\a.txt")));

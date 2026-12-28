@@ -3,7 +3,7 @@
 
 use super::completion::{Look, Suggestion};
 use super::keys::{self, ListAccept, ListAcceptSame, ListCancel, ListDown, ListFirst, ListLast, ListUp};
-use super::look::{look_icon, suggestion_name, tip};
+use super::look::{icon_of, suggestion_name, tip};
 use super::roots::{RootKind, roots};
 use super::{AddressBar, CrumbView};
 use crate::components::peek_card::{self, PeekHost};
@@ -15,6 +15,7 @@ use crate::{i18n, state, t};
 use glint_model::entries::{FileEntry, is_archive_file, is_hidden};
 use glint_model::location::{Location, Place};
 use glint_model::paths::into_text;
+use glint_model::text::{fold, is_space};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -140,7 +141,6 @@ impl AddressBar {
             .map(|root| {
                 let look = match root.kind {
                     RootKind::Drive(kind) => Look::Drive(kind),
-                    RootKind::Portable => Look::Drive(explorer::DriveKind::Removable),
                     RootKind::Known(id) => Look::Known(id),
                     RootKind::Recent => Look::Recent,
                     RootKind::Gallery => Look::Gallery,
@@ -200,7 +200,7 @@ impl AddressBar {
             Location::Place(Place::Recent) => Look::Recent,
             Location::Place(Place::Gallery) => Look::Gallery,
             Location::Place(Place::Plugin(place)) => Look::Plugin(icon_at(explorer, *place)),
-            Location::Disk(_) | Location::Archive { .. } | Location::Shell(_) => {
+            Location::Disk(_) | Location::Device(_) | Location::Archive { .. } => {
                 if let Some(drive) = explorer::drive_at(&self.seen.drives, location) {
                     Look::Drive(drive.kind)
                 } else if let Some(known) = self
@@ -419,17 +419,12 @@ impl AddressBar {
         let Some(flyout) = self.flyout.as_mut() else {
             return;
         };
-        let q = flyout
-            .filter
-            .read(cx)
-            .value()
-            .trim_matches(glint_model::text::is_space)
-            .to_lowercase();
+        let q = fold(flyout.filter.read(cx).value().trim_matches(is_space));
         flyout.shown = flyout
             .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| q.is_empty() || item.name.to_lowercase().contains(&q))
+            .filter(|(_, item)| q.is_empty() || fold(&item.name).contains(&q))
             .map(|(i, _)| i)
             .collect();
         flyout.cursor = None;
@@ -840,7 +835,7 @@ impl AddressBar {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.flyout_choose(index, window, cx)))
-                    .child(look_icon(item.look, theme::rem_size(cx), cx))
+                    .child(icon_of(&item, theme::rem_size(cx), cx))
                     .child(
                         div()
                             .when(same.is_none(), Styled::flex_1)

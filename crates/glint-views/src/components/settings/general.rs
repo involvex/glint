@@ -4,16 +4,16 @@
 
 use super::SettingsView;
 use super::appearance::hidden_by;
-use super::integration::needs_installing;
 use super::labels;
 use super::shortcut;
 use super::widgets::{self, Named, named, setting_row};
+use crate::components::keyed::keyed;
 use crate::components::style::{knobs::Section, rows::Knobs};
 use crate::explorer::{Explorer, try_explorer};
 use crate::kit::prelude::*;
 use crate::notices::OFFER_FOR;
 use crate::persistence;
-use crate::{state, t, theme};
+use crate::{actions, state, t, theme};
 use glint_model::store::{OrderedMap, Settings};
 
 /// The name of the button that empties "Text search skips".
@@ -266,7 +266,7 @@ impl SettingsView {
             "themes" => self.themes.clone().into_any_element(),
             "wallpaper" => self.wallpaper.clone().into_any_element(),
             "files" => Self::starting(&s, t, cx),
-            "listing" => Self::listing(&s, t),
+            "listing" => Self::listing(&s, t, cx),
             "grid" => Self::grid(&s, t, cx),
             "file-icons" => self.file_icons(&s, t),
             "sidebar" => Self::sidebar(&s, t),
@@ -281,6 +281,7 @@ impl SettingsView {
             "file-explorer" => self.file_explorer(t),
             "file-dialogs" => Self::file_dialogs(&s, t),
             "context-menu" => self.custom_menu.clone().into_any_element(),
+            "shortcuts" => self.keyboard.clone().into_any_element(),
             "plugins" => super::plugins::section(t, cx),
             "labels" => labels::panels(cx).0.into_any_element(),
             "marks" => labels::panels(cx).1.into_any_element(),
@@ -444,11 +445,12 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// Glint without its window: in the tray, and from when a person signs in, which a portable copy can't be.
+    /// Glint without its window: in the tray, and from when a person signs in, which is this PC's own with a portable
+    /// copy.
     fn background(s: &Settings, t: &theme::Tokens) -> AnyElement {
-        let portable = glint_core::portable::is_portable();
-        let starts_hint = if portable {
-            needs_installing()
+        let starts_hint = if glint_core::portable::is_portable() {
+            // For translators: under “Start with Windows” of a portable Glint, which goes from one PC to the next.
+            t!("In the tray, when you sign in to this PC. Other PCs keep what you chose there")
         } else {
             t!("In the tray, when you sign in")
         };
@@ -479,8 +481,8 @@ impl SettingsView {
                 "start-with-windows",
                 t!("Start with Windows"),
                 Some(starts_hint),
-                s.startup.start_with_windows && s.startup.keep_in_tray && !portable,
-                portable || !s.startup.keep_in_tray,
+                s.startup.start_with_windows && s.startup.keep_in_tray,
+                !s.startup.keep_in_tray,
                 |on, _, cx| state::update(cx, |s| s.startup.start_with_windows = on),
                 t,
             )
@@ -689,7 +691,10 @@ impl SettingsView {
             .into_any_element(),
             setting_row(
                 super::transfer::folders_remembered(visited).into(),
-                Some(t!("The command palette (Ctrl+K) offers the folders you use most first")),
+                Some(keyed(
+                    "The command palette ({0}) offers the folders you use most first",
+                    &[&actions::CommandPalette],
+                )),
                 vec![
                     widgets::button("visits-clear", t!("Clear folders"), None)
                         .disabled(visited == 0)

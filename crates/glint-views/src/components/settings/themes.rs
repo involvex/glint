@@ -54,12 +54,17 @@ impl ThemesPanel {
 
     /// Some of the community's themes, or what they are where none is known here yet.
     fn community(&self, t: &theme::Tokens, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let some = self.door.update(cx, |door, cx| door.community(t, window, cx));
+        let (some, is_reading) = self
+            .door
+            .update(cx, |door, cx| (door.community(t, window, cx), door.is_reading()));
         let all = some
             .as_ref()
             .map(|(_, many)| Self::opens("themes-all", see_all(*many), None));
         let row = some.map_or_else(
             || {
+                if is_reading {
+                    return Door::room();
+                }
                 widgets::setting_row(
                     t!("Themes people made"),
                     Some(t!(
@@ -170,19 +175,27 @@ impl ThemesPanel {
     }
 
     /// How a theme of one's own comes to be among them.
-    fn sharing(t: &theme::Tokens) -> AnyElement {
+    fn sharing(t: &theme::Tokens, cx: &App) -> AnyElement {
+        let send = if has_studio(cx) {
+            (
+                t!("Press Submit"),
+                t!("Glint sends it to the gallery. You need no account for that."),
+            )
+        } else {
+            (
+                t!("Press Share"),
+                t!(
+                    "The theme is copied and GitHub opens with an empty file. Paste it there, then press Commit changes and Propose changes."
+                ),
+            )
+        };
         let steps = [
             (t!("Make it yours"), t!("In the Studio, or with any option in Settings")),
             (
                 t!("Save it with a name"),
                 t!("A line about it and a few tags help others find it"),
             ),
-            (
-                t!("Press Share"),
-                t!(
-                    "The theme is copied and GitHub opens with an empty file. Paste it there, then press Commit changes and Propose changes."
-                ),
-            ),
+            send,
             (
                 t!("See who gets it"),
                 t!("Once it's accepted it hangs in the gallery for everyone, with your name and its downloads"),
@@ -244,6 +257,6 @@ impl Render for ThemesPanel {
             .child(self.community(&t, window, cx))
             .child(self.mine(&t, window, cx))
             .child(Self::maker(&t, cx))
-            .child(Self::sharing(&t))
+            .child(Self::sharing(&t, cx))
     }
 }

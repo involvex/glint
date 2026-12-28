@@ -8,15 +8,18 @@ pub(super) mod drag;
 mod drives;
 mod open;
 pub(super) mod pictures;
+mod running;
 
 use super::Error;
 pub(super) use clipboard::{
-    clear_clipboard, clipboard_content, clipboard_files, clipboard_kind, clipboard_paths, set_clipboard_files,
+    clear_clipboard, clipboard_content, clipboard_files, clipboard_files_on_devices, clipboard_kind, clipboard_paths,
+    set_clipboard_files,
 };
 pub(super) use cloud::set_cloud_pin;
 pub(crate) use command::find_program;
 pub(super) use command::run_custom_command;
 pub(super) use copy_engine::{file_op, is_the_path, loose_name, parent_is};
+pub(crate) use copy_engine::{in_front, item as shell_item};
 pub(super) use drag::{drop_on, start_drag};
 pub(super) use drives::{eject_drive, mount_disk_image, mounts_by_default};
 use glint_win::com::Sta;
@@ -24,6 +27,7 @@ use glint_win::shell::{ContextMenu, ShellItems};
 use glint_win::window::Hwnd;
 pub(super) use open::{open_item, open_terminal, open_with, run_as_admin, show_properties, windows_share};
 pub(super) use pictures::{Copied, rotate_image, set_desktop_wallpaper};
+pub(super) use running::show_running;
 use std::ffi::CStr;
 use std::path::PathBuf;
 

@@ -33,6 +33,7 @@ fn palette() -> Palette {
         accent: Some(fill("#4cc2a0 to #6fd3ff at 90")),
         selection: Some(fill("#d9a441")),
         line: Some(color("#2a333c")),
+        drive_bar: Some(color("#5fb3f0")),
         folder: Some(color("#d9a441")),
         hues: Hues {
             red: Some(color("#ff5555")),
@@ -731,6 +732,18 @@ fn a_strangers_name_is_one_short_line() {
     assert_eq!(named("Night\n\tTrain"), "Night Train");
     assert_eq!(named("\u{202e}gnp.exe\u{200b}"), "gnp.exe");
     assert_eq!(named(&"a".repeat(500)).len(), 40);
+}
+
+#[test]
+fn a_label_is_what_is_typed_and_no_look() {
+    let typed = whole().labeled(" Night\tTrain ", "Mara", "", "#Calm ruhig,ruhig، هادئ；深色、安静");
+    assert_eq!(
+        (&*typed.name, &*typed.author, &*typed.about),
+        ("Night Train", "Mara", "")
+    );
+    assert_eq!(typed.tags, ["calm", "ruhig", "هادئ", "深色", "安静"]);
+    assert!(typed != whole() && typed.looks_like(&whole()));
+    assert!(!ThemeFile::default().looks_like(&whole()));
 }
 
 const USUAL_DARK: Usual = Usual {

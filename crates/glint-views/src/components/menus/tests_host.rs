@@ -202,9 +202,13 @@ fn a_labeled_folders_menu_draws_it_in_the_color_of_its_label(cx: &mut TestAppCon
         crate::explorer::tags::init_with(cx, backend.clone());
         row_facts::init_with(cx, fake::Media::with(vec![]));
     });
+    let docs = |label| HeadPicture::Folder {
+        place: Some(Location::parse(DOCS)),
+        label,
+    };
     // Nothing is read for a menu: the marks are those that the rows have.
     rig.opened_on(DOCS);
-    assert_eq!(rig.head().picture, HeadPicture::Folder(None));
+    assert_eq!(rig.head().picture, docs(None));
     rig.ui.press("escape");
     let facts = rig.ui.visual.update(|_, cx| row_facts::shared(cx));
     facts.update(&mut rig.ui.visual, |facts, cx| {
@@ -215,11 +219,29 @@ fn a_labeled_folders_menu_draws_it_in_the_color_of_its_label(cx: &mut TestAppCon
     });
     let label = Some(crate::theme::label_tone(0x00ef_4444));
     rig.opened_on(DOCS);
-    assert_eq!(rig.head().picture, HeadPicture::Folder(label));
+    assert_eq!(rig.head().picture, docs(label));
     rig.ui.press("escape");
     // Its own menu, as the sidebar opens it.
     rig.ui.open_folder(DOCS, at(100., 10.));
-    assert_eq!(rig.head().picture, HeadPicture::Folder(label));
+    assert_eq!(rig.head().picture, docs(label));
+}
+
+/// Issue #140.
+#[gpui_kit::test]
+fn a_folders_menu_draws_it_by_the_icon_it_was_given_in_windows(cx: &mut TestAppContext) {
+    let _guard = english();
+    let disk = host_disk();
+    disk.set_drives(vec![drive("C:\\")]);
+    testing::give_icon(&disk, DOCS);
+    let mut rig = rig_on(cx, &disk, "C:\\x");
+    assert!(!testing::has_given_icon(&mut rig.ui.visual));
+    rig.opened_on(DOCS);
+    testing::settle(&mut rig.ui.visual, "its icon", testing::has_given_icon);
+    rig.ui.press("escape");
+    testing::settle(&mut rig.ui.visual, "no menu", |visual| !testing::has_given_icon(visual));
+    // Its own menu, as the sidebar opens it.
+    rig.ui.open_folder(DOCS, at(100., 10.));
+    testing::settle(&mut rig.ui.visual, "its icon", testing::has_given_icon);
 }
 
 #[gpui_kit::test]
@@ -496,7 +518,7 @@ fn a_file_the_internet_marked_has_unblock_and_one_with_no_answer_hasnt(cx: &mut 
     assert_eq!(
         unblock.run,
         Run::Ask(MenuEvent::Unblock {
-            paths: vec![PathBuf::from(ALPHA)]
+            paths: [PathBuf::from(ALPHA)].into()
         })
     );
 }
@@ -545,7 +567,7 @@ fn unblock_takes_every_chosen_file_known_to_be_marked_and_nothing_else() {
         assert!(rows.len() <= 1, "one Unblock row: {:?}", labels(nodes));
         rows.into_iter().next()
     };
-    let paths = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| text(name).path).collect() };
+    let paths = |names: &[&str]| -> Arc<[PathBuf]> { names.iter().map(|name| text(name).path).collect() };
     // Two of the three are marked, so one row takes off both marks and only theirs.
     let two = item_menu(&chosen, &blocked_ctx(&["a.exe", "b.pdf"]));
     assert_eq!(
@@ -604,7 +626,7 @@ fn a_selections_menu_unblocks_the_files_known_to_be_marked(cx: &mut TestAppConte
     assert_eq!(
         unblock.run,
         Run::Ask(MenuEvent::Unblock {
-            paths: vec![PathBuf::from(ALPHA), PathBuf::from(PACK)]
+            paths: [PathBuf::from(ALPHA), PathBuf::from(PACK)].into()
         })
     );
 }
@@ -653,7 +675,7 @@ fn a_selections_menu_asks_about_its_files_at_once_and_waits_for_their_marks(cx: 
     assert_eq!(
         unblock.run,
         Run::Ask(MenuEvent::Unblock {
-            paths: vec![PathBuf::from(ALPHA), PathBuf::from(PACK)]
+            paths: [PathBuf::from(ALPHA), PathBuf::from(PACK)].into()
         })
     );
 }

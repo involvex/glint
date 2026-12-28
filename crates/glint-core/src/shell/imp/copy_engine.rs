@@ -1,7 +1,7 @@
 //! File operations done by Windows' copy engine, with its own progress and questions, and the marks carried to where
 //! the items went.
 
-use super::super::{Confirmation, Deleting, Done, Error, FileOp, Performed, inner};
+use super::super::{Back, Confirmation, Deleting, Done, Error, FileOp, Performed, inner};
 use super::in_sta;
 use crate::marks::Transfer;
 use crate::marks::carry::Uncarried;
@@ -9,8 +9,9 @@ use crate::recycle::in_bin;
 use crate::shell::file_op::carry_to_copies;
 use glint_model::marks::Marks;
 use glint_model::paths::{into_text, name_there, path_key, same_path, share_name};
+use glint_win::CallError;
 use glint_win::shell::ShellItem;
-use glint_win::shell::copy_engine::{self, CopyEngine, Flags};
+use glint_win::shell::copy_engine::{self, CopyEngine, Flags, Outcome};
 use glint_win::shell::recycle_bin;
 use glint_win::text::is_misread;
 use glint_win::window::{self, Hwnd};
@@ -80,22 +81,12 @@ impl Drop for Raising {
 ///
 /// `Error::Item` when Windows can't make an item of `path` (it isn't there, say), and `Error::LooseEnding` when it would
 /// make one of another item: it drops the dots and spaces that end a name.
-fn item(path: &Path) -> Result<ShellItem, Error> {
-    let text = into_text(path);
-    if crate::phones::is_phone(&text) {
-        let Some((device, names)) = glint_model::shell_path::parts(&text) else {
-            return Err(Error::NotFound);
-        };
-        return glint_win::shell::portable_item(&device, &names).map_err(|e| Error::Item {
-            path: text,
-            error: e.into(),
-        });
-    }
+pub(crate) fn item(path: &Path) -> Result<ShellItem, Error> {
     if is_misread(path) {
         return Err(Error::LooseEnding(loose_name(path)));
     }
     ShellItem::from_path(path).map_err(|e| Error::Item {
-        path: text,
+        path: into_text(path),
         error: e.into(),
     })
 }
@@ -163,15 +154,12 @@ impl Asked {
     /// `Error::Item` when Windows can't make an item of `path`.
     fn item(&mut self, path: &Path) -> Result<ShellItem, Error> {
         let made = item(path)?;
-        // A phone has no path on a disk: the sink reports the name the shell parses, and that name finds the path asked for.
-        let shell = made
-            .file_system_path()
-            .or_else(|| made.parsing_name().map(PathBuf::from));
-        self.note(path, shell.as_deref());
+        self.note(path, made.file_system_path().as_deref());
         Ok(made)
     }
 
-    /// The shell item for `path`, which is copied or moved into `folder` as `name`.
+    /// The shell item for `path`, which is copied, moved or restored into `folder` as `name`. `kind` says how Undo
+    /// takes it back: what was restored is recycled, as a copy is.
     ///
     /// # Errors
     ///
@@ -192,9 +180,10 @@ impl Asked {
         Ok(made)
     }
 
-    /// Notes the folder `from` if there is a folder at `to`, where it goes, or an earlier one of a move brings one there, and
-    /// each folder inside it for which there is one too: Windows makes one of the two, without asking. The copies of folders
-    /// of one name are one folder, which Undo takes away whole, but what was moved goes back to where each was.
+    /// Notes the folder `from` if there is a folder at `to`, where it goes, or an earlier one of a move brings one
+    /// there, and each folder inside it for which there is one too: Windows makes one of the two, without asking. What
+    /// is copied or restored to one name is one folder, which Undo takes away whole, but what was moved goes back to
+    /// where each was.
     fn note_merging(&mut self, from: PathBuf, to: PathBuf, kind: Transfer) {
         let mut left = vec![(from, to)];
         while let Some((from, to)) = left.pop() {
@@ -217,6 +206,11 @@ impl Asked {
             }
             self.merging.insert(pair, if is_there { 0 } else { before });
         }
+    }
+
+    /// The item asked for that the one at `path` is or was in, as the caller gave it.
+    fn asked_for(&self, path: &Path) -> Option<&PathBuf> {
+        path.ancestors().find_map(|at| self.items.get(&Self::key(at)))
     }
 
     /// Notes `path` as asked for, by `shell`, the path the shell has for it, or by `path` itself when it has none.
@@ -432,14 +426,21 @@ fn delete_flags(how: Deleting, confirm: Confirmation) -> Flags {
 ///
 /// When an item can't be found, a folder can't be made, or the copy engine refuses an item.
 fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Error> {
+    let restoring = matches!(op, FileOp::Restore { .. });
     match op {
         FileOp::MoveBack { items } | FileOp::Restore { items, .. } => {
             engine.set_flags(Flags::ALLOW_UNDO | Flags::NO_CONFIRM_MKDIR)?;
-            // Each item is looked up first: when one isn't there, no folder is made for the others.
-            let found: Vec<ShellItem> = items
-                .iter()
-                .map(|back| asked.item(&back.path))
-                .collect::<Result<_, _>>()?;
+            // All items are looked up before any folder is made: a missing one leaves no new folder behind then, and no
+            // folder made here is taken for one that was there. What is moved back is told whole, as an Undo that went
+            // into another folder has no Redo.
+            let look_up = |back: &Back| {
+                if restoring && back.place().is_dir() {
+                    asked.item_into(&back.path, &item(&back.folder)?, Some(&back.name), Transfer::Copy)
+                } else {
+                    asked.item(&back.path)
+                }
+            };
+            let found: Vec<ShellItem> = items.iter().map(look_up).collect::<Result<_, _>>()?;
             for (back, found) in items.iter().zip(&found) {
                 // As File Explorer restores: into the folder it was in, made again if it's gone.
                 if !back.folder.exists() {
@@ -498,11 +499,7 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
             }
         }
         FileOp::Delete { paths, how, confirm } => {
-            let mut flags = delete_flags(how, confirm);
-            if crate::phones::any_phone(&paths) {
-                flags = flags | Flags::WANT_NUKE_WARNING;
-            }
-            engine.set_flags(flags)?;
+            engine.set_flags(delete_flags(how, confirm))?;
             for path in &paths {
                 engine.delete_item(&asked.item(path)?)?;
             }
@@ -513,6 +510,23 @@ fn queue(engine: &CopyEngine, op: FileOp, asked: &mut Asked) -> Result<bool, Err
         }
     }
     Ok(true)
+}
+
+/// Has `engine` do what is queued on it, with its dialogs brought to the front.
+///
+/// # Errors
+///
+/// When the engine fails.
+pub(crate) fn in_front(engine: CopyEngine) -> Result<Outcome, CallError> {
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let raiser = raise_new_dialogs(done.clone());
+    // The raiser is stopped on every way out, a panic of the engine's included.
+    let raising = Raising(done);
+    let performed = engine.perform();
+    drop(raising);
+    // It only brings the dialogs to the front: if it panicked, the operation's own result still stands.
+    let _ = raiser.join();
+    performed
 }
 
 /// Does one file operation with the shell's own copy engine, its progress and its questions, on a thread in a
@@ -544,16 +558,16 @@ fn perform(owner: isize, op: FileOp) -> Result<(Performed, Option<Vec<Done>>), E
         };
         return Ok((nothing, None));
     }
-    let done = Arc::new((Mutex::new(false), Condvar::new()));
-    let raiser = raise_new_dialogs(done.clone());
-    // The raiser is stopped on every way out, a panic of the engine's included.
-    let raising = Raising(done);
-    let performed = engine.perform();
-    drop(raising);
-    // It only brings the dialogs to the front: if it panicked, the operation's own result still stands.
-    let _ = raiser.join();
-    let outcome = performed?;
-    let one_by_one = asked.one_by_one(&outcome.done);
+    let outcome = in_front(engine)?;
+    let mut one_by_one = asked.one_by_one(&outcome.done);
+    if restoring {
+        // The Recycle Bin only knows the folder that they came in.
+        for done in one_by_one.iter_mut().flatten() {
+            if let Some(asked_for) = asked.asked_for(&done.from) {
+                done.from.clone_from(asked_for);
+            }
+        }
+    }
     let items = asked.reported(outcome.done);
     if restoring || purging {
         let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();

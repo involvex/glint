@@ -7,6 +7,7 @@
 
 use super::types::TabId;
 use super::undo_types::{UndoId, UndoWhat};
+use glint_win::shell::device::is_on_device;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -99,7 +100,7 @@ pub enum FileOp {
         paths: Vec<PathBuf>,
         /// To the Recycle Bin or for good.
         how: Deleting,
-        /// Whether Windows asks first.
+        /// Whether it is asked about first: by Glint for the Recycle Bin, by Windows for good.
         confirm: Confirmation,
     },
     /// Gives one item a new name in its own folder.
@@ -159,6 +160,20 @@ impl FileOp {
             }
         }
     }
+
+    /// Whether it changes what is on a phone, a camera or a player.
+    pub(super) fn changes_a_device(&self) -> bool {
+        let (takes, into) = match self {
+            FileOp::Copy { dest, .. } => (false, is_on_device(dest)),
+            FileOp::Move { dest, .. } => (true, is_on_device(dest)),
+            FileOp::CopyInto { items, .. } => (false, items.iter().any(|item| is_on_device(&item.folder))),
+            FileOp::MoveBack { items } | FileOp::Restore { items, .. } => {
+                (true, items.iter().any(|item| is_on_device(&item.folder)))
+            }
+            FileOp::Delete { .. } | FileOp::Purge { .. } | FileOp::Rename { .. } => (true, false),
+        };
+        into || takes && self.asked().into_iter().any(is_on_device)
+    }
 }
 
 /// What became of one item asked for (`Performed.items`).
@@ -178,8 +193,9 @@ pub struct Performed {
     /// what was done stays done.
     pub completed: bool,
     /// What became of each item asked for, and of what went to the Recycle Bin with one (the files of a web page) or
-    /// for one (what had the name of an item restored). For a folder that was copied or moved into one of its name, it is
-    /// what went in, one by one. Windows says nothing of an item that was in use.
+    /// for one (what had the name of an item restored). For a folder that was copied, moved or restored into one of its
+    /// name, it is what went in, one by one: from where it was, or from the folder's path in the Recycle Bin. Windows
+    /// says nothing of an item that was in use.
     pub items: Vec<ItemResult>,
     /// The items copied or moved whose marks didn't come along. They stay where they were.
     pub uncarried: Vec<glint_core::marks::carry::Uncarried>,
@@ -324,8 +340,8 @@ pub enum OpNotice {
         count: usize,
         /// The folder they were copied into.
         dest: PathBuf,
-        /// The step that takes the copies back.
-        undo: UndoId,
+        /// The step that takes the copies back. None on a phone, which has no Recycle Bin for them.
+        undo: Option<UndoId>,
     },
     /// The same of a queued copy or move that was stopped, `Stopped copying {what} to “{dest name}”`: Undo takes back what it
     /// had made or moved.
@@ -362,8 +378,8 @@ pub enum OpNotice {
     CopiedIntoEach {
         /// How many copies were made, in all the folders together.
         count: usize,
-        /// The step that takes the copies back.
-        undo: UndoId,
+        /// The step that takes the copies back. None when a folder is on a phone.
+        undo: Option<UndoId>,
     },
     /// The same, `Moved {what} to “{dest name}”`.
     Moved {
@@ -371,8 +387,8 @@ pub enum OpNotice {
         count: usize,
         /// The folder they went into.
         dest: PathBuf,
-        /// The step that moves them back.
-        undo: UndoId,
+        /// The step that moves them back. None when they came from a phone or went to one.
+        undo: Option<UndoId>,
     },
     /// The same, `Renamed to “{name of to}”`.
     Renamed {
@@ -514,7 +530,47 @@ pub enum Ask {
     /// `Keep both` and `Replace it`. For the last two call [`Explorer::restore_items`](super::Explorer::restore_items)
     /// with them.
     Taken(Vec<MoveItem>),
+    /// `Move {what} to the Recycle Bin?` Title `Move to the Recycle Bin`, buttons `Move` and `Cancel`. `what` is as
+    /// for [`Ask::Purge`]. What asked waits for the answer: on yes call [`Yes::say`], and dropping it is no.
+    Recycle(RecycleAsk),
 }
+
+/// Items to move to the Recycle Bin, once asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecycleAsk {
+    /// The first one's name.
+    pub name: String,
+    /// How many there are.
+    pub count: usize,
+    /// Says yes.
+    pub yes: Yes,
+}
+
+/// Says yes to a question whose asker waits. Once every copy of it is dropped, the answer is no.
+#[derive(Clone, Debug)]
+pub struct Yes(async_channel::Sender<()>);
+
+impl Yes {
+    /// One to hand out with a question, and what hears it: an error there is a no.
+    pub(super) fn new() -> (Self, async_channel::Receiver<()>) {
+        let (yes, heard) = async_channel::bounded(1);
+        (Self(yes), heard)
+    }
+
+    /// The answer is yes.
+    pub fn say(&self) {
+        // It was said already, or nobody waits for it any more.
+        self.0.try_send(()).ok();
+    }
+}
+
+impl PartialEq for Yes {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for Yes {}
 
 /// Items to delete for good, once asked.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -46,7 +46,7 @@ use crate::persistence::Persistence;
 use crate::platform::file_dialog;
 use crate::state::UiState;
 use crate::{persistence, state, t, theme};
-pub use foot::settings_button;
+pub use foot::foot_buttons;
 use glint_core::fsx::CloudDrive;
 use glint_model::entries::{FileEntry, RawEntry, with_details};
 use glint_model::file_types::kind_of;
@@ -200,7 +200,6 @@ struct Seen {
     location: Location,
     known: Arc<[crate::explorer::KnownFolder]>,
     drives: Arc<[crate::explorer::Drive]>,
-    phones: Arc<[crate::explorer::Phone]>,
     plugins: Arc<[Plugin]>,
     listing: Option<SeenListing>,
     switches: Switches,
@@ -210,6 +209,8 @@ struct Seen {
     folded: Vec<String>,
     hidden: Vec<String>,
     order: Vec<String>,
+    foot_order: Vec<String>,
+    compact_footer: bool,
     pinned: Vec<Location>,
     pinned_files: Vec<Location>,
     pin_names: BTreeMap<String, String>,
@@ -517,7 +518,7 @@ impl Sidebar {
     /// What the rows are built from now, and the folder shown's listing (which the tree is told about, and `Seen`
     /// holds only weakly).
     fn gather(&self, cx: &App) -> (Seen, Option<ShownListing>) {
-        let (location, known, drives, phones, plugins, listing) = {
+        let (location, known, drives, plugins, listing) = {
             let e = self.explorer.read(cx);
             // The tree holds its folders as text.
             let listing = tree_listing(e).map(|l| (l.path.text().into_owned(), l.entries.clone()));
@@ -525,12 +526,11 @@ impl Sidebar {
                 e.current_location().clone(),
                 e.known_folders().clone(),
                 e.drives().clone(),
-                e.phones().clone(),
                 e.plugins().clone(),
                 listing,
             )
         };
-        let (switches, tiles, folded, hidden, order, labels, exclusions) = {
+        let (switches, tiles, folded, hidden, order, foot_order, compact_footer, labels, exclusions) = {
             let s = state::settings(cx);
             (
                 Switches {
@@ -542,6 +542,8 @@ impl Sidebar {
                 s.sidebar_folded.clone(),
                 s.sidebar_hidden.clone(),
                 s.sidebar_order.clone(),
+                s.sidebar_foot_order.clone(),
+                s.rail.compact_footer,
                 s.labels.clone(),
                 s.find_exclusions.clone(),
             )
@@ -561,7 +563,6 @@ impl Sidebar {
         let seen = Seen {
             known,
             drives,
-            phones,
             plugins,
             listing: listing.as_ref().map(|(_, entries)| SeenListing::of(entries)),
             location,
@@ -571,6 +572,8 @@ impl Sidebar {
             folded,
             hidden,
             order,
+            foot_order,
+            compact_footer,
             pinned,
             pinned_files,
             pin_names,
@@ -680,7 +683,6 @@ impl Sidebar {
             location: &now.location,
             known: &now.known,
             drives: &now.drives,
-            phones: &now.phones,
             clouds: self.shown_clouds(&now),
             pinned: &now.pinned,
             files: &now.pinned_files,
@@ -697,6 +699,8 @@ impl Sidebar {
             folded: &now.folded,
             hidden: &now.hidden,
             order: &now.order,
+            foot_order: &now.foot_order,
+            stacked_footer: !now.compact_footer,
             tree: &self.tree,
             counts: &self.counts,
             offer: self.offer.as_ref(),
@@ -745,7 +749,6 @@ impl Sidebar {
             && seen.location == *e.current_location()
             && Arc::ptr_eq(&seen.known, e.known_folders())
             && Arc::ptr_eq(&seen.drives, e.drives())
-            && Arc::ptr_eq(&seen.phones, e.phones())
             && Arc::ptr_eq(&seen.plugins, e.plugins())
             && seen.switches
                 == Switches {
@@ -758,6 +761,8 @@ impl Sidebar {
             && seen.folded == s.sidebar_folded
             && seen.hidden == s.sidebar_hidden
             && seen.order == s.sidebar_order
+            && seen.foot_order == s.sidebar_foot_order
+            && seen.compact_footer == s.rail.compact_footer
             && seen.exclusions == s.find_exclusions
     }
 
@@ -1015,6 +1020,9 @@ fn row_name(row: &Row) -> String {
         },
         Row::Folder(f) => f.name.to_string(),
         Row::Group(group) => group.name.clone(),
+        Row::Workspaces => t!("Workspaces").to_string(),
+        Row::AddConnection => t!("Add a connection").to_string(),
+        Row::Foot(foot) => t!(foot.title()).to_string(),
         _ => String::new(),
     }
 }
@@ -1123,7 +1131,8 @@ impl Render for Sidebar {
         let head = match &self.offer {
             _ if self.editing => Some(Self::draw_edit_head(cx)),
             Some(_) => None,
-            None => Some(self.draw_workspaces(cx).into_any_element()),
+            None => (!SidebarPart::Workspaces.is_hidden(&state::settings(cx).sidebar_hidden))
+                .then(|| self.draw_workspaces(cx).into_any_element()),
         };
         div()
             .id("places")

@@ -61,6 +61,7 @@ use crate::{core_bridge, dialogs, interface_size, notices, stage, state, theme};
 use glint_model::entries::FileEntry;
 use glint_model::mosaic::Mosaic;
 use glint_model::num::nearest_f32;
+use glint_model::store::ViewMode;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -193,6 +194,8 @@ struct PaneSlot {
     stage: Staged,
     /// Where the zoom asked its next view to be (the item it was over), until the frame that brings it.
     anchor: Option<stage::Anchor>,
+    /// The tiles that a zoom left for the list, and the tab and the folder or search it did that in: they come back.
+    zoomed_out: Option<(explorer::TabId, String, ViewMode)>,
     /// Where its grid drew its tiles when it went out of sight, until the next frame: the list that took its place flies
     /// its rows from them.
     tiles_left: Option<crate::components::file_grid::Tiles>,
@@ -319,7 +322,12 @@ impl Workspace {
             drive_events::follow(hwnd, &explorer::explorer(cx), cx);
         }
 
-        let tabs = cx.new(|cx| TabStrip::new(window, cx));
+        let mosaic = MosaicHand::default();
+        let tabs = cx.new(|cx| {
+            let mut tabs = TabStrip::new(window, cx);
+            tabs.stand_over(&mosaic);
+            tabs
+        });
         let address = cx.new(|cx| AddressBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let status = cx.new(|cx| StatusBar::new(window, cx));
@@ -384,7 +392,7 @@ impl Workspace {
             mark_menu: None,
             mark_bounds: Rc::default(),
             dual_split_seen: state::settings(cx).dual_split,
-            mosaic: MosaicHand::default(),
+            mosaic,
             active_line: ActiveLine::default(),
             files_at: FilesAt::default(),
             beside: Beside {
@@ -669,14 +677,17 @@ impl Workspace {
         self.queue.read(cx).running()
     }
 
-    /// The window is put away: what plays in the preview pane and in Quick Look pauses, and what is being measured
-    /// stops (folder sizes, disk-usage maps and Clean up's look).
+    /// The window is put away: what plays in the preview pane and in Quick Look pauses, what is being measured stops
+    /// (folder sizes, disk-usage maps and Clean up's look), and the passwords of archives are forgotten.
     pub(crate) fn put_away(&self, cx: &mut App) {
         if let Some(preview) = &self.preview {
             preview.update(cx, |preview, cx| preview.pause(cx));
         }
         preview::look::pause(cx);
-        explorer::explorer(cx).read(cx).stop_all_sizes();
+        explorer::explorer(cx).update(cx, |explorer, cx| {
+            explorer.stop_all_sizes();
+            explorer.forget_passwords(cx);
+        });
         disk_usage::shared(cx).update(cx, disk_usage::model::Usage::stop_all);
         glint_core::cleanup::cancel_cleanup(dialogs::cleanup::LANE);
     }
@@ -887,31 +898,28 @@ impl Workspace {
         }
     }
 
+    /// Whether the active pane's files have the keyboard themselves, and not a control among them, while there is another
+    /// pane to go to.
+    fn has_files_beside_others(&self, window: &Window, cx: &App) -> bool {
+        let explorer = explorer::explorer(cx).read(cx);
+        explorer.is_split()
+            && self.views(explorer.active_pane()).is_some_and(|views| {
+                views.list.focus_handle(cx).is_focused(window)
+                    || views.grid.read(cx).focus_handle().is_focused(window)
+                    || views.usage.read(cx).focus_handle().is_focused(window)
+            })
+    }
+
     /// Makes the window a drop target; what is dragged over it goes to the views as GPUI's file drops (drops.rs).
-    fn take_drops(window: &mut Window, cx: &mut Context<Self>) -> Option<dragdrop::DropTarget> {
+    fn take_drops(window: &Window, cx: &App) -> Option<dragdrop::DropTarget> {
         let hwnd = core_bridge::hwnd_of(window)?;
-        let target = match dragdrop::register(hwnd) {
-            Ok(target) => target,
+        match dragdrop::register(hwnd, crate::drops::dispatch, window, cx) {
+            Ok(target) => Some(target),
             Err(error) => {
                 glint_core::crash::note(format_args!("the window won't take dropped files: {error}"));
-                return None;
+                None
             }
-        };
-        let events = target.events.clone();
-        let answers = target.answers.clone();
-        // Handed to GPUI as its own file drops, outside any entity update: the views take them (drops.rs).
-        cx.spawn_in(window, async move |_, cx| {
-            while let Ok(event) = events.recv().await {
-                if cx
-                    .update(|window, cx| crate::drops::dispatch(event, &answers, window, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        Some(target)
+        }
     }
 
     /// Runs `act` on the explorer model.

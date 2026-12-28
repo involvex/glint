@@ -1,10 +1,11 @@
 //! The commands that do things to files, and the tools: what the palette offers for the selection and the folder shown.
 
 use super::groups::{Place, menu};
-use super::{ActionMaker, Command, Inputs, Kind, Run, shortcut_of};
+use super::{Command, Inputs, Kind, Run};
 use crate::actions;
+use crate::components::keyed::keys_of;
 use crate::components::menus::kinds::{is_marks_file, on_disk};
-use crate::components::menus::{CompressFormat, MenuEvent, custom, key_text, plugins, why_not_clean_up};
+use crate::components::menus::{CompressFormat, MenuEvent, custom, plugins, why_not_clean_up};
 use crate::explorer::JobKind;
 use crate::kit::prelude::*;
 use crate::t;
@@ -14,6 +15,7 @@ use glint_model::file_types::PreviewKind;
 use glint_model::paths::into_text;
 use glint_model::plugins::{Plugin, PluginCommand, Search};
 use std::cell::LazyCell;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Whether "Convert the selected text files to UTF-8" is offered. It is for a selection of text files on disk, none a
@@ -36,7 +38,8 @@ pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
     use IconName as I;
     let entries = inputs.chosen_entries.as_slice();
     let all = paths_of(entries);
-    let on_disk_only = !inputs.listing.in_archive && !place.closed_items && !place.bin;
+    let shared: Arc<[String]> = all.as_slice().into();
+    let on_disk_only = inputs.is_on_disk() && !place.closed_items && !place.bin;
     let mut out: Vec<Command> = Vec::new();
     let mut add = |condition: bool, command: Command| {
         if condition {
@@ -50,7 +53,7 @@ pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
             "share",
             t!("Share the selection…"),
             I::Share2,
-            MenuEvent::Share { paths: all.clone() },
+            MenuEvent::Share { paths: shared.clone() },
         ),
     );
     // The zip file goes beside what is in it, where a server's shares have no room for one.
@@ -61,7 +64,7 @@ pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
             t!("Compress the selection to a zip file"),
             I::FileArchive,
             MenuEvent::Compress {
-                paths: all.clone(),
+                paths: shared,
                 format: CompressFormat::Zip,
             },
         ),
@@ -77,8 +80,8 @@ pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
             ),
         );
     }
-    // Where New folder is offered too.
-    let movable = place.writable() && !inputs.listing.finding && !place.shut();
+    // Where New folder is offered too, but for a phone, where a folder isn't moved in one go.
+    let movable = place.writable() && !inputs.path.is_on_device() && !inputs.listing.finding && !place.shut();
     add(
         movable && inputs.selection.chosen,
         Command::action(
@@ -127,26 +130,17 @@ pub(super) fn share_and_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
 /// the menus' own events, which the workspace hands to `marking`.
 pub(super) fn marks(inputs: &Inputs, place: &Place, labels: &[String]) -> Vec<Command> {
     use IconName as I;
-    if !inputs.selection.chosen || inputs.listing.in_archive || place.bin || place.shares.chosen {
+    if !inputs.selection.chosen || !inputs.is_on_disk() || place.bin || place.shares.chosen {
         return Vec::new();
     }
     // These commands' events carry paths as text.
-    let paths: Vec<String> = inputs.selected.iter().map(into_text).collect();
+    let paths: Arc<[String]> = inputs.selected.iter().map(into_text).collect();
     let with_key = |mut command: Command, key: Option<SharedString>| {
         command.shortcut = key;
         command
     };
     let mut out: Vec<Command> = Vec::new();
     for (index, name) in labels.iter().enumerate() {
-        let key = actions::BINDINGS
-            .iter()
-            .find(|b| {
-                (b.action)()
-                    .as_any()
-                    .downcast_ref::<actions::LabelSelection>()
-                    .is_some_and(|l| l.index == index)
-            })
-            .map(|b| SharedString::from(key_text(b.keys)));
         out.push(with_key(
             menu(
                 &format!("label-{index}"),
@@ -157,10 +151,9 @@ pub(super) fn marks(inputs: &Inputs, place: &Place, labels: &[String]) -> Vec<Co
                     label: Some(name.clone()),
                 },
             ),
-            key,
+            keys_of(&actions::LabelSelection { index }),
         ));
     }
-    let key_of = |maker: ActionMaker| shortcut_of(maker);
     out.push(with_key(
         menu(
             "label-none",
@@ -171,7 +164,7 @@ pub(super) fn marks(inputs: &Inputs, place: &Place, labels: &[String]) -> Vec<Co
                 label: None,
             },
         ),
-        key_of(|| Box::new(actions::ClearLabel)),
+        keys_of(&actions::ClearLabel),
     ));
     out.push(with_key(
         menu(
@@ -180,7 +173,7 @@ pub(super) fn marks(inputs: &Inputs, place: &Place, labels: &[String]) -> Vec<Co
             I::Tag,
             MenuEvent::EditTags { paths: paths.clone() },
         ),
-        key_of(|| Box::new(actions::EditTags)),
+        keys_of(&actions::EditTags),
     ));
     out.push(with_key(
         menu(
@@ -189,7 +182,7 @@ pub(super) fn marks(inputs: &Inputs, place: &Place, labels: &[String]) -> Vec<Co
             I::PenLine,
             MenuEvent::EditComment { paths: paths.clone() },
         ),
-        key_of(|| Box::new(actions::EditComment)),
+        keys_of(&actions::EditComment),
     ));
     // The item the keyboard is on, else the first selected.
     if let Some(path) = inputs.focus_path.clone().or_else(|| paths.first().cloned()) {
@@ -220,7 +213,7 @@ pub(super) fn marks(inputs: &Inputs, place: &Place, labels: &[String]) -> Vec<Co
 /// one else the one the tab shows.
 pub(super) fn marks_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
     use IconName as I;
-    let on_disk = !inputs.listing.in_archive && !place.bin && !place.closed_items;
+    let on_disk = inputs.is_on_disk() && !place.bin && !place.closed_items;
     // Marks are read by the path as text, so a file whose path isn't Unicode isn't offered.
     let source = match inputs.chosen_entries.as_slice() {
         [only] if on_disk && !only.dir && !is_archived(only) && is_marks_file(&only.name) => {
@@ -236,7 +229,7 @@ pub(super) fn marks_files(inputs: &Inputs, place: &Place) -> Vec<Command> {
     );
     import.detail = Some(t!("From XYplorer's tag.dat or a Glint marks file"));
     let mut out = vec![import];
-    if place.writable() && !place.bin && !inputs.listing.finding {
+    if place.writable() && !place.bin && !inputs.listing.finding && !inputs.path.is_on_device() {
         // Marks are kept by the path as text.
         let folder = match inputs.chosen_entries.as_slice() {
             [only] if only.dir && !is_archived(only) => into_text(only.path.clone()),
@@ -269,12 +262,13 @@ pub(super) fn to_the_other_pane(inputs: &Inputs, place: &Place) -> Vec<Command> 
     let Some(goes) = goes_elsewhere(inputs, place).filter(|_| place.other.is_some()) else {
         return out;
     };
+    let selected: Arc<[PathBuf]> = inputs.selected.as_slice().into();
     out.push(menu(
         "copy-other",
         t!("Copy the selection to the other pane"),
         IconName::CopyPlus,
         MenuEvent::CopyToOtherPane {
-            paths: inputs.selected.clone(),
+            paths: selected.clone(),
             kind: JobKind::Copy,
         },
     ));
@@ -284,7 +278,7 @@ pub(super) fn to_the_other_pane(inputs: &Inputs, place: &Place) -> Vec<Command> 
             t!("Move the selection to the other pane"),
             IconName::FolderOutput,
             MenuEvent::CopyToOtherPane {
-                paths: inputs.selected.clone(),
+                paths: selected,
                 kind: JobKind::Move,
             },
         ));
@@ -297,7 +291,9 @@ pub(super) fn tools(inputs: &Inputs, place: &Place) -> Vec<Command> {
     use IconName as I;
     let folder = &inputs.path;
     let mut out: Vec<Command> = Vec::new();
-    if place.writable() && !place.shut() {
+    // They are given the folder's path, which leads nowhere on a phone.
+    let is_reached = place.writable() && !place.shut() && !inputs.path.is_on_device();
+    if is_reached {
         out.push(Command::new(
             "terminal",
             t!("Open in Terminal"),
@@ -306,7 +302,7 @@ pub(super) fn tools(inputs: &Inputs, place: &Place) -> Vec<Command> {
             Run::Terminal(folder.clone()),
         ));
     }
-    if place.writable() && !place.shut() {
+    if is_reached {
         for opener in &inputs.openers {
             out.push(Command::new(
                 format!("open-in-{}", opener.id),
@@ -331,7 +327,7 @@ pub(super) fn tools(inputs: &Inputs, place: &Place) -> Vec<Command> {
             },
         ));
     }
-    // File Explorer lists a server's shares too.
+    // File Explorer lists a server's shares and a phone's storages too.
     if place.writable() || place.shares.listed {
         out.push(Command::new(
             "explorer",
@@ -352,7 +348,8 @@ pub(super) fn custom_commands(inputs: &Inputs, place: &Place) -> Vec<Command> {
     }
     let chosen = inputs.chosen_entries.as_slice();
     let on_chosen = (!chosen.is_empty() && chosen.iter().all(on_disk)).then(|| custom::menu_of(chosen));
-    let on_folder = (place.writable() && !place.shut()).then_some(Menu::Folder);
+    let is_reached = place.writable() && !place.shut() && !inputs.path.is_on_device();
+    let on_folder = is_reached.then_some(Menu::Folder);
     // Made for the first command that runs on them: a hundred thousand files can be selected.
     let items = LazyCell::new(|| custom::items(chosen));
     let folder = LazyCell::new(|| custom::folder(inputs.path.to_path_buf()));
@@ -426,8 +423,8 @@ pub(super) fn inspect_and_clean(inputs: &Inputs, place: &Place) -> Vec<Command> 
     use IconName as I;
     // The dialogs are handed the folder as text.
     let folder = inputs.path.text().into_owned();
-    let on_disk_only = !inputs.listing.in_archive;
-    let here = place.writable() && !place.shut();
+    let on_disk_only = inputs.is_on_disk();
+    let here = place.writable() && !place.shut() && on_disk_only;
     let mut out: Vec<Command> = Vec::new();
     let mut add = |condition: bool, command: Command| {
         if condition {

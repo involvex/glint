@@ -22,7 +22,7 @@ mod worker;
 use super::previewer::Previewer as _;
 use super::room::Room;
 use super::sources::{ArchiveError, Ask, sources};
-use super::states::Waiting;
+use super::states::{Waiting, copied_first};
 use super::toolbar::{ZoomCommand, pinch_zoom, wheel_zoom};
 use super::trouble::Trouble;
 use crate::frames::Frames;
@@ -30,9 +30,10 @@ use crate::keep::Keep;
 use crate::kit::prelude::*;
 use crate::t;
 use copy::Copying;
-use glint_model::entries::{FileEntry, is_archived};
+use glint_model::entries::{FileEntry, is_off_disk};
 use glint_model::page_text::Area;
 use glint_model::text::typed_number;
+use glint_win::security::secret::Secret;
 use gpui_kit::{Bounds, FocusHandle, Focusable, KeyDownEvent, PinchEvent, RenderImage, ScrollEvent, Task, point, size};
 pub use layout::{Anchor, Layout, device_size, zoom_in, zoom_out};
 use passage::Wanted;
@@ -189,6 +190,14 @@ pub enum Zoom {
     Factor(f32),
 }
 
+/// Where the password of a locked PDF is typed.
+struct PasswordBox {
+    input: Entity<InputState>,
+    /// What was typed is being tried.
+    busy: bool,
+    _heard: Subscription,
+}
+
 /// A PDF's pages, drawn by Windows and shown in a scrolling column with zoom, a page box, Copy text and Find.
 pub struct PdfView {
     entry: FileEntry,
@@ -221,8 +230,8 @@ pub struct PdfView {
     retired: Vec<Arc<RenderImage>>,
     focus: FocusHandle,
     go_to: Entity<InputState>,
-    password: Entity<InputState>,
-    password_busy: bool,
+    /// The box for the password, while it is asked for.
+    password: Option<PasswordBox>,
     drag: Option<Drag>,
     /// Scrolls on while text is being selected.
     pulling: Keep<Frames>,
@@ -246,7 +255,7 @@ pub struct PdfView {
 impl PdfView {
     /// The pages of the PDF `entry`, drawn by Windows. Opening starts at once, off the UI thread.
     pub fn new(entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let extract = is_archived(&entry).then(|| sources(cx).extract);
+        let extract = is_off_disk(&entry).then(|| sources(cx).extract);
         Self::with_engine(entry, Arc::new(WindowsPdf), Arc::new(CoreText), extract, window, cx)
     }
 
@@ -259,8 +268,8 @@ impl PdfView {
         self
     }
 
-    /// [`PdfView::new`] over `engine` and the text from `source` (tests pass fakes); `extract` copies a file out of an
-    /// archive.
+    /// [`PdfView::new`] over `engine` and the text from `source` (tests pass fakes); `extract` copies a file that is in an
+    /// archive or on a phone.
     pub fn with_engine(
         entry: FileEntry,
         engine: Arc<dyn PdfEngine>,
@@ -269,25 +278,14 @@ impl PdfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let extracting = extract.as_ref().map(|_| t!("Extracting from the archive…"));
-        let waiting = cx.new(|cx| Waiting::new(&entry, extracting, cx));
+        let waiting = cx.new(|cx| Waiting::new(&entry, copied_first(&entry), cx));
         let go_to = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Page")));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t!("Password")));
         let subscriptions = vec![
             cx.subscribe_in(&go_to, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.go_from_box(window, cx);
                 }
             }),
-            cx.subscribe_in(
-                &password,
-                window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.submit_password(window, cx),
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                },
-            ),
             // The pictures let go of the GPU's atlas, window or no window left.
             cx.on_release_in(window, |this, window, _| {
                 release_images(window, this.drawn.drain().map(|(_, drawn)| drawn.image));
@@ -317,8 +315,7 @@ impl PdfView {
             retired: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             go_to,
-            password,
-            password_busy: false,
+            password: None,
             drag: None,
             pulling: Keep::default(),
             selection: None,
@@ -425,7 +422,7 @@ impl PdfView {
     }
 
     /// Opens the PDF on a worker thread with `password`, and listens for what it says.
-    fn open(&mut self, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, password: Option<Secret>, window: &mut Window, cx: &mut Context<Self>) {
         let (session, replies) = Session::start(self.engine.clone(), self.path.clone(), password.clone());
         let pictures = session.pictures();
         self.texts = Some(Texts::of(self.source.clone(), self.path.clone(), password, pictures));
@@ -455,15 +452,14 @@ impl PdfView {
     fn fail(&mut self, trouble: Trouble, cx: &mut Context<Self>) {
         self.state = State::Failed(trouble);
         self.session = None;
-        self.password_busy = false;
+        self.password = None;
         cx.notify();
     }
 
     fn heard(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
             Reply::Opened { pages, first } => {
-                self.password_busy = false;
-                self.password.update(cx, |input, cx| input.set_value("", window, cx));
+                self.password = None;
                 if pages == 0 {
                     self.fail(Trouble::new(t!("This PDF has no pages.")), cx);
                     return;
@@ -480,7 +476,11 @@ impl PdfView {
             }
             Reply::Failed(error) => {
                 self.session = None;
-                self.password_busy = false;
+                if matches!(error, OpenError::Password { .. }) {
+                    self.ask_password(window, cx);
+                } else {
+                    self.password = None;
+                }
                 self.state = match error {
                     OpenError::Password { wrong } => State::Password { wrong },
                     OpenError::NotPdf if self.entry.ext() == "ai" => State::Failed(Trouble::new(t!(
@@ -892,13 +892,40 @@ impl PdfView {
         cx.stop_propagation();
     }
 
-    fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.password.read(cx).value().to_string();
-        if typed.is_empty() || self.password_busy || !matches!(self.state, State::Password { .. }) {
+    /// Has the password typed, again in the box there is if one was tried.
+    fn ask_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(password) = &mut self.password {
+            password.busy = false;
             return;
         }
-        self.password_busy = true;
-        self.open(Some(typed), window, cx);
+        let input = password_box(t!("Password"), window, cx);
+        let heard = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.submit_password(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        self.password = Some(PasswordBox {
+            input,
+            busy: false,
+            _heard: heard,
+        });
+    }
+
+    fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(password) = self.password.as_mut().filter(|password| !password.busy) else {
+            return;
+        };
+        let typed = password.input.read(cx).value();
+        if typed.is_empty() {
+            return;
+        }
+        match Secret::new(&typed) {
+            Ok(secret) => {
+                password.busy = true;
+                self.open(Some(secret), window, cx);
+            }
+            Err(error) => self.fail(Trouble::new(error.to_string()), cx),
+        }
     }
 }
 

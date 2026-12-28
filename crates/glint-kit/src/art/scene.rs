@@ -39,9 +39,7 @@ const WIDEST: u16 = 2560;
 /// The most pixels of what is behind a head, across.
 const WIDEST_HEAD: u16 = 5120;
 /// The bytes to keep: the window's, and those Settings shows to choose from.
-const KEPT: usize = 24 << 20;
-/// How many are drawn at a time. The others wait for the next frame.
-const AT_ONCE: usize = 2;
+const KEPT: usize = 64 << 20;
 /// How long one scene takes to give way to the next.
 const FADE: Duration = Duration::from_millis(420);
 
@@ -61,8 +59,8 @@ thread_local! {
 }
 
 /// Starts a frame for the scenes, as [`super::take_evicted`] does for the other pictures.
-pub(super) fn begin_frame(evicted: &mut Vec<Arc<RenderImage>>) {
-    SCENES.with(|scenes| scenes.borrow_mut().begin_frame(evicted));
+pub(super) fn begin_frame(back: Option<u64>, evicted: &mut Vec<Arc<RenderImage>>) {
+    SCENES.with(|scenes| scenes.borrow_mut().begin_frame(back, evicted));
 }
 
 /// The SVG of `scene`. None for no scene.
@@ -348,7 +346,7 @@ impl Drawing {
         }
         let begins = MAKING.with(|making| {
             let mut making = making.borrow_mut();
-            making.len() < AT_ONCE && making.insert(self)
+            making.len() < super::max_making() && making.insert(self)
         });
         if begins {
             let renderer = cx.svg_renderer();
@@ -357,7 +355,7 @@ impl Drawing {
                 let drawn = drawn.await;
                 MAKING.with(|making| making.borrow_mut().remove(&self));
                 keep(&SCENES, self, drawn);
-                cx.update(App::refresh_windows);
+                cx.update(super::request_refresh);
             })
             .detach();
         }

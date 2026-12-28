@@ -1,10 +1,10 @@
 //! Glint's settings: their types, defaults and the order they are saved in.
 
 use super::saved_paths::PathOut;
-use super::{PathsOut, read_paths};
+use super::{PathsOut, ViewMode, read_paths};
 use crate::columns::ColumnId;
 use crate::custom::{CustomCommand, read_commands};
-use crate::entries::{Sort, SortKey};
+use crate::entries::{FoldersAt, Sort, SortKey};
 use crate::file_dialog::FileDialogSettings;
 use crate::file_types::brings_an_icon;
 use crate::grid::TileSize;
@@ -12,6 +12,7 @@ use crate::groups::GroupBy;
 use crate::marks::{Label, default_labels};
 use crate::path_json;
 use crate::plugins::{OfPlugin, extension};
+use crate::shortcuts::Shortcuts;
 use crate::style::{BarAt, Head, HeadSize, Style, ThemeFile};
 use crate::wallpaper::WallpaperSettings;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -260,8 +261,9 @@ pub struct Settings {
     pub start_folder: StartFolder,
     /// Whether the list shows items that Windows marks as hidden, off by default.
     pub show_hidden: bool,
-    /// Whether folders sort before files whatever the sort key, on by default.
-    pub folders_first: bool,
+    /// Where folders are among files whatever the sort key, in a folder that has no place for them of its own. First by
+    /// default.
+    pub folders_at: FoldersAt,
     /// Group by in the list, headers over each kind, date, size, type or label, in a folder that has no grouping of
     /// its own. Nothing by default.
     pub group_by: GroupBy,
@@ -269,6 +271,8 @@ pub struct Settings {
     pub list_columns: Vec<ColumnId>,
     /// Gallery: folders whose photos and videos it shows, besides Pictures and Videos.
     pub gallery_folders: Vec<PathBuf>,
+    /// How a folder is shown that has no view of its own, in every tab that wasn't given another one. A list by default.
+    pub view: ViewMode,
     /// How big the grid's tiles are, in every tab that wasn't zoomed to a size of its own.
     pub tile_size: TileSize,
     /// The sort of a folder that has no view of its own, by name ascending by default.
@@ -283,6 +287,8 @@ pub struct Settings {
     // Quick search: a shortcut from anywhere (None: off)
     /// The global shortcut that opens quick search from any application, `Ctrl+Alt+F` by default. `None` turns it off.
     pub quick_shortcut: Option<String>,
+    /// The keys of the commands whose keys were changed. Glint's own for every command by default.
+    pub shortcuts: Shortcuts,
     /// Widths dragged in the list's header.
     pub columns: ColumnWidths,
     /// The preview pane's width in pixels (None: the default).
@@ -307,6 +313,9 @@ pub struct Settings {
     /// The sidebar's sections in the order they were put in, each by its code
     /// ([`crate::sidebar::SidebarSection::code`]). Not written while they stand as they come.
     pub sidebar_order: Vec<String>,
+    /// The sidebar's foot buttons in the order they were put in, each by its code
+    /// ([`crate::sidebar::SidebarFoot::code`]). Not written while they stand as they come.
+    pub sidebar_foot_order: Vec<String>,
     /// The item menu's "Rename as": patterns of the batch renamer, applied in one press (`{now:yyyyMMdd}_{name}`).
     pub quick_renames: Vec<String>,
     /// New's quick folders: the names a folder made in one press gets, dates in them (`{now:yyyy-MM-dd}`).
@@ -339,12 +348,16 @@ pub struct Settings {
     pub file_dialogs: FileDialogSettings,
     /// The sidebar.
     pub sidebar: SidebarSettings,
+    /// The folders under the sidebar's places.
+    pub tree: TreeSettings,
     /// The cloud drives' folders.
     pub clouds: CloudSettings,
     /// The room the sidebar takes.
     pub rail: RailSettings,
     /// What of the window is hidden, whatever the theme has there.
     pub hides: HiddenSettings,
+    /// What the title bar has besides.
+    pub title_bar: TitleBarSettings,
     /// Which files are shown by Windows' icons.
     pub windows_icons: WindowsIcons,
     /// The sidebar's pinned folders.
@@ -384,7 +397,7 @@ pub struct PreviewSettings {
 }
 
 /// The strip under a preview: what of it was left open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StripSettings {
     /// Whether the details are open as rows rather than folded to one line, off by default.
     pub details_open: bool,
@@ -422,6 +435,18 @@ pub struct GridSettings {
     pub folder_pictures: bool,
     /// Whether a tile says its item's name under the picture, on by default.
     pub names: bool,
+    /// Whether a folder is as wide as a photo in a tile of any size, not only in a large one, off by default.
+    pub wide_folders: bool,
+}
+
+impl Default for GridSettings {
+    fn default() -> Self {
+        Self {
+            folder_pictures: true,
+            names: true,
+            wide_folders: false,
+        }
+    }
 }
 
 /// How the list's rows look, and what a double-click beside them and beside the grid's cells does.
@@ -496,6 +521,13 @@ impl Default for SidebarSettings {
     }
 }
 
+/// The folders under the sidebar's places, which open in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreeSettings {
+    /// Whether a click on one goes to it. Off by default: a click shows the folders in it, and the tab stays where it is.
+    pub click_opens: bool,
+}
+
 /// The folders that cloud drives (iCloud Drive, Google Drive…) keep on this PC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CloudSettings {
@@ -504,10 +536,21 @@ pub struct CloudSettings {
 }
 
 /// The room the sidebar takes from the files.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RailSettings {
     /// Whether it is a strip of icons that opens over the files while the pointer is on it, off by default.
     pub opens_on_hover: bool,
+    /// Whether the buttons at its foot are icons side by side, on by default. Off, each is a row with its name.
+    pub compact_footer: bool,
+}
+
+impl Default for RailSettings {
+    fn default() -> Self {
+        Self {
+            opens_on_hover: false,
+            compact_footer: true,
+        }
+    }
 }
 
 /// What of the window is hidden. A theme that is put on changes nothing of it.
@@ -519,6 +562,13 @@ pub struct HiddenSettings {
     pub column_heads: bool,
     /// Whether the toolbar is, off by default.
     pub toolbar: bool,
+}
+
+/// What the title bar has besides the address or the tabs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TitleBarSettings {
+    /// Whether there is a button that turns Glint light or dark, for whoever makes a theme, off by default.
+    pub mode_switch: bool,
 }
 
 /// Which files are shown by the icon that Windows has for their type, as File Explorer shows them, in the place of Glint's
@@ -727,16 +777,18 @@ impl Default for Settings {
             max_history_items: 1000,
             start_folder: StartFolder::Home,
             show_hidden: false,
-            folders_first: true,
+            folders_at: FoldersAt::First,
             group_by: GroupBy::None,
             list_columns: vec![ColumnId::Modified, ColumnId::Type, ColumnId::Size],
             gallery_folders: Vec::new(),
+            view: ViewMode::default(),
             tile_size: TileSize::Medium,
             sort: BY_NAME,
             find_respect_ignore: false,
             find_max_results: Some(50000),
             find_exclusions: strings(&["node_modules", ".git"]),
             quick_shortcut: Some("Ctrl+Alt+F".to_string()),
+            shortcuts: Shortcuts::default(),
             columns: ColumnWidths::default(),
             preview_width: None,
             preview_place: PreviewPlace::default(),
@@ -748,6 +800,7 @@ impl Default for Settings {
             sidebar_folded: Vec::new(),
             sidebar_hidden: Vec::new(),
             sidebar_order: Vec::new(),
+            sidebar_foot_order: Vec::new(),
             quick_renames: strings(&QUICK_RENAMES),
             quick_folders: strings(&["{now:yyyy-MM-dd}", "{now:yyyyMMdd_HHmm}"]),
             custom_commands: Vec::new(),
@@ -760,19 +813,13 @@ impl Default for Settings {
                 list_thumbnails: true,
                 windows_previewers: true,
             },
-            strip: StripSettings {
-                details_open: false,
-                labels_open: false,
-            },
+            strip: StripSettings::default(),
             folder: FolderSettings {
                 per_folder_views: true,
                 show_readme: true,
                 readme_open: false,
             },
-            grid: GridSettings {
-                folder_pictures: true,
-                names: true,
-            },
+            grid: GridSettings::default(),
             list: ListSettings::default(),
             quick_look: QuickLookSettings { plays: true },
             panes: PanesSettings::default(),
@@ -785,9 +832,11 @@ impl Default for Settings {
             tray: TraySettings::default(),
             file_dialogs: FileDialogSettings::default(),
             sidebar: SidebarSettings::default(),
+            tree: TreeSettings::default(),
             clouds: CloudSettings::default(),
             rail: RailSettings::default(),
             hides: HiddenSettings::default(),
+            title_bar: TitleBarSettings::default(),
             windows_icons: WindowsIcons::default(),
             pinned: PinnedSettings::default(),
             transfers: TransferSettings { fast: true },
@@ -873,23 +922,30 @@ impl Settings {
             is_chosen(&self.style),
             is_chosen(&self.themes),
             is_chosen(&self.cleanup),
+            is_chosen(&self.view),
             is_chosen(&self.preview_place),
             is_chosen(&self.preview_height),
             is_chosen(&self.sidebar_width),
             is_chosen(&self.sidebar_hidden),
             is_chosen(&self.sidebar_order),
+            is_chosen(&self.sidebar_foot_order),
+            !self.rail.compact_footer,
+            self.tree.click_opens,
             self.clouds.in_sidebar,
             self.rail.opens_on_hover,
             self.hides.head,
             self.hides.column_heads,
             self.hides.toolbar,
+            self.title_bar.mode_switch,
             self.windows_icons.on,
             is_chosen(&self.windows_icons.types),
             self.pinned.tiles,
             is_chosen(&self.custom_commands),
+            is_chosen(&self.shortcuts),
             !self.transfers.fast,
             !self.grid.folder_pictures,
             !self.grid.names,
+            self.grid.wide_folders,
             self.list.stripes,
             !self.quick_look.plays,
             self.panes.paths,
@@ -929,11 +985,12 @@ impl Serialize for Settings {
         out.serialize_field("startFolder", &self.start_folder)?;
         out.serialize_field("restoreTabs", &self.startup.restore_tabs)?;
         out.serialize_field("showHidden", &self.show_hidden)?;
-        out.serialize_field("foldersFirst", &self.folders_first)?;
+        out.serialize_field("foldersFirst", &self.folders_at)?;
         out.serialize_field("groupBy", &self.group_by)?;
         out.serialize_field("showPreviewPane", &self.preview.show_preview_pane)?;
         out.serialize_field("folderTree", &self.sidebar.folder_tree)?;
         out.serialize_field("treeFollows", &self.sidebar.tree_follows)?;
+        write_chosen(&mut out, "treeClickOpens", &self.tree.click_opens)?;
         out.serialize_field("perFolderViews", &self.folder.per_folder_views)?;
         out.serialize_field("listColumns", &self.list_columns)?;
         out.serialize_field("galleryFolders", &PathsOut(&self.gallery_folders))?;
@@ -941,9 +998,11 @@ impl Serialize for Settings {
         write_switched_off(&mut out, "fastMoves", self.transfers.fast)?;
         out.serialize_field("verifyCopies", &self.file_ops.verify_copies)?;
         out.serialize_field("listThumbnails", &self.preview.list_thumbnails)?;
+        write_chosen(&mut out, "view", &self.view)?;
         out.serialize_field("tileSize", &self.tile_size)?;
         write_switched_off(&mut out, "folderPictures", self.grid.folder_pictures)?;
         write_switched_off(&mut out, "tileNames", self.grid.names)?;
+        write_chosen(&mut out, "wideFolders", &self.grid.wide_folders)?;
         write_chosen(&mut out, "listStripes", &self.list.stripes)?;
         write_switched_off(&mut out, "quickLookPlays", self.quick_look.plays)?;
         write_chosen(&mut out, "panePaths", &self.panes.paths)?;
@@ -956,6 +1015,7 @@ impl Serialize for Settings {
         out.serialize_field("findMaxResults", &self.find_max_results)?;
         out.serialize_field("findExclusions", &self.find_exclusions)?;
         out.serialize_field("quickShortcut", &self.quick_shortcut)?;
+        write_chosen(&mut out, "shortcuts", &self.shortcuts)?;
         out.serialize_field("keepInTray", &self.startup.keep_in_tray)?;
         write_chosen(&mut out, "hideTrayIcon", &self.tray.hide_icon)?;
         out.serialize_field("startWithWindows", &self.startup.start_with_windows)?;
@@ -980,11 +1040,14 @@ impl Serialize for Settings {
         out.serialize_field("sidebarFolded", &self.sidebar_folded)?;
         write_chosen(&mut out, "sidebarHidden", &self.sidebar_hidden)?;
         write_chosen(&mut out, "sidebarOrder", &self.sidebar_order)?;
+        write_chosen(&mut out, "sidebarFootOrder", &self.sidebar_foot_order)?;
+        write_switched_off(&mut out, "compactFooter", self.rail.compact_footer)?;
         write_chosen(&mut out, "sidebarClouds", &self.clouds.in_sidebar)?;
         write_chosen(&mut out, "sidebarOpensOnHover", &self.rail.opens_on_hover)?;
         write_chosen(&mut out, "hideHead", &self.hides.head)?;
         write_chosen(&mut out, "hideColumnHeads", &self.hides.column_heads)?;
         write_chosen(&mut out, "hideToolbar", &self.hides.toolbar)?;
+        write_chosen(&mut out, "modeSwitch", &self.title_bar.mode_switch)?;
         write_chosen(&mut out, "windowsIcons", &self.windows_icons.on)?;
         write_chosen(&mut out, "windowsIconTypes", &self.windows_icons.types)?;
         write_chosen(&mut out, "pinnedTiles", &self.pinned.tiles)?;
@@ -1041,11 +1104,12 @@ lenient_deserialize!(Settings {
     "startFolder" => start_folder,
     "restoreTabs" => startup.restore_tabs,
     "showHidden" => show_hidden,
-    "foldersFirst" => folders_first,
+    "foldersFirst" => folders_at,
     "groupBy" => group_by,
     "showPreviewPane" => preview.show_preview_pane,
     "folderTree" => sidebar.folder_tree,
     "treeFollows" => sidebar.tree_follows,
+    "treeClickOpens" => tree.click_opens,
     "perFolderViews" => folder.per_folder_views,
     "listColumns" => list_columns,
     "galleryFolders" => gallery_folders with read_paths,
@@ -1053,9 +1117,11 @@ lenient_deserialize!(Settings {
     "fastMoves" => transfers.fast,
     "verifyCopies" => file_ops.verify_copies,
     "listThumbnails" => preview.list_thumbnails,
+    "view" => view,
     "tileSize" => tile_size,
     "folderPictures" => grid.folder_pictures,
     "tileNames" => grid.names,
+    "wideFolders" => grid.wide_folders,
     "listStripes" => list.stripes,
     "quickLookPlays" => quick_look.plays,
     "panePaths" => panes.paths,
@@ -1068,6 +1134,7 @@ lenient_deserialize!(Settings {
     "findMaxResults" => find_max_results,
     "findExclusions" => find_exclusions,
     "quickShortcut" => quick_shortcut,
+    "shortcuts" => shortcuts,
     "keepInTray" => startup.keep_in_tray,
     "hideTrayIcon" => tray.hide_icon,
     "startWithWindows" => startup.start_with_windows,
@@ -1092,11 +1159,14 @@ lenient_deserialize!(Settings {
     "sidebarFolded" => sidebar_folded,
     "sidebarHidden" => sidebar_hidden,
     "sidebarOrder" => sidebar_order,
+    "sidebarFootOrder" => sidebar_foot_order,
+    "compactFooter" => rail.compact_footer,
     "sidebarClouds" => clouds.in_sidebar,
     "sidebarOpensOnHover" => rail.opens_on_hover,
     "hideHead" => hides.head,
     "hideColumnHeads" => hides.column_heads,
     "hideToolbar" => hides.toolbar,
+    "modeSwitch" => title_bar.mode_switch,
     "windowsIcons" => windows_icons.on,
     "windowsIconTypes" => windows_icons.types,
     "pinnedTiles" => pinned.tiles,

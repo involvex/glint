@@ -673,6 +673,14 @@ fn space_goes_on_with_the_name_being_typed_and_previews_at_any_other_time(cx: &m
     ui.press("m");
     ui.press("space");
     assert_eq!(looks.get(), 2);
+    // With other keys for Quick Look a space is only that, and they are never one.
+    ui.visual
+        .update(|_, cx| testing::choose_keys(cx, r#"{"QuickLook":["Ctrl+Y"],"Redo":[]}"#));
+    ui.visual.executor().advance_clock(Duration::from_secs(1));
+    for key in ["m", "y", "ctrl-y", "space", "p"] {
+        ui.press(key);
+    }
+    assert_eq!((ui.selected(), looks.get()), (vec!["my photos.txt".to_string()], 3));
 }
 
 #[gpui_kit::test]
@@ -852,9 +860,10 @@ fn space_in_the_rename_box_types_a_space_not_quick_look(cx: &mut TestAppContext)
         !quick_look(&bound(&mut ui, "space")),
         "in the rename box, Space is typing"
     );
+    let is_for_files = |b: &KeyBinding| b.action().as_any().is::<actions::DeletePermanently>();
     assert!(
-        bound(&mut ui, "shift-delete").is_empty(),
-        "Shift+Delete in the rename box deletes nothing"
+        !bound(&mut ui, "shift-delete").iter().any(is_for_files),
+        "Shift+Delete in the rename box deletes no file"
     );
     assert!(
         bound(&mut ui, "f7").is_empty(),
@@ -1229,7 +1238,8 @@ fn a_server_that_wants_a_password_is_signed_in_to_for_all_it_shares(cx: &mut Tes
 }
 
 /// A connection from another PC's settings has its user name and no password: that is said, not that the password was
-/// refused. A portable copy, which keeps a password until its person signs out of Windows, says so where it asks for one.
+/// refused. A portable copy, which has a password kept until its person signs out of Windows, says so where it asks for
+/// one, unless passwords are to be kept on this PC.
 #[gpui_kit::test]
 fn a_share_without_a_password_on_this_pc_asks_for_it(cx: &mut TestAppContext) {
     use glint_core::remote::smb::Trouble;
@@ -1243,19 +1253,25 @@ fn a_share_without_a_password_on_this_pc_asks_for_it(cx: &mut TestAppContext) {
         Some("Glint knows your user name for “photos”, but no password is kept on this PC. Type it to sign in.")
     );
     assert_eq!(ui.role_of("Sign in…"), Some(Role::Button));
-    let _pretended = glint_core::portable::testing::as_portable(r"E:\Glint");
-    for trouble in [Trouble::NoPassword, Trouble::SignIn] {
+    let folder = std::env::temp_dir().join(format!("glint-share-portable-{}", std::process::id()));
+    let _pretended = glint_core::portable::testing::as_portable(&folder);
+    let mut said = |trouble| {
         disk.refuse_share(share, trouble);
         ui.explorer.update(&mut ui.visual, |e, cx| e.reload(None, cx).detach());
         ui.frame();
+        ui.described("Sign in to nas").unwrap_or_default()
+    };
+    for trouble in [Trouble::NoPassword, Trouble::SignIn] {
         assert_eq!(
-            ui.described("Sign in to nas").as_deref(),
-            Some(
-                "nas wants a user name and password for “photos”. A portable Glint keeps the password until you sign out of Windows, and never in its folder."
-            ),
+            said(trouble),
+            "nas wants a user name and password for “photos”. A portable Glint keeps the password until you sign out of Windows, and never in its folder.",
             "{trouble:?}"
         );
     }
+    glint_core::portable::choose(|choices| choices.keep_passwords = true).expect("the folder can be written");
+    assert!(said(Trouble::NoPassword).contains("no password is kept on this PC"));
+    assert!(said(Trouble::SignIn).contains("signs in by itself from then on"));
+    std::fs::remove_dir_all(&folder).expect("deleted");
 }
 
 #[gpui_kit::test]
@@ -2011,6 +2027,12 @@ fn the_headers_menu_chooses_columns_group_by_and_what_to_sort_by(cx: &mut TestAp
     ui.header_menu(&["Sort by", "Type"]);
     let sort = ui.explorer.read_with(&ui.visual, |e, _| e.active_tab().map(|t| t.sort));
     assert_eq!(sort.map(|s| (s.key, s.desc)), Some((SortKey::Type, false)));
+    // Under what to sort by: where the folders are.
+    ui.header_menu(&["Sort by", "Files first"]);
+    let place = ui
+        .explorer
+        .read_with(&ui.visual, |e, _| e.active_tab().map(|t| t.folders_at));
+    assert_eq!(place, Some(FoldersAt::Last));
 }
 
 #[gpui_kit::test]

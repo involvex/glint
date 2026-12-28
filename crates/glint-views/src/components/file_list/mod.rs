@@ -52,7 +52,7 @@ use crate::components::row_facts::{self, Media, RowFacts, Want};
 use crate::components::seen_listing::SeenListing;
 use crate::components::shortened::FactLine;
 use crate::components::shown;
-use crate::components::type_ahead::TypeAhead;
+use crate::components::type_ahead::{self, TypeAhead};
 use crate::components::whereabouts::Thumb;
 use crate::components::{disk_usage, time_machine};
 use crate::explorer::{
@@ -66,7 +66,7 @@ use crate::plugins::{self, Columns, PluginMarks, Signs};
 use crate::theme::{self, Tokens};
 use crate::{state, t};
 use glint_model::columns::{ColumnId, FolderKind, GridTrack};
-use glint_model::entries::{FileEntry, Sort};
+use glint_model::entries::{FileEntry, FoldersAt, Sort};
 use glint_model::groups::GroupBy;
 use glint_model::location::Location;
 use glint_model::num::{nearest_f32, saturating_usize};
@@ -233,6 +233,8 @@ pub(crate) struct TabView {
     pub selection: Selection,
     pub columns: Vec<ColumnId>,
     pub sort: Sort,
+    /// Where the folders are among the files. None where there are never any.
+    pub folders_at: Option<FoldersAt>,
     pub group: GroupBy,
     pub kind: FolderKind,
     pub load: LoadState,
@@ -891,6 +893,7 @@ impl FileList {
             selection: tab.selection.clone(),
             columns: tab.columns.clone(),
             sort: tab.sort,
+            folders_at: tab.place_of_folders(),
             group: tab.group,
             kind: tab.kind,
             load: tab.load.clone(),
@@ -1223,7 +1226,7 @@ impl FileList {
             .filter(|t| t.id == tab)
             .and_then(|tab| {
                 let size = tab.selection.len();
-                let on_disk = tab.archive().is_none() && !tab.is_recycle_bin();
+                let on_disk = tab.archive().is_none() && !tab.is_recycle_bin() && !tab.location.is_on_device();
                 (on_disk && (1..=MOST_SELECTION_READS).contains(&size))
                     .then(|| (tab.view_key(), tab.selection.to_vec()))
             });
@@ -1666,7 +1669,13 @@ impl FileList {
                 cx.listener(|this, dropped: &ExternalPaths, window, cx| this.take_drop(dropped, window, cx)),
             )
             .on_action(cx.listener(|this, _: &actions::OpenItem, _, cx| this.open_selected(cx)))
-            .on_action(cx.listener(|this, _: &actions::QuickLook, _, cx| this.space(cx)))
+            .on_action(cx.listener(|this, _: &actions::QuickLook, _, cx| {
+                if type_ahead::space_looks() {
+                    this.space(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &actions::OpenInNewTab, _, cx| this.open_in_tabs(cx)))
             .on_action(cx.listener(|this, _: &actions::SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &actions::ShowItemMenu, window, cx| this.keyboard_menu(window, cx)))

@@ -1,23 +1,34 @@
 //! Files put on the clipboard and read from it as Explorer does, and a picture or text on it to paste as a file.
 
 use super::super::{Clip, ClipboardFiles, ClipboardMode, Error};
+use super::in_sta;
 use glint_model::aware::{self, copied_hash, copied_path};
-use glint_win::clipboard::{Clipboard, Format, PROMISED, ReadError};
+use glint_win::CallError;
+use glint_win::clipboard::{self, Clipboard, Format, PROMISED, ReadError};
+use glint_win::shell::ShellItems;
+use glint_win::shell::device::is_on_device;
+use glint_win::shell::drag::DropEffect;
 use std::path::PathBuf;
+use windows::Win32::Foundation::CLIPBRD_E_CANT_OPEN;
 use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 
 /// The format Explorer reads to tell cut (move) from copy.
 const PREFERRED_DROP_EFFECT: &str = "Preferred DropEffect";
 
-/// Stored phone paths, which `CF_HDROP` cannot name. Glint reads them back to paste inside Glint.
-const PHONE_PATHS: &str = "Glint.PhonePaths";
-
-/// Puts the files `paths` on the clipboard, copied or cut as `mode` says, the way Explorer does.
+/// Puts the files `paths` on the clipboard, copied or cut as `mode` says, the way Explorer does. The calling thread must
+/// have OLE and go on handling its messages, as it hands over those on a phone when they are pasted.
 ///
 /// # Errors
 ///
-/// When the clipboard is busy or can't be written, or memory runs out.
+/// When the clipboard is busy or can't be written, memory runs out, or an item on a phone isn't there.
 pub(crate) fn set_clipboard_files(paths: &[PathBuf], mode: ClipboardMode) -> Result<(), Error> {
+    if paths.iter().any(|path| is_on_device(path)) {
+        let effect = match mode {
+            ClipboardMode::Cut => DropEffect::MOVE,
+            ClipboardMode::Copy => DropEffect::COPY,
+        };
+        return clipboard::put_items(&ShellItems::from_paths(paths)?, effect).map_err(or_busy);
+    }
     let effect = match mode {
         ClipboardMode::Cut => DROPEFFECT_MOVE.0,
         ClipboardMode::Copy => DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0,
@@ -25,21 +36,7 @@ pub(crate) fn set_clipboard_files(paths: &[PathBuf], mode: ClipboardMode) -> Res
     let drop_effect = Format::registered(PREFERRED_DROP_EFFECT);
     let mut clipboard = Clipboard::open()?;
     clipboard.empty()?;
-    let (phones, disk): (Vec<_>, Vec<_>) = paths
-        .iter()
-        .cloned()
-        .partition(|path| crate::phones::is_phone(&glint_model::paths::into_text(path)));
-    if !disk.is_empty() {
-        clipboard.put_files(&disk)?;
-    }
-    if !phones.is_empty() {
-        let text = phones
-            .iter()
-            .map(glint_model::paths::into_text)
-            .collect::<Vec<_>>()
-            .join("\n");
-        clipboard.put(Format::registered(PHONE_PATHS)?, text.as_bytes())?;
-    }
+    clipboard.put_files(paths)?;
     clipboard.put(drop_effect?, &effect.to_le_bytes())?;
     Ok(())
 }
@@ -50,12 +47,41 @@ pub(crate) fn set_clipboard_files(paths: &[PathBuf], mode: ClipboardMode) -> Res
 ///
 /// When the clipboard is busy or can't be read.
 pub(crate) fn clipboard_files() -> Result<Option<ClipboardFiles>, Error> {
-    let phones = Format::registered(PHONE_PATHS).is_ok_and(Format::is_available);
-    if !Format::FILES.is_available() && !phones {
+    if !Format::FILES.is_available() {
         return Ok(None);
     }
     let clipboard = Clipboard::open()?;
     read_clipboard_files(&clipboard).map(Some)
+}
+
+/// The files on the clipboard that are on a phone or a camera, and whether they were cut; None when it holds others or
+/// none. The program that put them there is asked for them, so it is waited for.
+///
+/// # Errors
+///
+/// When the clipboard is busy or can't be read.
+pub(crate) fn clipboard_files_on_devices() -> Result<Option<ClipboardFiles>, Error> {
+    in_sta(|| {
+        glint_win::com::ole()?;
+        let found = clipboard::on_devices().map_err(or_busy)?;
+        Ok(found.map(|(paths, effect)| ClipboardFiles {
+            paths,
+            mode: if effect.contains(DropEffect::MOVE) && !effect.contains(DropEffect::COPY) {
+                ClipboardMode::Cut
+            } else {
+                ClipboardMode::Copy
+            },
+        }))
+    })?
+}
+
+/// `error` of a call for the clipboard, told apart when another program has it open.
+fn or_busy(error: CallError) -> Error {
+    if error.code() == CLIPBRD_E_CANT_OPEN {
+        Error::ClipboardBusy
+    } else {
+        error.into()
+    }
 }
 
 /// The files on the clipboard, copied or cut; none when it holds none. Unlike [`clipboard_files`], this opens the
@@ -67,7 +93,10 @@ pub(crate) fn clipboard_files() -> Result<Option<ClipboardFiles>, Error> {
 /// When the clipboard is busy or can't be read.
 pub(crate) fn clipboard_paths() -> Result<Vec<PathBuf>, Error> {
     let clipboard = Clipboard::open()?;
-    Ok(read_clipboard_files(&clipboard)?.paths)
+    if !Format::FILES.is_available() {
+        return Ok(Vec::new());
+    }
+    Ok(clipboard.files()?)
 }
 
 /// What's on the clipboard to paste as a file when it holds no files: a "PNG" first (what browsers
@@ -81,8 +110,7 @@ pub(crate) fn clipboard_content() -> Result<Option<Clip>, Error> {
     // A name Windows can't register is one no data on the clipboard has.
     let png = Format::registered("PNG").ok();
     let kinds = [png, Some(Format::UNICODE_TEXT), Some(Format::DIBV5), Some(Format::DIB)];
-    let phones = Format::registered(PHONE_PATHS).is_ok_and(Format::is_available);
-    if Format::FILES.is_available() || phones || !kinds.into_iter().flatten().any(Format::is_available) {
+    if Format::FILES.is_available() || !kinds.into_iter().flatten().any(Format::is_available) {
         return Ok(None);
     }
     let clipboard = Clipboard::open()?;
@@ -134,7 +162,7 @@ pub(crate) fn clipboard_kind() -> Result<aware::Clip, Error> {
 /// Files without a path come first: Outlook puts text beside them. Nothing when there are others: it pastes those. Whether
 /// anything is at a path isn't looked at.
 pub(crate) fn kind_of(has: impl Fn(Format) -> bool, text: Option<&str>) -> aware::Clip {
-    if has(Format::FILES) || Format::registered(PHONE_PATHS).is_ok_and(&has) {
+    if has(Format::FILES) {
         aware::Clip::Empty
     } else if Format::registered(PROMISED).is_ok_and(&has) {
         aware::Clip::Promised
@@ -158,18 +186,7 @@ pub(crate) fn kind_of(has: impl Fn(Format) -> bool, text: Option<&str>) -> aware
 ///
 /// When the clipboard's file list can't be read.
 fn read_clipboard_files(clipboard: &Clipboard) -> Result<ClipboardFiles, Error> {
-    let mut paths = if Format::FILES.is_available() {
-        clipboard.files()?
-    } else {
-        Vec::new()
-    };
-    if let Ok(format) = Format::registered(PHONE_PATHS)
-        && format.is_available()
-        && let Ok(bytes) = clipboard.bytes(format)
-        && let Ok(text) = String::from_utf8(bytes)
-    {
-        paths.extend(text.lines().filter(|line| !line.is_empty()).map(PathBuf::from));
-    }
+    let paths = clipboard.files()?;
     let drop_effect = Format::registered(PREFERRED_DROP_EFFECT).ok();
     let effect = match drop_effect.map(|format| clipboard.bytes(format)) {
         // A block too short for the number it should hold says nothing, and neither does one that can't be read.

@@ -6,7 +6,7 @@ use super::tab::Rereading;
 use super::*;
 use crate::{aware, testing};
 use glint_model::aware::Clip;
-use glint_model::entries::{Sort, SortKey, attr};
+use glint_model::entries::{FoldersAt, Sort, SortKey, attr};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
 use glint_model::location::Location;
@@ -1483,8 +1483,8 @@ fn the_sort_in_settings_orders_the_rows_and_follows_changes(cx: &mut TestAppCont
     h.read(cx, |e| {
         assert_eq!(e.active_tab().expect("a tab").sort, sort_by(SortKey::Size, true));
     });
-    // Folders first off: the folder is sorted among the files (size 0, last when descending).
-    cx.update(|cx| crate::state::update(cx, |s| s.folders_first = false));
+    // Mixed: the folder is sorted among the files (size 0, last when descending).
+    cx.update(|cx| crate::state::update(cx, |s| s.folders_at = FoldersAt::Among));
     cx.run_until_parked();
     assert_eq!(h.names(cx), ["file2.txt", "notes.md", "file10.txt", "sub"]);
     // Show hidden items: the hidden file joins the rows (size 0).
@@ -1493,6 +1493,52 @@ fn the_sort_in_settings_orders_the_rows_and_follows_changes(cx: &mut TestAppCont
     assert_eq!(h.names(cx).len(), 5);
     assert!(h.names(cx).contains(&".secret".to_string()));
     h.read(cx, |e| assert_eq!(e.active_tab().expect("a tab").rows.hidden, 0));
+}
+
+/// Issue 137: the files at the top of the list, whatever it is sorted by.
+#[gpui_kit::test]
+fn a_folder_keeps_the_place_chosen_for_its_folders(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    standard_disk(&h.disk);
+    h.disk
+        .folder("C:\\b", vec![folder("C:\\b", "sub"), file("C:\\b", "b1.txt", 1, 1)]);
+    let shared = |cx: &mut TestAppContext| cx.update(|cx| crate::state::settings(cx).folders_at);
+    assert!(h.go(cx, "C:\\a"));
+    h.run(cx, |e, cx| e.set_folders_at(FoldersAt::Last, cx));
+    assert_eq!(h.names(cx), ["file2.txt", "file10.txt", "notes.md", "sub"]);
+    h.run(cx, |e, cx| e.set_sort(sort_by(SortKey::Size, true), cx));
+    assert_eq!(h.names(cx), ["file2.txt", "notes.md", "file10.txt", "sub"]);
+    assert_eq!(shared(cx), FoldersAt::First, "it is this folder's own");
+    assert!(h.go(cx, "C:\\b"));
+    assert_eq!(h.names(cx), ["sub", "b1.txt"]);
+    // Settings' is for the folders that have none of their own.
+    cx.update(|cx| crate::state::update(cx, |s| s.folders_at = FoldersAt::Among));
+    cx.run_until_parked();
+    assert_eq!(h.names(cx), ["b1.txt", "sub"]);
+    let at = |h: &Harness, cx: &mut TestAppContext, path: &str| {
+        let place = Location::parse(path);
+        cx.update(|cx| h.explorer.read(cx).folders_at(&place, cx))
+    };
+    assert_eq!(at(&h, cx, "C:\\b"), FoldersAt::Among);
+    assert_eq!(at(&h, cx, "c:\\A"), FoldersAt::Last);
+    assert!(h.go(cx, "C:\\a"));
+    assert_eq!(h.names(cx), ["file2.txt", "notes.md", "file10.txt", "sub"]);
+    h.run(cx, |e, cx| e.reset_folder_view(&Location::parse("C:\\a"), cx));
+    assert_eq!(
+        h.names(cx),
+        ["file2.txt", "file10.txt", "notes.md", "sub"],
+        "by name again"
+    );
+    h.read(cx, |e| {
+        assert_eq!(e.active_tab().expect("a tab").folders_at, FoldersAt::Among);
+    });
+    // With one view for every folder, a choice in one is every folder's.
+    cx.update(|cx| crate::state::update(cx, |s| s.folder.per_folder_views = false));
+    cx.run_until_parked();
+    h.run(cx, |e, cx| e.set_folders_at(FoldersAt::First, cx));
+    assert_eq!(shared(cx), FoldersAt::First);
+    assert_eq!(h.names(cx), ["sub", "file2.txt", "file10.txt", "notes.md"]);
 }
 
 #[gpui_kit::test]
@@ -2192,6 +2238,9 @@ fn start_restores_last_times_tabs_and_panes_and_opens_the_shown_ones(cx: &mut Te
     let task = h.explorer.update(cx, |e, cx| e.init_explorer(Vec::new(), cx));
     cx.foreground_executor().block_test(task);
     cx.run_until_parked();
+    // The window has given the left pane the keyboard by then. It isn't drawn before the session is back, so it doesn't
+    // see by itself that the keyboard is nowhere now.
+    assert!(h.events().contains(&ExplorerEvent::PaneFocused));
     h.read(cx, |e| {
         assert!(e.is_dual());
         assert_eq!(e.active_pane(), 1);
@@ -2923,7 +2972,7 @@ fn a_drive_that_is_slow_to_answer_is_shown_as_it_says_once_it_has(cx: &mut TestA
         h.event_log().borrow_mut().clear();
         let mut stick = drives_at(&["E:\\"]).remove(0);
         stick.label = label.into();
-        late.try_send(stick).unwrap();
+        late.try_send(Late::Drive(stick)).unwrap();
         cx.run_until_parked();
         let names = |e: &Explorer| e.drives().iter().map(|drive| drive.label.clone()).collect::<Vec<_>>();
         (h.read(cx, names), h.events())
@@ -2959,7 +3008,7 @@ fn a_folder_read_ahead_can_be_peeked_at_and_stays_put_while_it_is_read_again(cx:
     assert_eq!(seen(&h, cx), [("C:\\a".to_string(), 5)]);
     // The pointer comes back a while later and the folder is read again: what it held is said until the new
     // listing is in, so the row's words don't blink.
-    cx.executor().advance_clock(Duration::from_millis(2500));
+    h.run(cx, |e, _| e.age_prefetched(Duration::from_millis(2500)));
     let gate = h.disk.hold("C:\\a");
     h.run(cx, |e, cx| e.prefetch_folder("C:\\a", cx));
     assert_eq!(seen(&h, cx), [("C:\\a".to_string(), 5)], "still said while it is read");
@@ -2969,6 +3018,52 @@ fn a_folder_read_ahead_can_be_peeked_at_and_stays_put_while_it_is_read_again(cx:
     // Opening it takes the listing: there is nothing left to peek at.
     assert!(h.go(cx, "C:\\a"));
     assert_eq!(seen(&h, cx), []);
+}
+
+#[gpui_kit::test]
+fn a_big_folder_read_ahead_is_let_go_once_nothing_needs_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    standard_disk(&h.disk);
+    let roots = ["a", "b", "c", "big"].map(|name| folder("C:\\", name));
+    h.disk.folder("C:\\", roots.to_vec());
+    let many = (0..=nav::PREFETCH_ENTRIES).map(|i| file("C:\\big", &format!("{i}.txt"), 1, 1));
+    h.disk.folder("C:\\big", many.collect());
+    assert!(h.go(cx, "C:\\"));
+    let peeked = |h: &Harness, cx: &TestAppContext| -> Vec<String> {
+        let mut folders: Vec<String> = h.read(cx, |e| {
+            e.peeks().iter().map(|(path, _)| path.text().into_owned()).collect()
+        });
+        folders.sort();
+        folders
+    };
+    let later = |h: &Harness, cx: &mut TestAppContext| h.run(cx, |e, _| e.age_prefetched(Duration::from_millis(2500)));
+    // Still fresh, a click may open it with what was read: another folder read ahead leaves it alone.
+    h.run(cx, |e, cx| e.prefetch_folder("C:\\big", cx));
+    h.run(cx, |e, cx| e.prefetch_folder("C:\\a", cx));
+    assert_eq!(peeked(&h, cx), ["C:\\a", "C:\\big"]);
+    // A while later, with neither the pointer nor the keyboard on it, the next folder read ahead lets it go. The
+    // small one stays.
+    later(&h, cx);
+    h.run(cx, |e, cx| e.prefetch_folder("C:\\b", cx));
+    assert_eq!(peeked(&h, cx), ["C:\\a", "C:\\b"]);
+    // The keyboard on it keeps it: its row says what is in it.
+    h.run(cx, |e, cx| e.select_only(Some(Path::new("C:\\big")), cx));
+    h.run(cx, |e, cx| e.prefetch_folder("C:\\big", cx));
+    later(&h, cx);
+    h.run(cx, |e, cx| e.prefetch_folder("C:\\a", cx));
+    assert_eq!(peeked(&h, cx), ["C:\\a", "C:\\b", "C:\\big"]);
+    // So does the pointer resting on it.
+    h.run(cx, |e, cx| e.select_only(None, cx));
+    h.run(cx, |e, cx| e.hover_folder(Path::new("C:\\big"), cx));
+    later(&h, cx);
+    h.run(cx, |e, cx| e.prefetch_folder("C:\\b", cx));
+    assert_eq!(peeked(&h, cx), ["C:\\a", "C:\\b", "C:\\big"]);
+    // The pointer leaves and the tab goes elsewhere: nothing needs it any more.
+    h.run(cx, |e, _| e.leave_folder());
+    later(&h, cx);
+    assert!(h.go(cx, "C:\\c"));
+    assert_eq!(peeked(&h, cx), ["C:\\a", "C:\\b"]);
 }
 
 #[gpui_kit::test]

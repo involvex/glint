@@ -21,13 +21,13 @@ A native Windows app written in Rust. Free, open source, and no account.
 
 **[Download the installer](https://github.com/shadijhade/glint/releases/latest/download/Glint-setup.exe)** · [Website](https://glint.rafd.tech/) · [What's new](#whats-new) · [Features](#features) · [Benchmarks](#benchmarks) · [Shortcuts](#keyboard-shortcuts) · [简体中文](README.zh-CN.md)
 
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/demo-still.webp"><source type="image/avif" srcset="screenshots/demo.avif"><img src="screenshots/demo-still.webp" alt="Glint over a mountain lake, from sunrise to the northern lights: a folder of photos opens and its tiles grow with the wheel, an archive shows the size of every folder and then a map of them, a search finds files as it is typed, Quick Look shows them on Space, and two more folders join the first in one tab" width="100%"></picture>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/demo-still.webp"><source type="image/avif" srcset="screenshots/demo.avif"><img src="screenshots/demo-still.webp" alt="A click through Glint 1.0: the wheel turns a list of photos into tiles that grow, an archive shows the size of every folder and then a map of them, a search finds files as it is typed, Quick Look shows a PDF, a spreadsheet, code, a picture and a video on Space, two more folders join the first in one tab, the window wears six of the 92 themes, and three of the 13 plugins turn a 3D model, arrange the pages of a PDF and edit a photo" width="100%"></picture>
 
 </div>
 
 ## Why Glint
 
--   **Folders open in milliseconds.** System32's 5,097 items are on screen 12 ms after you press Enter, and a folder of 100,000 files in 47 ms (11 ms if the pointer rested on it first). Glint itself is up, with your folder in it, about a quarter of a second after you start it.
+-   **Folders open in milliseconds.** System32's 5,133 items are on screen 9.4 ms after you press Enter, and a folder of 100,000 files in 53 ms (9 ms if the pointer rested on it first). Glint itself is up, with your folder in it, about a fifth of a second after you start it.
 -   **Every folder shows its size.** File Explorer keeps folder sizes in Properties. Glint puts them in the list as the folder opens (all of `C:\Windows` in 0.4 ms from the index), and draws any folder as a map of what fills it, like WizTree.
 -   **Any file on any drive, as you type.** Turn on instant search and a small service reads each NTFS drive's Master File Table once, the way Everything does, then follows every change: every `kernel32.dll` on three drives, among 3 million names, in 7.7 ms. Without it, fd streams results as it finds them.
 -   **One search for names and contents.** ripgrep reads inside the files from the same box, and a file found by what it holds is a row like any other, with the lines that matched under it. PDFs, Office documents and the text in pictures too.
@@ -36,7 +36,7 @@ A native Windows app written in Rust. Free, open source, and no account.
 -   **More to do with files.** Rename hundreds of files at once (by pattern or by example), and take it all back with `Ctrl+Z`.
 -   **Folders with a past.** **Time Machine** (`Ctrl+Shift+H`) lays a folder's history out from Windows' shadow copies and the drive's change journal, and restores from it.
 -   **Tabs and two panes.** Each pane has its own tabs, and two folders compare and sync down through every subfolder.
--   **Still Windows.** Copy, move and delete run on Windows' own file engine, with its progress, *Replace or Skip*, Recycle Bin and UAC. The clipboard, drag and drop and Windows' own context menu work with File Explorer and every other app.
+-   **Still Windows.** Copies and moves that take a while or need an answer go through Windows' own file engine, with its progress, *Replace or Skip* and UAC. Glint does the quick ones itself, several times faster. Deletes go to the Recycle Bin. The clipboard, drag and drop and Windows' own context menu work with File Explorer and every other app.
 
 ## Install
 
@@ -63,49 +63,49 @@ Glint needs Windows 10 or 11, 64-bit, and nothing else: it draws its own window,
 > [!NOTE]
 > The installer isn't code-signed yet, so Windows may say *Windows protected your PC*: choose **More info**, then **Run anyway** ([why](SECURITY.md#code-signing-and-privacy-policy)). If your browser holds the download back, choose **Keep**. With Smart App Control on, Windows doesn't run it at all: get Glint from the Microsoft Store there.
 
-**[Code signing policy](SECURITY.md#code-signing-and-privacy-policy):** Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Glint is applying for this; releases up to 1.0.0 aren't signed yet.
+**[Code signing policy](SECURITY.md#code-signing-and-privacy-policy):** Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Glint is applying for this; releases up to 1.1.0 aren't signed yet.
 
 ## What's new
 
-**1.0.0** (December 25, 2026) is the biggest update so far: themes that change the whole window, plugins with a marketplace of their own, and shorter ways through everyday work.
+**1.1.0** (December 28, 2026) is mostly what you asked for after 1.0: a view for photos, shortcuts of your own, and a portable Glint that can do what an installed one can.
 
--   **Themes that change the whole window:** colors, icons, shapes and fonts, where the tabs, the sidebar and the toolbar are, and what is behind it all, with snow, rain and fireflies that move. **Settings → Themes → Open the gallery** shows [92 to begin with](https://shadijhade.github.io/glint-themes/). Try one on your own window, and keep all of it or only the parts you like. **Settings → Layout** moves the tabs, the sidebar and the toolbar without a theme, and can hide the folder header, the column headers and the toolbar ([#114](https://github.com/shadijhade/glint/issues/114), [#115](https://github.com/shadijhade/glint/issues/115)).
--   **Plugins, with a marketplace in Glint:** [13 to begin with](https://shadijhade.github.io/glint-plugins/), for Git, photos, videos, PDFs, mail, 3D models, SFTP and S3 servers, and for making themes. `Ctrl+K`, then **Plugin marketplace**, shows what each one adds and what it may do before you install it. **Make a plugin** begins one of your own ([how](https://github.com/shadijhade/glint-plugins/blob/master/GUIDE.md)).
--   **Sort photos in Quick Look:** it takes the shape of the picture and can be dragged aside ([#83](https://github.com/shadijhade/glint/issues/83)). `Delete` and the labels on `Alt+1`…`Alt+9` work in it, and the next photo of the same size opens at the spot you zoomed into. HEIC, AVIF and RAW photos stay sharp when you zoom in, and GIFs play (made by [PortgasDev](https://github.com/PortgasDev), [#92](https://github.com/shadijhade/glint/issues/92)).
--   **Files where they belong, from the keyboard:** `F7` puts the selection in a new folder, `Ctrl+Shift+S` moves it to a folder you use (type a few letters of that folder's name), `Ctrl+J` goes to the newest item ([#68](https://github.com/shadijhade/glint/issues/68)), and `Ctrl+Y` does again what `Ctrl+Z` took back.
--   **Better names:** `F2` suggests some, such as a document's title, a song's artist and title, or the day a photo was taken. **Batch rename** takes all the names as text, such as a column pasted from Excel.
--   **Drag and drop goes further:** hold dragged files over a folder and it opens. Hold them over a program for a moment, then drop them, and they open in it. You can also drag a picture from a web page, or an attachment from an email, into a folder.
--   **`Ctrl+K` knows more:** type `select *.tmp`, `undo` for one of the last ten steps, or the name of a setting or a tab, also of one you closed.
--   **The sidebar:** pin programs and files ([#80](https://github.com/shadijhade/glint/issues/80)), and bring over the folders you pinned in File Explorer ([#97](https://github.com/shadijhade/glint/issues/97)). Two switches in **Settings → Files** show your cloud drives there (made by [RafaelHGOliveira](https://github.com/RafaelHGOliveira)) and make the sidebar a slim strip that opens under the pointer ([#103](https://github.com/shadijhade/glint/issues/103)).
--   **Tabs and pins follow your folders:** they go along when you rename or move a folder in Glint. With instant search, a folder that another program moved is found again, and a search that finds nothing says where a file of that name went.
--   **Fixes:** after you copied or moved a folder into one of the same name, Undo also took away the files that had been there before, and the copy queue (off by default, but the basket uses it) could lose a file in rare cases: [the release notes](https://github.com/shadijhade/glint/releases/tag/v1.0.0) say when. Also deleted files that stayed in the list ([#107](https://github.com/shadijhade/glint/issues/107)), drives that stayed *Not ready* ([#116](https://github.com/shadijhade/glint/issues/116)), Microsoft Defender's scan missing from Windows' right-click menu ([#96](https://github.com/shadijhade/glint/issues/96)), and long Arabic names that were cut short ([#110](https://github.com/shadijhade/glint/issues/110)).
+-   **A view for photos:** the button next to Grid, or `Ctrl+Shift+1`, shows pictures and videos side by side in their own shapes. None is cropped, and every row fills the width. **Settings → Files → Folders open as** makes it, the grid or the columns the view of every folder ([#121](https://github.com/shadijhade/glint/issues/121)).
+-   **Shortcuts of your own:** **Settings → Keyboard shortcuts** changes the keys of every command, and menus and tooltips name yours from then on. With several panes open, `Tab` goes from one to the next ([#131](https://github.com/shadijhade/glint/issues/131)).
+-   **A portable Glint with everything:** instant search, `Win+E`, start with Windows, and updates that come by themselves. An installed Glint can keep its data on another drive or a server: **Settings → About → Data folder** ([#126](https://github.com/shadijhade/glint/issues/126), [more](docs/data-folder.md)).
+-   **Folders the way you want them:** they show the icon you gave them in Windows, or that OneDrive gave its own ([#140](https://github.com/shadijhade/glint/issues/140)). **Sort by** can put the files first, or mix them with the folders ([#137](https://github.com/shadijhade/glint/issues/137)). In the grid they can be as wide as photos ([#139](https://github.com/shadijhade/glint/issues/139)), and the bars that show how full a drive is can have a color of their own ([#129](https://github.com/shadijhade/glint/issues/129)).
+-   **Phones and cameras:** plug one in with a USB cable, and it shows in **This PC** and in the sidebar. Its folders open like any other, and you can copy to and from them ([#141](https://github.com/shadijhade/glint/issues/141)).
+-   **More from plugins:** a plugin's preview can lie over a video while it plays ([#138](https://github.com/shadijhade/glint/issues/138)). New among the [15 plugins](https://shadijhade.github.io/glint-plugins/) are **Media Info**, for codecs, bitrates, HDR and tracks, and **ComfyUI Prompt Viewer**, made by [macxrus](https://github.com/macxrus). With the Theme Studio, **Submit to the gallery** sends in a theme of yours without a GitHub account.
+-   **Glint in older dialogs too:** with **Settings → Windows → Use Glint in Open and Save dialogs** on, it also stands in for most of those from before Vista, and for Browse For Folder.
+-   **Passwords of archives are soon forgotten:** when Glint's window closes, before the PC sleeps, and after 15 minutes without use. Until then they are encrypted in memory ([#132](https://github.com/shadijhade/glint/issues/132)).
+-   **Lighter:** in the tray Glint goes down to a few MB of memory. Thumbnails come sooner, and the preview of a file starts as you click it.
+-   **Fixes:** when you restored a folder from the Recycle Bin and a new one of its name was there by then, `Ctrl+Z` also took away the files that had been in the new one. **Ask before moving to the Recycle Bin** now asks ([#123](https://github.com/shadijhade/glint/issues/123)). Typing `i` also finds the Turkish `İ` and `ı` ([#130](https://github.com/shadijhade/glint/pull/130)), wildcards find more without instant search ([#124](https://github.com/shadijhade/glint/pull/124)), and a copy's notice stays in place ([#133](https://github.com/shadijhade/glint/pull/133)): all three made by [KawLLx](https://github.com/KawLLx).
 
-On Windows 11, the title bar and the sidebar now really show **Mica**, a soft tint of your desktop picture. **Settings → Appearance → Backdrop → Solid** brings the plain window back. A click on a folder in the sidebar's tree now shows the folders in it and leaves the tab where it is. `Enter` goes there.
+**Did you make a 7z file with a password in Glint? Make it again with this version.** The password of the old one is much easier to guess than it should be. **Do you use the portable zip?** Update it by hand one last time: quit Glint and unpack the new zip over its folder. Your data stays.
+
+A click on a pinned program that is open now brings its window to the front. `Shift+click` starts another one ([#120](https://github.com/shadijhade/glint/issues/120)).
+
+**1.0** brought themes that change the whole window, and plugins with a marketplace of their own ([release notes](https://github.com/shadijhade/glint/releases/tag/v1.0.0)).
 
 <p align="center"><a href="https://shadijhade.github.io/glint-themes/"><img src="screenshots/themes.webp" alt="Nine of the themes, each on Glint's window" width="100%"></a></p>
 
 <p align="center"><a href="https://shadijhade.github.io/glint-plugins/"><img src="screenshots/plugins.webp" alt="Nine of the plugins at work in Glint, in its light and its dark look" width="100%"></a></p>
 
-**0.27** put several folders in one tab, came as a portable zip too, and rebuilt Settings ([release notes](https://github.com/shadijhade/glint/releases/tag/v0.27.0)).
+Glint speaks ten languages. 1.0 brought **Brazilian Portuguese** (translated by PortgasDev) and **Hebrew** (translated by Amlaach). 0.18 brought **Chinese** (translated by Helius), **German** and **Arabic**, 0.24 **Russian** and **Spanish**, and 0.25 **Turkish** and **Polish**. Glint uses your Windows display language, and English for anything that isn't translated yet. Want to add a language or fix a translation? [Here's how](docs/translating.md).
 
-<p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/several-folders-still.webp"><source type="image/avif" srcset="screenshots/several-folders.avif"><img src="screenshots/several-folders-still.webp" alt="Two folders of the sidebar are dropped onto a folder of photos, one after the other, and share its tab: the button at the start of the address bar makes the photos large with the others beside them, and Pin group puts the three in the sidebar as one" width="100%"></picture></p>
+<p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/languages-still.webp"><source type="image/avif" srcset="screenshots/languages.avif"><img src="screenshots/languages-still.webp" alt="The same folder in ten windows that stand one behind the other and are drawn up one by one, each in another language: English, Turkish, German, Arabic, Russian, Spanish, Polish, Chinese, Brazilian Portuguese and Hebrew, the Arabic and the Hebrew one mirrored from right to left" width="100%"></picture></p>
 
-**1.0** adds **Brazilian Portuguese** (translated by PortgasDev) and **Hebrew** (translated by Amlaach). 0.18 brought **Chinese** (translated by Helius), **German** and **Arabic**, 0.24 **Russian** and **Spanish**, and 0.25 **Turkish** and **Polish**. Glint uses your Windows display language, and English for anything that isn't translated yet. Want to add a language or fix a translation? [Here's how](docs/translating.md).
-
-<p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/languages-still.webp"><source type="image/avif" srcset="screenshots/languages.avif"><img src="screenshots/languages-still.webp" alt="The same folder in eight windows that turn past, each in another language: English, Turkish, German, Arabic, Russian, Spanish, Polish and Chinese, the Arabic one mirrored from right to left" width="100%"></picture></p>
-
-Release notes: [1.0.0](https://github.com/shadijhade/glint/releases/tag/v1.0.0) · [Every release](https://github.com/shadijhade/glint/releases) · 0.27 put [several folders in one tab](https://github.com/shadijhade/glint/releases/tag/v0.27.0), 0.26 showed [Glint in other programs' dialogs](https://github.com/shadijhade/glint/releases/tag/v0.26.0), 0.25 made [deleting and undoing much faster](https://github.com/shadijhade/glint/releases/tag/v0.25.0), 0.24 added [larger text and a sidebar you arrange](https://github.com/shadijhade/glint/releases/tag/v0.24.0), 0.23 made [the preview a place to work](https://github.com/shadijhade/glint/releases/tag/v0.23.0), 0.22 [added to archives and opened odd names](https://github.com/shadijhade/glint/releases/tag/v0.22.0), 0.21 made [the right-click menu tell you more](https://github.com/shadijhade/glint/releases/tag/v0.21.0), 0.20 made [everyday moves easier](https://github.com/shadijhade/glint/releases/tag/v0.20.0), 0.19 made Glint [smaller and simpler](https://github.com/shadijhade/glint/releases/tag/v0.19.0), 0.18 [speaks Chinese, German and Arabic](https://github.com/shadijhade/glint/releases/tag/v0.18.0), 0.17 gave files [a label, tags and a comment that stay with them](https://github.com/shadijhade/glint/releases/tag/v0.17.0), 0.16 made Glint [calmer and quicker to get around](https://github.com/shadijhade/glint/releases/tag/v0.16.0), 0.15 gave files [a past, a place on the map and links that follow them](https://github.com/shadijhade/glint/releases/tag/v0.15.0), 0.14 made Glint [quicker, sharper and lighter](https://github.com/shadijhade/glint/releases/tag/v0.14.0), 0.13 made it [pay attention](https://github.com/shadijhade/glint/releases/tag/v0.13.0), 0.12 made it [smaller and quieter](https://github.com/shadijhade/glint/releases/tag/v0.12.0), 0.11 gave it [a window of its own](https://github.com/shadijhade/glint/releases/tag/v0.11.0), and 0.10 made it [a native app](https://github.com/shadijhade/glint/releases/tag/v0.10.0).
+Release notes: [1.1.0](https://github.com/shadijhade/glint/releases/tag/v1.1.0) · [Every release](https://github.com/shadijhade/glint/releases) · 1.0 brought [themes and plugins](https://github.com/shadijhade/glint/releases/tag/v1.0.0), 0.27 put [several folders in one tab](https://github.com/shadijhade/glint/releases/tag/v0.27.0), 0.26 showed [Glint in other programs' dialogs](https://github.com/shadijhade/glint/releases/tag/v0.26.0), 0.25 made [deleting and undoing much faster](https://github.com/shadijhade/glint/releases/tag/v0.25.0), 0.24 added [larger text and a sidebar you arrange](https://github.com/shadijhade/glint/releases/tag/v0.24.0), 0.23 made [the preview a place to work](https://github.com/shadijhade/glint/releases/tag/v0.23.0), 0.22 [added to archives and opened odd names](https://github.com/shadijhade/glint/releases/tag/v0.22.0), 0.21 made [the right-click menu tell you more](https://github.com/shadijhade/glint/releases/tag/v0.21.0), 0.20 made [everyday moves easier](https://github.com/shadijhade/glint/releases/tag/v0.20.0), 0.19 made Glint [smaller and simpler](https://github.com/shadijhade/glint/releases/tag/v0.19.0), 0.18 [speaks Chinese, German and Arabic](https://github.com/shadijhade/glint/releases/tag/v0.18.0), 0.17 gave files [a label, tags and a comment that stay with them](https://github.com/shadijhade/glint/releases/tag/v0.17.0), 0.16 made Glint [calmer and quicker to get around](https://github.com/shadijhade/glint/releases/tag/v0.16.0), 0.15 gave files [a past, a place on the map and links that follow them](https://github.com/shadijhade/glint/releases/tag/v0.15.0), 0.14 made Glint [quicker, sharper and lighter](https://github.com/shadijhade/glint/releases/tag/v0.14.0), 0.13 made it [pay attention](https://github.com/shadijhade/glint/releases/tag/v0.13.0), 0.12 made it [smaller and quieter](https://github.com/shadijhade/glint/releases/tag/v0.12.0), 0.11 gave it [a window of its own](https://github.com/shadijhade/glint/releases/tag/v0.11.0), and 0.10 made it [a native app](https://github.com/shadijhade/glint/releases/tag/v0.10.0).
 
 ## Benchmarks
 
 | Task | Where | Found | Time |
 | :--- | :--- | ---: | ---: |
-| Start Glint ¹ | to its window with `C:\Windows\System32` in it | 5,097 items | 231 ms |
-| Open a folder | `C:\Windows` | 114 items | 9.8 ms |
-| | `C:\Windows\System32` | 5,097 items | 12 ms |
-| | `C:\Windows\WinSxS` | 25,228 items | 23 ms |
-| | a test folder | 100,000 files | 47 ms |
-| | the same folder, read ahead ² | 100,000 files | 11 ms |
+| Start Glint ¹ | to its window with `C:\Windows\System32` in it | 5,133 items | 200 ms |
+| Open a folder | `C:\Windows` | 114 items | 6.8 ms |
+| | `C:\Windows\System32` | 5,133 items | 9.4 ms |
+| | `C:\Windows\WinSxS` | 21,629 items | 29 ms |
+| | a test folder | 100,000 files | 53 ms |
+| | the same folder, read ahead ² | 100,000 files | 9.0 ms |
 | Size every folder ³ | `C:\Windows` | 56 GB | 0.4 ms |
 | Map disk usage ³ | all of `C:\`, six levels down | 20,000 biggest of 464 GB | 53 ms |
 | Find files by name ³ | `kernel32.dll` on all three drives | 18 files | 7.7 ms |
@@ -119,9 +119,9 @@ Release notes: [1.0.0](https://github.com/shadijhade/glint/releases/tag/v1.0.0) 
 | | the same files in a solid 7z | 54,001 items | 60 ms |
 | | a folder in the zip after that | 500 items | 8.9 ms |
 
-Each time runs from pressing Enter until everything is on screen, as the app's status bar reports it: the median of 5 runs, with the files already in Windows' cache (as when you browse back and forth). Intel Core Ultra 7 265K, NVMe SSD, Windows 11, release build. The status bar shows the time for every folder and search, so you can check these numbers on your own PC; built from source, `npm run bench` measures folders, search, copies and start-up for you.
+Each time runs from pressing Enter until everything is on screen, as the app's status bar reports it: the median of 5 to 7 runs, with the files already in Windows' cache (as when you browse back and forth). Intel Core Ultra 7 265K, NVMe SSD, Windows 11, release build. The status bar shows the time for every folder and search, so you can check these numbers on your own PC; built from source, `npm run bench` measures folders, search, copies and start-up for you.
 
-<sub>¹ From the moment Windows makes the process to the folder painted in its window, the median of 7 starts. Most of it is Windows loading the display driver (155 ms), which Glint does on a thread of its own while the rest of it starts.</sub>
+<sub>¹ From the moment Windows makes the process to the folder painted in its window, the median of 7 starts. Most of it is Windows loading the display driver (about 140 ms), which Glint does on a thread of its own while the rest of it starts.</sub>
 
 <sub>² A folder is read ahead while the pointer or the keyboard rests on it, and its row says what is in it meanwhile. Opening it then only has to draw it.</sub>
 
@@ -145,7 +145,7 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 <td colspan="2" align="center">The size of every folder, in the list, then <b>Disk usage</b>: what fills it</td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/hero.webp" alt="A project folder in the dark theme: its head with a chip for every kind of file in it, and the preview pane showing a picture"></td>
+<td width="50%"><img src="screenshots/hero.webp" alt="A project folder in the dark theme: its head with chips for the kinds of files in it, labeled files washed in their colors, and the preview pane showing a picture"></td>
 <td width="50%"><img src="screenshots/light.webp" alt="The same folder in the light theme"></td>
 </tr>
 <tr>
@@ -159,7 +159,7 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 -   **Disk usage map.** A treemap like WizTree's, six levels deep, colored by kind of file, by age, or by what grew in the last day, week or month.
 -   **A head on every folder.** What's in it (*6 folders · 15 files · 13 MB*), a chip for each kind of file to show only those, **History** when it would show something, and a soft wash of light behind the window in the color of the place you're in.
 -   **It answers before you ask.** Rest the pointer on a folder and its row says what's in it: Glint has read it by then, so opening it takes a frame.
--   **List, grid, columns and gallery.** Windows' own thumbnails in seven tile sizes, a Columns view (`Ctrl+Shift+9`), **Group by** kind, date, size, type or label, and a Gallery of your photos and videos by month.
+-   **List, grid, photos, columns and gallery.** Windows' own thumbnails in seven tile sizes, a Photos view that crops nothing (`Ctrl+Shift+1`), a Columns view (`Ctrl+Shift+9`), **Group by** kind, date, size, type or label, and a Gallery of your photos and videos by month.
 
 [More about browsing →](docs/features.md#browsing)
 
@@ -188,7 +188,7 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 <td align="center">Instant search over every NTFS drive</td>
 </tr>
 <tr>
-<td colspan="2"><picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/search-still.webp"><source type="image/avif" srcset="screenshots/search.avif"><img src="screenshots/search-still.webp" alt="A word typed in the search box: the files with it in their names come up as it is typed, and Enter adds the files with it inside them" width="100%"></picture></td>
+<td colspan="2"><picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/search-still.webp"><source type="image/avif" srcset="screenshots/search.avif"><img src="screenshots/search-still.webp" alt="A word typed in the search box: the files with it in their names come up as it is typed, and Enter adds the lines with it inside the files" width="100%"></picture></td>
 </tr>
 <tr>
 <td colspan="2" align="center">Names turn up as you type, <b>Enter</b> looks inside the files</td>
@@ -228,6 +228,12 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 ### Tabs, two panes and the grid
 
 <table>
+<tr>
+<td colspan="2"><picture><source media="(prefers-reduced-motion: reduce)" srcset="screenshots/several-folders-still.webp"><source type="image/avif" srcset="screenshots/several-folders.avif"><img src="screenshots/several-folders-still.webp" alt="Two folders of the sidebar are dropped onto a folder of photos, one after the other, and share its tab: the button at the start of the address bar makes the photos large with the others beside them, and Pin group puts the three in the sidebar as one" width="100%"></picture></td>
+</tr>
+<tr>
+<td colspan="2" align="center">Several folders in one tab: drag folders from the sidebar onto the files</td>
+</tr>
 <tr>
 <td width="50%"><img src="screenshots/dual-pane.webp" alt="Two panes side by side, each with its own list of tabs in the rail: a project folder as a list, and its photos as a grid"></td>
 <td width="50%"><img src="screenshots/grid-view.webp" alt="A folder of 24 photos as a grid of thumbnails"></td>
@@ -319,13 +325,13 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 
 ### For developers
 
--   **Open in** VS Code, Cursor, Zed or your terminal.
+-   **Open in** VS Code, Cursor, Zed, Antigravity, Windows Terminal, WezTerm or yazi.
 
 [More for developers →](docs/features.md#for-developers)
 
 ### At home on Windows
 
--   **Windows' own file engine** for every copy, move, delete and rename, and `Ctrl+Z` takes them back.
+-   **Windows' own file engine** for big copies, moves to another drive and name conflicts. Glint does the quick work itself, several times faster, and `Ctrl+Z` works either way.
 -   **Windows' own menu** on `Shift`+right-click, Properties and Open with, and OneDrive's sync marks.
 -   **Mica and your accent color**, the Recycle Bin as a place, and the taskbar button's jump list.
 -   **Open in Glint** from File Explorer, `Win+E` and folders that open in Glint by default (installer copy), and `Ctrl+G` or `Ctrl+Alt+G` to take any file dialog to Glint's folder.
@@ -367,7 +373,7 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 | `Ctrl+F` | Search: typing filters the folder, `Enter` searches below it |
 | `Ctrl+Alt+F` | Quick search over every drive, from any app |
 | `Ctrl+T` · `Ctrl+W` · `Ctrl+Shift+T` | New tab · close it · bring the last one back |
-| `Ctrl+Shift+D` · `F6` | Two panes · switch between them |
+| `Ctrl+Shift+D` · `F6` / `Tab` | Two panes · switch between them |
 | `F2` | Rename (several selected: batch rename) |
 | `Alt+1`…`Alt+9` · `Alt+T` · `Alt+N` | A label (`Alt+0`: none) · the tags · the comment |
 | `Ctrl+Z` · `Ctrl+Y` | Undo the last copy, move, rename, delete or new item · Redo it |
@@ -383,7 +389,8 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 | :--- | :--- |
 | `Enter` | Open the selection (an archive opens like a folder) |
 | `Space` | Quick Look: the focused item full size. Arrows move through the folder, `PageUp`/`PageDown` scroll it; `Space` or `Esc` closes |
-| `Ctrl+F` · `Ctrl+G` in a preview | Find in what's previewed (in a table or a tree, filter its rows) · Go to a line of a text |
+| `Ctrl+F` · `Ctrl+G` in a preview | Find in what's previewed (in a table or a tree, filter its rows) · Go to a line of a text, a page of a PDF or an offset in hex |
+| `Shift+F10` / `Menu` | Open the right-click menu for the selection (or what's previewed) |
 | `Ctrl+K` / `Ctrl+P` | Command palette: folders you use, paths and every command |
 | `Shift`+right-click | Windows' own context menu (also **Show more options** in Glint's) |
 | `Tab` in the search box | Put in the filters the plain words stand for (`pdfs over 5 mb` → `ext:pdf size:>5mb`) |
@@ -396,8 +403,10 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 | `Ctrl+Shift+D` | Dual pane on or off |
 | `Ctrl+Shift+M` | Compare the two panes |
 | `Ctrl+Shift+U` | Swap the panes |
+| `Ctrl+Alt+← → ↑ ↓` · `Ctrl+Alt+Shift+← → ↑ ↓` | Go to the tiled pane on that side · move the current pane there |
+| `Ctrl+Shift+Enter` · `Ctrl+Shift+G` | Zoom one tiled pane to fill the tab (again: put it back) · cycle pane layouts |
 | `Ctrl+M` | Compare two selected files (or one selected in each pane) |
-| `F6` | Switch to the other pane |
+| `F6` / `Tab` | Switch to the other pane (`Tab` from the list, grid or disk usage map) |
 | `Alt+Left` / `Backspace` / mouse button 4 · `Alt+Right` / mouse button 5 · `Alt+Up` / `Ctrl+Backspace` | Back · Forward · Up, a folder a press as far as This PC |
 | `Alt+Down` | Back down, toward the folder you came out of |
 | `Ctrl+L` / `Alt+D` / `F4` | Type a path in the address bar |
@@ -405,7 +414,7 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 | `Ctrl+F` / `Ctrl+E` / `F3` | Search: typing filters (and searches subfolders, where instant search covers them), `Enter` searches subfolders, `Esc` clears |
 | `Esc` | Back out of one thing a press: a menu, a dialog, a rename, the selection, the search. With nothing left, it minimizes the window |
 | `Ctrl+Shift+F` | Search this folder and below: names, and inside the files |
-| `Ctrl+Shift+2` / `Ctrl+Shift+6` / `Ctrl+Shift+9` | Grid view (thumbnails) / list view / columns view |
+| `Ctrl+Shift+1` / `Ctrl+Shift+2` / `Ctrl+Shift+6` / `Ctrl+Shift+9` | Photos view / grid view (thumbnails) / list view / columns view |
 | `Ctrl+=` / `Ctrl+-` · `Ctrl`+wheel | In the grid: bigger / smaller tiles (`Ctrl+0`: medium) |
 | `Ctrl`+wheel · pinch | Zoom the folder's layout: in from the list to the grid's smallest tiles and on to bigger ones, out the same way back |
 | `Arrows`, `Home`, `End`, `PageUp/Down` | Move: in the grid, `Left` and `Right` too (`Shift` extends the selection, `Ctrl` moves without selecting) |
@@ -436,6 +445,26 @@ A tour of what Glint does. **Every feature, in detail: [docs/features.md](docs/f
 | `Alt+F` | Freeze order: keep the folder's rows where they are while files change (again: sort once) |
 | `Alt+1`…`Alt+9` · `Alt+0` | Give the selection the first nine labels (on items that all have it already: take it off) · no label |
 | `Alt+T` · `Alt+N` | Edit the selection's tags · its comment (`Ctrl+Enter` saves) |
+| `Shift+Alt+↑` / `Shift+Alt+↓` | Move a section or a pin in the sidebar |
+
+#### Quick Look
+
+| Key | Action |
+| :--- | :--- |
+| `Space` (tap / hold) · `Esc` | Close Quick Look (hold `Space` to peek while held) · leave a box or view, then close |
+| `Enter` | Open the item |
+| `Arrows`, `Home`, `End` · `PageUp`/`PageDown` | Move through the folder (or selection) · scroll the preview |
+| `Ctrl+←` / `Ctrl+→` | Seek backward / forward in a video or song |
+| `Ctrl+C` · `Delete` · `Ctrl+Z` | Copy · move to the Recycle Bin and advance to the next item · undo |
+| `Alt+1`…`Alt+9` · `Alt+0` | Label the item · clear its label |
+| `Ctrl+F` · `Ctrl+G` · `Shift+F10` / `Menu` | Find · go to a line, page or offset · item's menu |
+
+#### Compare two files
+
+| Key | Action |
+| :--- | :--- |
+| `Alt+↑` / `Alt+↓` | Previous / next change |
+| `Ctrl+F` | Find text in both files |
 
 #### Disk usage map
 
@@ -475,11 +504,17 @@ Glint is Rust from end to end. [GPUI](https://www.gpui.rs/), the UI framework of
 
 | Crate | What it is |
 | :--- | :--- |
-| [`crates/glint`](crates/glint) | `Glint.exe`: a thin `main.rs`, its resources, the bundled tools and the installer |
-| [`crates/glint-ui`](crates/glint-ui) | Everything on screen, on GPUI |
-| [`crates/glint-core`](crates/glint-core) | The engine, with no window: files, search, archives, media and tools |
-| [`crates/glint-model`](crates/glint-model) | Pure logic: entries, sorting and grouping, search terms, paths, the saved state, words |
-| [`crates/glint-index`](crates/glint-index) | The instant search service: each NTFS drive's Master File Table and USN journal, for name search, folder sizes and disk-usage maps |
+| [`crates/glint`](crates/glint) | `Glint.exe`: a thin `main.rs`, worker entry points, resources, bundled tools and the installer |
+| [`crates/glint-ui`](crates/glint-ui) | The app shell on GPUI: startup, windows, workspace chrome and updater |
+| [`crates/glint-views`](crates/glint-views) | Every view on screen: panes, bars, file lists, previews, settings, dialogs and notices |
+| [`crates/glint-explorer`](crates/glint-explorer) | Window state and services with no views: panes, tabs, listings, selection, live settings and saved state |
+| [`crates/glint-kit`](crates/glint-kit) | Lowest UI layer with no app state: controls, layout helpers, theme tokens, icons, i18n (`t!`) and actions |
+| [`crates/glint-core`](crates/glint-core) | The engine, with no window: file operations, search, archives, media, previews, plugins and tools |
+| [`crates/glint-win`](crates/glint-win) | Safe Rust wrappers over Win32, COM, shell, GDI, clipboard, credentials and memory hygiene |
+| [`crates/glint-model`](crates/glint-model) | Pure logic with no GPUI or engine: entries, sorting and grouping, paths, marks, saved state and formatting |
+| [`crates/glint-query`](crates/glint-query) | Search query syntax (`ext:`, `size:`, `dm:`, media and mark filters) shared across the index, window and engine |
+| [`crates/glint-num`](crates/glint-num) | Checked and saturating number conversions shared across every crate |
+| [`crates/glint-index`](crates/glint-index) | The instant search service (`glint-index.exe`): each NTFS drive's Master File Table and USN journal, for name search, folder sizes and disk-usage maps |
 
 <details>
 <summary><b>Under the hood, part by part</b></summary>
@@ -489,14 +524,14 @@ Glint is Rust from end to end. [GPUI](https://www.gpui.rs/), the UI framework of
 -   **Folder sizes**: the index's per-folder totals, otherwise pdu. It took over from dust, giving the same totals 14–30% faster: the subfolders of `C:\Windows` are sized in 4.9 s instead of 6.9 s, and its map is measured in 4.7 s instead of 6.7 s (warm cache, the median of 5).
 -   **Thumbnails**: Windows' thumbnail cache through `IShellItemImageFactory` (thumbnails only, from the cache only: about a millisecond each), on worker threads that are each a COM apartment of their own. What the cache doesn't have is made by the file type's thumbnail handler: Windows' photo provider runs on Glint's own threads with `IThumbnailCache` and `WTS_EXTRACTINPROC` (220 a second with 8 threads, where the isolated process Windows uses for other handlers makes about 50 however many ask), and Windows caches each one as if Explorer had made it. Requests wait in their tab's queue, shared between panes showing the same file, and are dropped when the tiles asking for them scroll away. Each tile asks at its size in screen pixels; when the cache answers with a smaller size it has (it keeps 16 to 2,560 px versions), the thumbnail is made at the size asked, and the smaller one is the answer only for online-only files or when making fails. Each answer reaches the window as pixels, and both sides keep the latest ones in memory.
 -   **Disk usage map**: one request to the index returns the biggest files and folders six levels down (folders are walked biggest first, so nothing too small to draw is looked at), or pdu's JSON tree when the index doesn't have the folder. Either way it goes straight to the window and is drawn as a squarified treemap. For all of C: here (464 GB, 2.9 million MFT records) the service answers in 19 ms for the 20,000 biggest items six levels down, and the map is on screen 53 ms after the click; on a synthetic index of 2.86 million records it takes 9–17 ms, whether the map goes 4 or 32 levels down.
--   **Archives**: [zip](https://github.com/zip-rs/zip2) reads a zip's central directory, served from memory in one read of the file's end (13 ms for 50,000 entries, where reading it from the file takes 150 ms), and [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2) reads a 7z's header, once Glint has checked how big it unpacks to. Tars and cabinets are read by Glint's own readers, and gzip, xz, bzip2, Zstandard, LZ4 and LZX by pure Rust decoders. RAR is read with [rars](https://github.com/bitplane/rars), in a process of its own that can't change your files. All of it is pure Rust. The entries become a tree of folders kept in memory, with safe Windows names and folder totals, and each listing reaches the list the same way as a folder's. A file is extracted only when it's previewed, opened or copied, cut off at its declared size, and copies out go through `IFileOperation` from a staging folder. See [docs/archives.md](docs/archives.md).
+-   **Archives**: [zip](https://github.com/zip-rs/zip2) reads a zip's central directory, served from memory in one read of the file's end (13 ms for 50,000 entries, where reading it from the file takes 150 ms), and [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2) reads a 7z's header, once Glint has checked how big it unpacks to. Tars and cabinets are read by Glint's own readers, and gzip, xz, bzip2, Zstandard, LZ4 and LZX by pure Rust decoders. RAR is read with [rars](https://github.com/bitplane/rars), in a process of its own that can't change your files. All of it is pure Rust. The entries become a tree of folders kept in memory, with safe Windows names and folder totals, and each listing reaches the list the same way as a folder's. A file is extracted only when it's previewed, opened or copied, cut off at its declared size, and what's copied out goes to a staging folder first, then on like any other copy. See [docs/archives.md](docs/archives.md).
 -   **Inside files**: ripgrep's JSON output, streamed in batches, each file it names read once for its size and date so it is a row like any other. Documents are read by worker processes of Glint's own (pdf-extract for PDFs, their XML for the rest), each held to 1 GB and 30 seconds.
 -   **Previews of its own**: Markdown through [markdown-rs](https://github.com/wooorm/markdown-rs), drawn by the window itself with no HTML made from it; JSON, YAML and TOML read with [jaq](https://github.com/01mf02/jaq)'s readers by a worker process of Glint's own, and jq filters run in jaq, both held to 1 GB and 10 seconds; workbooks through [calamine](https://github.com/tafia/calamine).
 -   **Windows shares**: Windows' own SMB client (`WNetAddConnection2`, with no drive letter), signed in to once a session with the connection's user name and the password Credential Manager keeps. See [docs/remote.md](docs/remote.md).
 -   **Previews from Windows**: the file type's preview handler (`IPreviewHandler`), the one File Explorer uses, created out of process (Office's run in Word, Excel and PowerPoint; others in `prevhost.exe`) and drawing in a window over the preview pane. A thread of Glint's with its own COM apartment owns that window and talks to the handler, so the UI never waits on one, and a watchdog cancels a call that hangs. GPUI's window is a DirectComposition window that a handler's child window can't draw over, so the handler is hosted in an owned pop-up kept over the pane's rectangle, and Glint hides it while a menu, dialog or toast covers the pane.
 -   **Comparing folders**: Rust walks both trees side by side and answers with each top-level item's status and what Sync copies each way; files compare by date and size, or byte for byte when asked, reading both until they differ.
 -   **Quick search**: `RegisterHotKey` on a thread of its own, and a second, borderless window of the app that searches as Files does.
--   **File operations**: Windows' `IFileOperation` (the engine Explorer uses), the clipboard formats Explorer reads, and OLE drag and drop.
+-   **File operations**: Windows' `IFileOperation` (the engine Explorer uses), the clipboard formats Explorer reads, and OLE drag and drop. What that engine would do without asking, Glint does itself where it's faster: small copies on SSDs with several threads, moves of files within a drive by a rename, and deletes by a rename into the Recycle Bin's folder, beside the `$I` record Explorer reads.
 -   **Live folders**: [notify](https://github.com/notify-rs/notify) watches the folders on screen (one per pane).
 -   **Tabs and panes**: every tab keeps its own state, and its name searches and pdu runs go in a lane of their own in Rust, so tabs and panes never stop each other's work.
 -   **Opening folders from Windows**: per-user shell verbs under `HKEY_CURRENT_USER\Software\Classes` (no administrator rights) run `Glint.exe "%V"`, and a later launch hands its folders to the window that's open (a named mutex decides which copy is first; the later one sends its folders to the first's hidden message window as `WM_COPYDATA` and ends). What Glint can't open goes back to File Explorer before any window shows. See [docs/explorer-integration.md](docs/explorer-integration.md).
@@ -528,27 +563,62 @@ cargo run -p glint
 
 The first build compiles GPUI and all the other dependencies, which takes several minutes; later ones take seconds. Everything builds into `target\ui` (set in `.cargo/config.toml`). `cargo build --release -p glint -p glint-index` makes `Glint.exe` and the instant search service in `target\ui\release`, and `npm run installer` packs them into `Glint-setup.exe`. `node scripts/fetch-tools.mjs` downloads the official Windows x64 builds of ripgrep and fd into `crates/glint/binaries/` and verifies them against the SHA-256 digests in `pinned.json` there; `crates/glint/build.rs` copies them next to the built `Glint.exe`. The release workflow builds a release on top of that: the update package the app installs, code signing, and the winget and Scoop manifests ([CONTRIBUTING.md](CONTRIBUTING.md#releases)).
 
-The checks to run before you commit:
-
-```bash
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-npm run test:signing
-```
+Run the formatting, lint, test, and script checks listed in [CONTRIBUTING.md](CONTRIBUTING.md#checks) before committing.
 
 `powershell -STA -File tests\e2e\run.ps1` drives a debug `Glint.exe` the way a person does, with real clicks and keys ([tests/e2e/README.md](tests/e2e/README.md)). A release build hands its folders to an installed Glint that's running, so try one under a name and identifier of its own ([how](docs/explorer-integration.md#trying-it-without-touching-your-glint)). The index's tests (MFT record parsing, queries, disk-usage maps, folder totals under random changes, snapshots, the wire format, and a real named-pipe round trip with its ACL) run without administrator rights.
 
 ## Roadmap
 
--   [ ] Code-signed installers (the SignPath Foundation invited a new application once Glint is better known)
--   [x] 0.17: a label, tags and a comment on every file and folder, XYplorer's brought along, and a sidebar that is all in sight
--   [x] 0.16: a quieter window, right-click menus by importance, Hop mode, named workspaces, the basket's drawer, and a faster Time Machine
--   [x] 0.15: Time Machine, rename by example, and File Lego
--   [x] 0.14: quicker, sharper and lighter: Back that remembers searches, Flat view, matched checksums, and 11 MB less
--   [x] 0.13: a right-click menu and a dock that know what you picked, and Settings reworked
--   [x] 0.12: smaller and quieter, with what the move to a native window had stopped running again
--   [x] 0.11: a window of its own (one bar, tabs in a rail, a dock) and one search for names and contents
--   [x] 0.10: a native app in Rust and GPUI, with no web view
+Glint 1.0 made it a fast, native explorer with themes and plugins on Windows x64. Looking ahead, the goal is to grow Glint into a trusted, cross-platform file platform — still pure Rust on GPUI, still local-first, and still without accounts or telemetry.
+
+### Platforms & trust
+
+-   [ ] **Code-signed installers** — free open-source code signing through [SignPath Foundation](https://signpath.org) (application in progress) so `Glint-setup.exe` installs without SmartScreen warnings and works under Smart App Control, alongside GitHub build attestations.
+-   [ ] **Windows on ARM64** — native `aarch64` builds of `Glint.exe`, the instant search service, bundled `rg`/`fd`, installer, portable zip, and Microsoft Store package for Snapdragon X and Windows ARM devices.
+-   [ ] **Linux** — native GPUI build for Wayland and X11, building on Glint's platform-neutral core (`glint-model`, `glint-query`, GPUI): `fanotify`/`inotify` watching and fast local indexing, FreeDesktop Trash, extended attributes (`xattr`) so labels, tags, and comments stay with files, and native packaging (`AppImage`, Flatpak, distro packages).
+-   [ ] **macOS** — native GPUI build for Apple Silicon and Intel Macs: FSEvents/Spotlight-backed search, APFS instant clones, extended attributes for marks, Quick Look parity, and native drag-and-drop and Services integration.
+
+### Files, search & everyday power
+
+-   [ ] **Keyboard shortcut presets** — switchable sets for people coming from Total Commander, Directory Opus, or Vim.
+-   [ ] **Built-in Properties & deep media inspection** ([#73](https://github.com/shadijhade/glint/issues/73)) — a fast native properties view (permissions, NTFS streams, marks, hashes, video/audio codecs, bitrates, and camera EXIF) without waiting on the OS sheet.
+-   [ ] **Photo & creative layouts** ([#91](https://github.com/shadijhade/glint/issues/91), [#108](https://github.com/shadijhade/glint/issues/108)) — custom folder icon styles, and built-in HEIC/AVIF decoding without needing external Store codecs.
+-   [ ] **Duplicate finder & zero-copy deduplication** — fast size → partial-hash → BLAKE3 duplicate discovery across folders or whole indexed drives, with side-by-side preview and optional hard-link or ReFS/APFS block-clone deduplication to reclaim space safely.
+-   [ ] **Live smart folders & local rules** — saved searches in the sidebar that stay live as files change, plus optional user-approved folder rules (auto-label, auto-tag, sort downloads, or clean stale artifacts on demand).
+-   [ ] **Faster network, ReFS & Everything** ([#126](https://github.com/shadijhade/glint/issues/126)) — smarter directory and thumbnail caching for SMB/NAS shares, full ReFS/Dev Drive verification, and optional integration with an existing Everything index when running Glint in portable mode.
+-   [ ] **Pinyin sorting & initial search, plus more languages** ([#30](https://github.com/shadijhade/glint/issues/30)) — Chinese pinyin collation and initial-letter matching alongside the 10 existing interface languages.
+
+### Ecosystem & workflows
+
+-   [ ] **Virtual filesystems & richer Plugin SDK** — let plugins mount remote and virtual locations (SFTP, S3, WebDAV, cloud drives) as native browsable folders with full preview, search, and copy-queue support, plus richer sidebar widgets and batch actions.
+-   [ ] **Encrypted vaults & local setup sync** — browse encrypted containers natively using the same zero-pagefile memory hygiene built for archive passwords, and optionally sync themes, workspaces, labels, and settings across your own machines through a synced folder or local peer — no cloud account required.
+-   [ ] **First-class CLI & workspace automation** — script Glint from terminals and tools: open named workspaces or tiled pane groups, query the instant search index, inspect or edit marks, and run reproducible batch operations.
+
+<details>
+<summary><b>Shipped (0.10 – 1.1)</b></summary>
+
+-   [x] **1.1**: a Photos view, shortcuts of your own, folders with their Windows icons, phones and cameras over USB, and a portable Glint with instant search, `Win+E` and updates
+-   [x] **1.0**: whole-window themes with a 92-theme gallery, plugins that say first what they may do, with a marketplace, Quick Look photo sorting and animated GIFs, `F7` / `Ctrl+Shift+S` / `Ctrl+Y` / `Ctrl+J`, smart `F2` rename suggestions, sidebar program pins and hover-expand, Brazilian Portuguese and Hebrew
+-   [x] **0.27**: several folders tiled in one tab (mosaic & pinned groups), portable mode (`Glint-portable.zip`), rebuilt Settings
+-   [x] **0.26**: Glint standing in for other programs' Open and Save dialogs
+-   [x] **0.25**: fast native delete-by-rename and restore, Turkish and Polish
+-   [x] **0.24**: larger text and interface scaling for 4K/5K, custom fonts and text weight, folder cover previews, offline Office/PSD/AI previews, customizable sidebar, Russian and Spanish
+-   [x] **0.23**: interactive previews (search, go to line, table cell selection, Markdown outlines, native PDF text & OCR)
+-   [x] **0.22**: compress to 7z / tar.zst with passwords, drop to add to zip/7z, unpaired-surrogate path safety, and `GlintIndex` service rename
+-   [x] **0.21**: richer smart right-click menu and Windows' menu on hover beside Glint's
+-   [x] **0.20**: everyday moves made easier (faster copies/moves, improved SMB shares, copy queue polish)
+-   [x] **0.19**: smaller and simpler core
+-   [x] **0.18**: localization framework with Chinese, German, and right-to-left Arabic
+-   [x] **0.17**: a label, tags and a comment on every file and folder, XYplorer's brought along, and a sidebar that is all in sight
+-   [x] **0.16**: a quieter window, right-click menus by importance, Hop mode, named workspaces, the basket's drawer, and a faster Time Machine
+-   [x] **0.15**: Time Machine, rename by example, and File Lego
+-   [x] **0.14**: quicker, sharper and lighter: Back that remembers searches, Flat view, matched checksums, and 11 MB less
+-   [x] **0.13**: a right-click menu and a dock that know what you picked, and Settings reworked
+-   [x] **0.12**: smaller and quieter, with what the move to a native window had stopped running again
+-   [x] **0.11**: a window of its own (one bar, tabs in a rail, a dock) and one search for names and contents
+-   [x] **0.10**: a native app in Rust and GPUI, with no web view
+
+</details>
 
 <details>
 <summary><b>Shipped before 0.10</b></summary>

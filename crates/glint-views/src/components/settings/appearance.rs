@@ -3,11 +3,12 @@
 
 use super::widgets::{self, named, setting_row, stacked_row};
 use super::{SettingsView, picture};
+use crate::components::keyed::keyed;
 use crate::components::segments::{self, Segment};
 use crate::components::style::{keep, knobs::Section};
 use crate::kit::prelude::*;
 use crate::theme;
-use crate::{state, t};
+use crate::{actions, state, t};
 use glint_model::store::{Accent, Backdrop, HiddenSettings, InterfaceSize, Settings, Theme};
 
 impl SettingsView {
@@ -16,6 +17,16 @@ impl SettingsView {
         let mica_missing = s.backdrop == Backdrop::Mica && !theme::backdrop_on(cx);
         let rows = vec![
             stacked_row(t!("Theme"), None, themes("theme", s.theme, cx), t),
+            Self::flag(
+                "mode-switch",
+                t!("Theme switch in the title bar"),
+                Some(t!(
+                    "One press goes from light to dark and back, handy while you make a theme"
+                )),
+                s.title_bar.mode_switch,
+                |s, v| s.title_bar.mode_switch = v,
+                t,
+            ),
             setting_row(
                 t!("Accent color"),
                 Some(t!("Glint's pink, or the color chosen in Windows")),
@@ -110,8 +121,9 @@ impl SettingsView {
             Self::flag(
                 "hide-toolbar",
                 t!("Hide the toolbar"),
-                Some(t!(
-                    "Its commands are in the right-click menus and the command palette (Ctrl+K) too. The basket still shows once something is in it"
+                Some(keyed(
+                    "Its commands are in the right-click menus and the command palette ({0}) too. The basket still shows once something is in it",
+                    &[&actions::CommandPalette],
                 )),
                 s.hides.toolbar,
                 |s, v| s.hides.toolbar = v,

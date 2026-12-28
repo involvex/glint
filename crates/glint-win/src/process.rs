@@ -1,8 +1,11 @@
 //! Processes: whether this one runs as administrator, the package it runs from, how long ago Windows made it and the
-//! memory it uses, the processes running and the program another runs, starting one in a folder, and waiting for one to
-//! end.
+//! memory it uses, the processes running and the program another runs, starting one in a folder or with an ordinary
+//! program's rights, and waiting for one to end.
+
+pub mod launch;
 
 use crate::error::{CallError, Named};
+use crate::security::ordinary;
 use crate::sync::wait;
 use crate::text::{until_zero, wide};
 use glint_num::size_u32;
@@ -23,7 +26,7 @@ use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    STARTUPINFOW,
+    STARTUPINFOW, SetProcessWorkingSetSize,
 };
 use windows::Win32::UI::Shell::IsUserAnAdmin;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -37,6 +40,14 @@ pub use crate::system_information::windows_build;
 pub fn is_admin() -> bool {
     // SAFETY: no arguments.
     unsafe { IsUserAnAdmin() }.as_bool()
+}
+
+/// Whether this process runs with an administrator's rights only because every program of the user does: Windows has no
+/// others for them. So it is where User Account Control is off, and for the Administrator account that comes with
+/// Windows. Not so where it was started as administrator, beside programs that aren't.
+#[must_use]
+pub fn is_always_admin() -> bool {
+    is_admin() && ordinary::has_one_token().unwrap_or_default()
 }
 
 /// The family name (`Name_PublisherId`) of the MSIX package this process runs from. `None` when it runs from none.
@@ -239,6 +250,17 @@ pub fn memory() -> Option<Memory> {
     })
 }
 
+/// Hands the pages this process has in RAM back to Windows. They stay the process's own, and each comes back at its
+/// next use: from RAM, while Windows has not needed it for anything else. For a time when nothing of the process is
+/// looked at, so that what it read and drew then is in nobody's way.
+pub fn rest_memory() {
+    // SAFETY: the pseudo-handle of this process needs no closing, and the two sizes are the ones Windows documents
+    // for taking as many pages out of the working set as it can.
+    let rested = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    // Refused, the pages stay where they are, as they did before.
+    drop(rested);
+}
+
 /// Starts the command line `command` in the folder `folder`, as File Explorer starts an app's command, and returns
 /// without waiting for it.
 ///
@@ -330,6 +352,7 @@ impl Process {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+    use std::sync::{Mutex, PoisonError};
 
     /// A path longer than the buffer it is first read into comes back whole. It came back as none.
     #[test]
@@ -339,9 +362,14 @@ mod tests {
         assert_eq!(Some(own), image_path(std::process::id()));
     }
 
+    /// The tests that read the process's memory, one at a time: each takes and gives back a block that the other
+    /// would count as its own.
+    static MEMORY: Mutex<()> = Mutex::new(());
+
     #[test]
     fn memory_in_use_is_counted() {
         const BLOCK: usize = 64 << 20;
+        let _alone = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
         let before = memory().expect("Windows says");
         let block = std::hint::black_box(vec![1u8; BLOCK]);
         let with = memory().expect("Windows says");
@@ -349,6 +377,27 @@ mod tests {
         assert!(with.private > before.private + BLOCK / 2, "{before:?} {with:?}");
         assert!(with.peak_working_set >= with.working_set, "{with:?}");
         drop(block);
+    }
+
+    #[test]
+    fn rested_memory_is_out_of_ram_and_all_there() {
+        const BLOCK: usize = 32 << 20;
+        let _alone = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
+        let block = std::hint::black_box(vec![7u8; BLOCK]);
+        let before = memory().expect("Windows says");
+        rest_memory();
+        let rested = memory().expect("Windows says");
+        // The block alone was in RAM before. The other tests run in this process too and bring pages back meanwhile,
+        // but not that many in a moment.
+        assert!(
+            rested.working_set + BLOCK / 2 < before.working_set,
+            "{before:?} {rested:?}"
+        );
+        assert!(
+            rested.private + BLOCK / 2 > before.private,
+            "it is all still the process's: {before:?} {rested:?}"
+        );
+        assert!(block.iter().all(|&byte| byte == 7));
     }
 
     #[test]

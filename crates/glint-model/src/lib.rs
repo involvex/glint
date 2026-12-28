@@ -38,6 +38,7 @@ pub mod hex;
 pub mod i18n;
 pub mod json_tree;
 pub mod keyboard;
+pub mod keys;
 pub mod lines;
 pub mod location;
 pub mod loose_json;
@@ -55,14 +56,16 @@ pub mod po;
 #[cfg(test)]
 mod proptests;
 pub mod rank;
-pub mod shell_path;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod since;
 pub mod store;
 pub mod style;
 pub mod text;
+pub mod tiling;
 pub mod time_machine;
 pub mod usage;
+pub mod wall;
 pub mod wallpaper;
 pub mod whereabouts;
 

@@ -1,11 +1,12 @@
 //! The shell: items in its namespace, their properties and right-click menu, the commands that packaged apps have for
-//! them, opening them, shortcuts, the copy engine, the Recycle Bin, File Explorer's Home, dragging items out, news of
-//! changes it doesn't watch for, what each file type has registered, the thumbnail cache, known folders, and indirect
-//! strings.
+//! them, opening them, shortcuts, the copy engine, the Recycle Bin, File Explorer's Home, phones and cameras, dragging
+//! items out, news of changes it doesn't watch for, what each file type has registered, the thumbnail cache, known
+//! folders, and indirect strings.
 
 pub mod associations;
 mod context_menu;
 pub mod copy_engine;
+pub mod device;
 pub mod drag;
 mod explorer_command;
 pub mod home;
@@ -16,7 +17,6 @@ mod items;
 mod known_folder;
 mod notify;
 pub mod open;
-mod portable;
 mod properties;
 pub mod recycle_bin;
 mod shortcut;
@@ -35,10 +35,6 @@ pub(crate) use item::{display_name, items_in, path_of, paths_in};
 pub use items::{ItemsError, SharedItems, ShellItems};
 pub use known_folder::{KnownFolder, known_folder, named_place};
 pub use notify::associations_changed;
-pub use portable::{
-    PortableDevice, PortableEntry, PortableItem, devices, item as portable_item, item_stored, list as portable_list,
-};
-pub use portable::{resolve as portable_resolve, this_pc_name, walk_names};
 pub use properties::{Properties, PropertyKey};
 pub use shortcut::Shortcut;
-pub use thumbnail_cache::{Thumbnail, ThumbnailCache};
+pub use thumbnail_cache::{Making, Thumbnail, ThumbnailCache};

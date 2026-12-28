@@ -25,6 +25,7 @@ mod queries;
 mod stop;
 #[cfg(test)]
 mod tests;
+mod trim;
 mod watch;
 
 pub(crate) use log::Log;
@@ -185,11 +186,13 @@ impl Slot {
     }
 }
 
-struct RequestGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+struct RequestGuard<'a>(&'a Engine);
 
 impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.active_requests.fetch_sub(1, Ordering::Relaxed);
+        // What the request allocated is free again, and goes back to Windows once the requests have stopped.
+        self.0.trim_later();
     }
 }
 
@@ -203,13 +206,15 @@ pub(crate) struct Engine {
     /// Interactive requests now running. The hourly recount and compaction wait until it is zero, because they
     /// hold the tree's write lock. The count is only advisory, so `Relaxed` is enough.
     active_requests: std::sync::atomic::AtomicUsize,
+    /// A Glint asked something since the last look for portable copies (portable.rs), which clears it.
+    pub(crate) asked: AtomicBool,
     pub log: Log,
 }
 
 impl Engine {
     fn begin_request(&self) -> RequestGuard<'_> {
         self.active_requests.fetch_add(1, Ordering::Relaxed);
-        RequestGuard(&self.active_requests)
+        RequestGuard(self)
     }
 
     pub(crate) fn start(data: PathBuf, only: Option<Vec<char>>, echo: bool) -> Arc<Engine> {
@@ -225,6 +230,7 @@ impl Engine {
             stop: Stop::default(),
             workers: Mutex::default(),
             active_requests: std::sync::atomic::AtomicUsize::new(0),
+            asked: AtomicBool::new(false),
             log,
         });
         engine.log.line(&format!(
@@ -245,6 +251,21 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(handle);
+        // What a burst of work freed goes back to Windows once the service is quiet again (trim.rs). Without
+        // the thread the heap keeps it, as it did before.
+        let trimmer = engine.clone();
+        let trimming = thread::Builder::new().name("heap-trim".into()).spawn(move || {
+            trimmer.trim_when_quiet(trim::QUIET, &|| {
+                win::trim_heaps();
+            });
+        });
+        if let Ok(handle) = trimming {
+            engine
+                .workers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(handle);
+        }
         // Marks a record doesn't show are read through the file system, on a thread no search waits for.
         // It is not in `workers`, so `stop` doesn't join it. Another program can hold an oplock and keep an
         // open waiting indefinitely, and the service must still stop.
@@ -305,6 +326,7 @@ impl Engine {
             stop: Stop::default(),
             workers: Mutex::default(),
             active_requests: std::sync::atomic::AtomicUsize::new(0),
+            asked: AtomicBool::new(false),
             log,
         })
     }

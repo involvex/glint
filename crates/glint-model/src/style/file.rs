@@ -19,6 +19,8 @@ const MOST_LISTED: usize = 2000;
 /// The most words a theme is found by, and the most characters of one.
 const MOST_TAGS: usize = 5;
 const LONGEST_TAG: usize = 16;
+/// What stands between two of them, beside a space: the commas and semicolons of the scripts that Glint is written in.
+const BETWEEN_TAGS: [char; 7] = [',', ';', '،', '؛', '，', '、', '；'];
 /// The version of the format this Glint writes, and the newest it reads.
 const VERSION: u64 = 1;
 
@@ -95,7 +97,7 @@ impl ThemeFile {
     #[must_use]
     pub fn labeled(self, name: &str, author: &str, about: &str, tags: &str) -> Self {
         let mut found: Vec<String> = Vec::new();
-        for tag in tags.split(|c: char| c == ',' || c.is_whitespace()) {
+        for tag in tags.split(|c: char| c.is_whitespace() || BETWEEN_TAGS.contains(&c)) {
             let tag = one_line(tag.trim_start_matches('#'), LONGEST_TAG).to_lowercase();
             if found.len() < MOST_TAGS && !tag.is_empty() && !found.contains(&tag) {
                 found.push(tag);
@@ -144,6 +146,13 @@ impl ThemeFile {
             && self.code_font == settings.code_font
             && self.text_weight == settings.text_weight
             && self.stripes == settings.list.stripes
+    }
+
+    /// Whether `other` looks the same, whatever each of them says of itself.
+    #[must_use]
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let unlabeled = |theme: &Self| theme.clone().labeled("", "", "", "");
+        unlabeled(self) == unlabeled(other)
     }
 
     /// Whether `other` is this one, of the same name and by the same person, whatever it looks like by now.
@@ -200,18 +209,28 @@ impl ThemeFile {
         Ok(theme)
     }
 
-    /// Reads a list of themes, as `glint-themes` publishes one: `{"glint":"themes","version":1,"themes":[…]}`. A theme in
-    /// it that doesn't read is left out, and so is a second one of the same name.
+    /// Splits a list of themes into its raw JSON items, as `glint-themes` publishes one:
+    /// `{"glint":"themes","version":1,"themes":[…]}`.
     ///
     /// # Errors
     ///
     /// When `text` isn't JSON, isn't a list of themes, or is one for a newer Glint.
-    pub fn parse_list(text: &str) -> Result<Vec<Listed>, ThemeFileError> {
-        let value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| ThemeFileError::NotJson)?;
-        let listed = file_of("themes", &value)?.get("themes").and_then(Value::as_array);
-        let listed = listed.ok_or(ThemeFileError::NotTheme)?;
+    pub fn split_list(text: &str) -> Result<Vec<Value>, ThemeFileError> {
+        let mut value: Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| ThemeFileError::NotJson)?;
+        file_of("themes", &value)?;
+        let Some(Value::Array(items)) = value.as_object_mut().and_then(|root| root.get_mut("themes")) else {
+            return Err(ThemeFileError::NotTheme);
+        };
+        Ok(std::mem::take(items))
+    }
+
+    /// Takes the first `MOST_LISTED` (2000) unique themes from `items`: those that didn't read are skipped, and so is a
+    /// second one of the same name.
+    #[must_use]
+    pub fn collect_listed(items: impl IntoIterator<Item = Option<Listed>>) -> Vec<Listed> {
         let mut themes: Vec<Listed> = Vec::new();
-        for theme in listed.iter().filter_map(Listed::read) {
+        for theme in items.into_iter().flatten() {
             if themes.len() == MOST_LISTED {
                 break;
             }
@@ -219,7 +238,18 @@ impl ThemeFile {
                 themes.push(theme);
             }
         }
-        Ok(themes)
+        themes
+    }
+
+    /// Reads a list of themes, as `glint-themes` publishes one: `{"glint":"themes","version":1,"themes":[…]}`. A theme in
+    /// it that doesn't read is left out, and so is a second one of the same name.
+    ///
+    /// # Errors
+    ///
+    /// When `text` isn't JSON, isn't a list of themes, or is one for a newer Glint.
+    pub fn parse_list(text: &str) -> Result<Vec<Listed>, ThemeFileError> {
+        let items = Self::split_list(text)?;
+        Ok(Self::collect_listed(items.iter().map(Listed::from_value)))
     }
 
     /// Whether it is called `name`, whatever the case.
@@ -316,6 +346,12 @@ impl Listed {
                     drawings: settings.style.drawings.clone(),
                     ..self.theme.style.clone()
                 }
+    }
+
+    /// The theme `value` lists. `None` where it isn't one.
+    #[must_use]
+    pub fn from_value(value: &Value) -> Option<Self> {
+        Self::read(value)
     }
 
     /// The theme `value` lists. None where it isn't one.

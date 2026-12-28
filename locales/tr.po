@@ -111,6 +111,7 @@ msgid "the compressor failed"
 msgstr "sıkıştırma işlemi başarısız oldu"
 
 #: crates/glint-core/src/archive/compress.rs
+#: crates/glint-core/src/data_folder.rs
 msgid "Couldn't read “{path}”: {error}"
 msgstr "“{path}” okunamadı: {error}"
 
@@ -436,6 +437,13 @@ msgstr ""
 "kopyalayın."
 
 #: crates/glint-core/src/archive/mod.rs
+msgid ""
+"It's too big to preview on the device ({size}). Copy it to this PC first."
+msgstr ""
+"Cihazdan önizlemesi yapılamayacak kadar büyük ({size}). Önce bu bilgisayara "
+"kopyalayın."
+
+#: crates/glint-core/src/archive/mod.rs
 msgid "There isn't enough free space: it needs {need}, and {free} is free."
 msgstr "Yeterli boş alan yok: {need}'e ihtiyacı var ve {free} boş."
 
@@ -755,6 +763,61 @@ msgstr "Glint bu tür bir sağlama toplamı dosyasını kontrol edemez."
 msgid "Couldn't read the checksum file: {error}"
 msgstr "Sağlama toplamı dosyası okunamadı: {error}"
 
+#: crates/glint-core/src/data_folder.rs
+msgid "This Glint keeps its data where it is."
+msgstr "Bu Glint verilerini bulunduğu yerde tutar."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Glint's data is in this folder already."
+msgstr "Glint'in verileri zaten bu klasörde."
+
+#: crates/glint-core/src/data_folder.rs
+msgid ""
+"This folder is in the one with Glint's data, or the other way round. Choose "
+"another folder."
+msgstr ""
+"Bu klasör Glint'in verilerinin bulunduğu klasörün içinde veya tam tersi. "
+"Başka bir klasör seçin."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Scoop deletes this folder when it updates Glint. Choose another folder."
+msgstr "Scoop, Glint'i güncellerken bu klasörü siler. Başka bir klasör seçin."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Glint can't save the name of this folder. Choose another folder."
+msgstr "Glint bu klasörün adını kaydedemiyor. Başka bir klasör seçin."
+
+#: crates/glint-core/src/data_folder.rs
+msgid ""
+"The folder “{folder}” in there has other files in it. Choose another folder."
+msgstr ""
+"İçindeki “{folder}” klasöründe başka dosyalar var. Başka bir klasör seçin."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Another Glint is using the data in this folder."
+msgstr "Bu klasördeki verileri başka bir Glint kullanıyor."
+
+#: crates/glint-core/src/data_folder.rs
+msgid "The folder isn't there any more, or has no data of Glint's in it."
+msgstr "Klasör artık yok veya içinde Glint verisi bulunmuyor."
+
+#: crates/glint-core/src/data_folder.rs crates/glint-core/src/shell/error.rs
+msgid "Couldn't copy {name}: {error}"
+msgstr "{name} kopyalanamadı: {error}"
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Couldn't delete “{path}”: {error}"
+msgstr "“{path}” silinemedi: {error}"
+
+#: crates/glint-core/src/data_folder.rs
+msgid "Glint couldn't write down where its data is: {error}"
+msgstr "Glint, verilerinin nerede olduğunu kaydedemedi: {error}"
+
+#: crates/glint-core/src/data_folder.rs
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Cancelled"
+msgstr "İptal edildi"
+
 #: crates/glint-core/src/data_lens.rs
 msgid "File is empty"
 msgstr "Dosya boş"
@@ -917,6 +980,10 @@ msgid "Windows didn't set the {name} environment variable"
 msgstr "Windows {name} ortam değişkenini ayarlamadı"
 
 #: crates/glint-core/src/host.rs
+msgid "Glint's data folder isn't there: {folder}"
+msgstr "Glint'in veri klasörü yerinde değil: {folder}"
+
+#: crates/glint-core/src/host.rs
 msgid "The window that asked for this has closed"
 msgstr "Bunu isteyen pencere kapandı"
 
@@ -931,11 +998,11 @@ msgstr "Bitmeden durduruldu"
 
 #: crates/glint-core/src/index.rs
 msgid ""
-"A portable Glint uses instant search when an installed Glint has turned it "
-"on. It can't turn it on, update it or turn it off itself."
+"The Glint installed on this PC turned instant search on. A portable Glint "
+"uses it, but can't start it, update it or turn it off."
 msgstr ""
-"Taşınabilir Glint, yüklü bir Glint açtıysa anında aramayı kullanır. Onu "
-"kendisi açamaz, güncelleyemez veya kapatamaz."
+"Anında aramayı bu bilgisayarda yüklü olan Glint açtı. Taşınabilir Glint onu "
+"kullanır ama başlatamaz, güncelleyemez veya kapatamaz."
 
 #. a count of one: {n} is 1
 #: crates/glint-core/src/jq.rs
@@ -1298,15 +1365,6 @@ msgstr "Glint o programı bilmiyor."
 msgid "{name} isn't installed anymore."
 msgstr "{name} artık yüklü değil."
 
-#: crates/glint-core/src/phones.rs
-msgid "Can't find that folder on the phone."
-msgstr ""
-
-#: crates/glint-core/src/phones.rs
-msgid ""
-"Can't list that folder on the phone. Unlock it and choose File transfer."
-msgstr ""
-
 #: crates/glint-core/src/plugins/agents/work.rs
 #: crates/glint-core/src/plugins/programs.rs
 msgid "{name} isn't on this PC."
@@ -1557,6 +1615,7 @@ msgid "It isn't there any more"
 msgstr "Artık orada değil"
 
 #: crates/glint-core/src/queue/plan.rs
+#: crates/glint-ui/src/data_folder/dialog.rs
 msgid "Not enough space there: it needs {need}, and has {free}"
 msgstr "Orada yeterli alan yok: {need}'ya ihtiyacı var ve {free}'si var"
 
@@ -1884,10 +1943,6 @@ msgstr "Bunu yapamadan pencere kapandı"
 msgid "{path} has no name"
 msgstr "{path}'ün adı yok"
 
-#: crates/glint-core/src/shell/error.rs
-msgid "Couldn't copy {name}: {error}"
-msgstr "{name} kopyalanamadı: {error}"
-
 #: crates/glint-core/src/shell/error.rs crates/glint-views/src/notices.rs
 msgid "Too big for the Recycle Bin"
 msgstr "Geri Dönüşüm Kutusu için çok büyük"
@@ -1936,6 +1991,44 @@ msgstr "Zaten UTF-8"
 #: crates/glint-core/src/textenc.rs crates/glint-core/src/versions.rs
 msgid "It has no file name"
 msgstr "Dosya adı yok"
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "Couldn't send the theme: {error}"
+msgstr "Tema gönderilemedi: {error}"
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "Something in the theme has to be changed first:"
+msgstr "Önce temada bir şeyin değiştirilmesi gerekiyor:"
+
+#: crates/glint-core/src/themes/offering.rs
+msgid ""
+"Somebody has sent a theme with this name already. Give yours another one."
+msgstr ""
+"Bu adda bir temayı başka biri zaten gönderdi. Sizinkine başka bir ad verin."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "The gallery has a theme with this name already. Give yours another one."
+msgstr "Galeride bu adda bir tema zaten var. Sizinkine başka bir ad verin."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "The gallery has this theme already, just as it is."
+msgstr "Bu tema galeride zaten var, aynen bu hâliyle."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid ""
+"So many themes wait to be looked at that there is no room for another. Try "
+"again in a few days."
+msgstr ""
+"İncelenmeyi bekleyen o kadar çok tema var ki bir tane daha sığmıyor. Birkaç "
+"gün sonra tekrar deneyin."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "Many themes were sent from here today. Try again tomorrow."
+msgstr "Bugün buradan çok sayıda tema gönderildi. Yarın tekrar deneyin."
+
+#: crates/glint-core/src/themes/offering.rs
+msgid "The theme wasn't taken: {error}"
+msgstr "Tema kabul edilmedi: {error}"
 
 #: crates/glint-core/src/themes.rs
 msgid "Couldn't get the community's themes: {error}"
@@ -2186,7 +2279,7 @@ msgstr "{name}: {error}"
 
 #. the name a new folder is given on the disk, as File Explorer names it.
 #: crates/glint-explorer/src/explorer/create.rs crates/glint-kit/src/actions.rs
-#: crates/glint-model/src/style.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/menus/folder.rs
@@ -2355,7 +2448,6 @@ msgstr "Sürücü"
 #: crates/glint-model/src/sidebar.rs
 #: crates/glint-views/src/components/address_bar/field.rs
 #: crates/glint-views/src/components/address_bar/mod.rs
-#: crates/glint-views/src/components/address_bar/typing.rs
 #: crates/glint-views/src/components/miniature/rail.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/pane.rs
@@ -2512,7 +2604,8 @@ msgstr "Oturum açtığınızda Windows Glint'in başlatılmasına izin vermiyor
 msgid "Glint (portable)"
 msgstr "Glint (taşınabilir)"
 
-#: crates/glint-explorer/src/platform/tray.rs crates/glint-model/src/style.rs
+#: crates/glint-explorer/src/platform/tray.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
 #: crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -2552,7 +2645,7 @@ msgid "Open the Recycle Bin in Glint"
 msgstr "Geri Dönüşüm Kutusu'nu Glint'te aç"
 
 #: crates/glint-explorer/src/platform/window_state.rs
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/theme_gallery/title.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
@@ -2560,7 +2653,7 @@ msgid "Back"
 msgstr "Geri"
 
 #: crates/glint-explorer/src/platform/window_state.rs
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Forward"
 msgstr "İleri"
@@ -2581,7 +2674,8 @@ msgstr "Yukarı"
 msgid "Folders"
 msgstr "Klasörler"
 
-#: crates/glint-kit/src/actions.rs crates/glint-ui/src/about.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-ui/src/data_folder/row.rs
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
@@ -2600,7 +2694,7 @@ msgstr "Klasörler"
 msgid "Open"
 msgstr "Aç"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/item/more.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/menus/item/submenus.rs
@@ -2611,19 +2705,19 @@ msgstr "Aç"
 msgid "Quick Look"
 msgstr "Hızlı Bakış"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Command palette: folders and commands"
 msgstr "Komut paleti: klasörler ve komutlar"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Search this folder and its subfolders: names, and inside the files"
 msgstr "Bu klasörü ve alt klasörlerini arayın: adlar ve dosyaların içinde"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Type a path"
 msgstr "Bir yol yazın"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/address_bar/look.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
@@ -2631,11 +2725,11 @@ msgstr "Bir yol yazın"
 msgid "Go to copied path"
 msgstr "Kopyalanan yola git"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Back down, toward the folder you came out of"
 msgstr "Tekrar aşağı, çıktığınız klasöre doğru"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Back (with nothing to go back to: up)"
 msgstr "Geri git (geçmiş yoksa üst klasöre git)"
 
@@ -2643,15 +2737,15 @@ msgstr "Geri git (geçmiş yoksa üst klasöre git)"
 msgid "Rename (several selected: all at once)"
 msgstr "Yeniden adlandır (birden çok öğe seçiliyse tümünü birden)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Rename several, with find and replace"
 msgstr "Bul ve değiştir ile toplu yeniden adlandır"
 
 #: crates/glint-kit/src/actions.rs
-msgid "To the Recycle Bin (Shift: for good)"
-msgstr "Geri Dönüşüm Kutusu’na taşı (Shift ile kalıcı olarak sil)"
+msgid "To the Recycle Bin"
+msgstr "Geri Dönüşüm Kutusu’na taşı"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/menus/item/submenus.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
@@ -2660,6 +2754,7 @@ msgid "Delete for good"
 msgstr "Kalıcı olarak sil"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/settings/custom_menu.rs
 #: crates/glint-views/src/components/settings/general.rs
@@ -2676,12 +2771,14 @@ msgid "Undo"
 msgstr "Geri al"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Redo"
 msgstr "Yinele"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
@@ -2689,7 +2786,7 @@ msgstr "Yinele"
 msgid "Select all"
 msgstr "Tümünü seç"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Select what was selected before"
 msgstr "Önceden seçili olanları seç"
 
@@ -2698,7 +2795,7 @@ msgid "The newest item (again: the one before it)"
 msgstr "En yeni öğe (yeniden: ondan önceki)"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
-#: crates/glint-ui/src/about.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
@@ -2711,6 +2808,7 @@ msgid "Copy"
 msgstr "Kopyala"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
+#: crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
@@ -2718,7 +2816,7 @@ msgid "Cut"
 msgstr "Kes"
 
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/kit/edit_menu.rs
-#: crates/glint-model/src/style.rs
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
@@ -2727,20 +2825,20 @@ msgstr "Kes"
 msgid "Paste"
 msgstr "Yapıştır"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Copy the path"
 msgstr "Yolu kopyala"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/files.rs
 msgid "Put the selection in a new folder"
 msgstr "Seçimi yeni bir klasöre koyun"
 
-#: crates/glint-kit/src/actions.rs
-msgid "The menu of what's selected (or the menu key)"
-msgstr "Seçilen öğenin menüsü (veya menü tuşu)"
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "The menu of what's selected"
+msgstr "Seçilen öğenin menüsü"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item/more.rs
@@ -2753,24 +2851,24 @@ msgstr "Özellikler"
 msgid "Label what's selected (again: take it off)"
 msgstr "Seçime renk etiketi ekle (kaldırmak için tekrar bas)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Take the label off what's selected"
 msgstr "Seçimin renk etiketini kaldır"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Edit the tags of what's selected"
 msgstr "Seçili öğelerin etiketlerini düzenle"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Edit the comment of what's selected"
 msgstr "Seçilenlerin yorumunu düzenleyin"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid "Hidden items"
 msgstr "Gizli öğeler"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
@@ -2780,7 +2878,7 @@ msgstr "Gizli öğeler"
 msgid "Preview pane"
 msgstr "Önizleme bölmesi"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr "Atla: görünen her şeyde harfler belirir, gitmek için o harfleri yazın"
 
@@ -2800,7 +2898,7 @@ msgstr ""
 "Herhangi bir klasörden birlikte taşımak, kopyalamak, sıkıştırmak veya "
 "yeniden adlandırmak için seçimi sepete ekleyin"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/send_to.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Move or copy to a folder"
@@ -2820,7 +2918,7 @@ msgstr ""
 "Zaman Makinesi: gölge kopyalar ve değişiklik günlüğüyle bu klasörün "
 "geçmişinde geri gidin"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Clean up: what can go to free space below this folder"
 msgstr "Temizleme: bu klasörün altında yer açmak için silinebilecekler"
 
@@ -2832,9 +2930,18 @@ msgstr ""
 "Sırayı dondur: dosyalar değişirken bu klasörün listesini olduğu yerde tutun "
 "(tekrar: bir kez sıralayın)"
 
+#. a way to show a folder: its pictures and videos side by side, each in its own shape.
+#: crates/glint-kit/src/actions.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Photos"
+msgstr "Fotoğraflar"
+
 #: crates/glint-kit/src/actions.rs crates/glint-model/src/style.rs
 #: crates/glint-model/src/wallpaper.rs
 #: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/theme_gallery/stage.rs
 msgid "Grid"
 msgstr "Izgara"
@@ -2843,6 +2950,7 @@ msgstr "Izgara"
 #: crates/glint-views/src/components/answer_bar/controls.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/theme_gallery/stage.rs
 msgid "List"
 msgstr "Liste"
@@ -2851,6 +2959,7 @@ msgstr "Liste"
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/file_list/header.rs
 #: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Columns"
 msgstr "Sütunlar"
 
@@ -2862,11 +2971,11 @@ msgstr "Izgara: daha büyük döşemeler"
 msgid "Grid: smaller tiles"
 msgstr "Izgara: daha küçük döşemeler"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Grid: the usual size"
 msgstr "Izgara: normal boyut"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/settings/tools.rs
@@ -2879,7 +2988,7 @@ msgstr "Izgara: normal boyut"
 msgid "Refresh"
 msgstr "Yenile"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "New tab"
@@ -2889,7 +2998,7 @@ msgstr "Yeni sekme"
 msgid "Close the tab"
 msgstr "Sekmeyi kapat"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "New window on the folder shown"
 msgstr "Gösterilen klasörde yeni pencere"
 
@@ -2897,11 +3006,12 @@ msgstr "Gösterilen klasörde yeni pencere"
 msgid "Reopen the last closed tab"
 msgstr "Son kapatılan sekmeyi yeniden aç"
 
-#: crates/glint-kit/src/actions.rs
-msgid "Next tab (Shift: previous)"
-msgstr "Sonraki sekme (Shift: önceki)"
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Next tab"
+msgstr "Sonraki sekme"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Previous tab"
 msgstr "Önceki sekme"
@@ -2910,19 +3020,19 @@ msgstr "Önceki sekme"
 msgid "Go to a tab"
 msgstr "Bir sekmeye git"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Open in a new tab"
 msgstr "Yeni bir sekmede aç"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Two panes"
 msgstr "İki bölme"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Compare two selected files (or one in each pane)"
 msgstr "Seçilen iki dosyayı (veya her bölmede bir tane) karşılaştırın"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Compare the panes"
 msgstr "Bölmeleri karşılaştırın"
 
@@ -2946,25 +3056,25 @@ msgstr "Bölmeyi o tarafa taşı"
 msgid "Give the pane the whole room (again: put it back)"
 msgstr "Bölmeye tüm alanı ver (yeniden: yerine koy)"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Arrange the panes another way"
 msgstr "Bölmeleri başka türlü düzenle"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Match case, inside files"
 msgstr "Büyük/küçük harf eşleştir, dosyaların içinde"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Whole words, inside files"
 msgstr "Tam kelimeler, dosyaların içinde"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Regular expression, inside files"
 msgstr "Normal ifade, dosyaların içinde"
 
-#: crates/glint-kit/src/actions.rs crates/glint-ui/src/workspace/chrome.rs
-#: crates/glint-views/src/components/miniature/rail.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-model/src/sidebar.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/palette/commands.rs
 #: crates/glint-views/src/components/settings/frame.rs
@@ -3007,27 +3117,27 @@ msgid "Go back or on in a video or a song"
 msgstr "Bir videoda veya şarkıda geri ya da ileri git"
 
 #: crates/glint-kit/src/actions.rs
-msgid "The menu of what's previewed (or the menu key)"
-msgstr "Önizlenenlerin menüsü (veya menü tuşu)"
+msgid "The menu of what's previewed"
+msgstr "Önizlenenlerin menüsü"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
 msgid "Find in what's previewed"
 msgstr "Önizlenenlerde bulun"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Go to a line, a page or an offset"
 msgstr "Bir satıra, sayfaya veya uzaklığa gitme"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "The previous change"
 msgstr "Önceki değişiklik"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "The next change"
 msgstr "Bir sonraki değişiklik"
 
-#: crates/glint-kit/src/actions.rs
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Find text in both"
 msgstr "Her ikisinde de metni bulun"
 
@@ -3054,6 +3164,320 @@ msgstr "{total} alanın {free} kadarı boş"
 #: crates/glint-kit/src/kit.rs
 msgid "{label}: {value}"
 msgstr "{label}: {value}"
+
+#. the title of a list of commands, such as Back and Up one folder.
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Going to folders"
+msgstr "Klasörlere gitme"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-model/src/plugins/check.rs crates/glint-model/src/style/make.rs
+#: crates/glint-model/src/style/parts.rs
+#: crates/glint-views/src/components/file_grid/mod.rs
+#: crates/glint-views/src/components/file_list/mod.rs
+#: crates/glint-views/src/components/preview/inside.rs
+#: crates/glint-views/src/components/settings/custom_menu.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/knobs.rs
+#: crates/glint-views/src/components/theme_gallery/stage.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Files"
+msgstr "Dosyalar"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Labels, tags and comments"
+msgstr "Renk etiketleri, etiketler ve yorumlar"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/answer_bar/draw.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/command_bar/mod.rs
+#: crates/glint-views/src/components/menus/folder.rs
+msgid "View"
+msgstr "Görüntüle"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Tabs and windows"
+msgstr "Sekmeler ve pencereler"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/address_bar/panes.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/wallpaper.rs
+msgid "Panes"
+msgstr "Bölmeler"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/address_bar/find.rs
+#: crates/glint-views/src/components/file_grid/empty.rs
+#: crates/glint-views/src/components/file_list/states.rs
+#: crates/glint-views/src/components/miniature/window.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Search"
+msgstr "Arama"
+
+#. the title of a list of commands that work in the preview of a file.
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "In a preview"
+msgstr "Önizlemede"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Compare two files"
+msgstr "İki dosyayı karşılaştır"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Go to tab {n}"
+msgstr "{n}. sekmeye git"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Label {n}"
+msgstr "{n}. renk etiketi"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Up one folder"
+msgstr "Bir klasör yukarı"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/preview/pane/several.rs
+#: crates/glint-views/src/components/sidebar/pins.rs
+#: crates/glint-views/src/components/sidebar/tag_dialogs.rs
+#: crates/glint-views/src/components/sidebar/workspaces.rs
+#: crates/glint-views/src/components/status_bar/pieces.rs
+#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
+#: crates/glint-views/src/plugins/page/wishes/plan.rs
+msgid "Rename"
+msgstr "Yeniden adlandır"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/data_folder.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/sidebar/workspaces.rs
+#: crates/glint-views/src/components/theme_gallery/menu.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
+msgid "Delete"
+msgstr "Sil"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Go to the newest item"
+msgstr "En yeni öğeye git"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid ""
+"Add to basket: gather the selection to move, copy, zip or rename together"
+msgstr ""
+"Sepete ekle: taşımak, kopyalamak, sıkıştırmak veya yeniden adlandırmak için "
+"seçimi bir araya toplayın"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Basket: open or close its drawer"
+msgstr "Sepet: çekmecesini açın veya kapatın"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Time Machine scrubber"
+msgstr "Zaman Makinesi zaman çizgisi"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/palette/commands/files.rs
+msgid "Moved and deleted: where did a file go?"
+msgstr "Taşınanlar ve silinenler: bir dosya nereye gitti?"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show as a list"
+msgstr "Liste olarak göster"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show as a grid, with thumbnails"
+msgstr "Küçük resimlerle birlikte ızgara olarak göster"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show as photos, each picture and video in its own shape"
+msgstr "Fotoğraf olarak göster, her resim ve video kendi oranında"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Show in columns"
+msgstr "Sütunlarda göster"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Choose the list's columns…"
+msgstr "Listenin sütunlarını seç…"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Zoom in: larger tiles"
+msgstr "Yakınlaştırın: daha büyük döşemeler"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Zoom out: smaller tiles"
+msgstr "Uzaklaştır: daha küçük döşemeler"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the preview to the sidebar, or back"
+msgstr "Önizlemeyi kenar çubuğuna taşı veya geri getir"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Flat view: every file in this folder and its subfolders as one list"
+msgstr ""
+"Düz görünüm: bu klasördeki ve alt klasörlerindeki tüm dosyalar tek liste "
+"halinde"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid ""
+"Freeze order: keep this folder's list where it is while files change, or "
+"sort it again"
+msgstr ""
+"Sırayı dondur: dosyalar değişirken bu klasörün listesini olduğu yerde tutun "
+"veya yeniden sıralayın"
+
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/style.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Disk usage"
+msgstr "Disk kullanımı"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close tab"
+msgstr "Sekmeyi kapat"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Reopen closed tab"
+msgstr "Kapatılan sekmeyi yeniden aç"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Switch to the other pane"
+msgstr "Diğer bölmeye geç"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane to the left"
+msgstr "Soldaki bölme"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane to the right"
+msgstr "Sağdaki bölme"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane above"
+msgstr "Üstteki bölme"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "The pane below"
+msgstr "Alttaki bölme"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Swap panes"
+msgstr "Bölmelerin yerini değiştir"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane to the left"
+msgstr "Bölmeyi sola taşı"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane to the right"
+msgstr "Bölmeyi sağa taşı"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane up"
+msgstr "Bölmeyi yukarı taşı"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+msgid "Move the pane down"
+msgstr "Bölmeyi aşağı taşı"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Zoom this pane, or put it back"
+msgstr "Bu bölmeyi büyüt ya da yerine koy"
+
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-ui/src/about.rs
+#: crates/glint-ui/src/workspace/chrome.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Keyboard shortcuts"
+msgstr "Klavye kısayolları"
+
+#. the kinds of file that Import lists: looks of Glint's window and other programs' color themes.
+#: crates/glint-kit/src/shortcuts/commands.rs crates/glint-model/src/sidebar.rs
+#: crates/glint-ui/src/workspace/chrome.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/settings/themes.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
+#: crates/glint-views/src/components/style/keep.rs
+#: crates/glint-views/src/components/theme_gallery/mod.rs
+#: crates/glint-views/src/components/theme_gallery/title.rs
+#: crates/glint-views/src/components/theme_gallery/trial.rs
+msgid "Themes"
+msgstr "Temalar"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-ui/src/workspace/chrome.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/settings/themes.rs
+msgid "Theme Studio"
+msgstr "Tema Stüdyosu"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/plugin_pages.rs
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/settings/plugins.rs
+msgid "Plugin marketplace"
+msgstr "Eklenti mağazası"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/dialogs/plugin/market/make.rs
+#: crates/glint-views/src/dialogs/plugin/market/view.rs
+msgid "Make a plugin"
+msgstr "Eklenti oluştur"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/sidebar/edit.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Edit sidebar"
+msgstr "Kenar çubuğunu düzenle"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Add File Explorer's pins"
+msgstr "Dosya Gezgini'nde sabitlenenleri ekle"
 
 #: crates/glint-model/src/columns.rs crates/glint-model/src/groups.rs
 #: crates/glint-views/src/components/file_grid/header.rs
@@ -3107,6 +3531,7 @@ msgstr "Renk etiketi"
 #: crates/glint-model/src/columns.rs crates/glint-model/src/sidebar.rs
 #: crates/glint-views/src/components/file_grid/header.rs
 #: crates/glint-views/src/components/miniature/rail.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 #: crates/glint-views/src/dialogs/tags/dialog.rs
 msgid "Tags"
 msgstr "Etiketler"
@@ -3156,6 +3581,20 @@ msgstr "Müzik"
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Downloads"
 msgstr "İndirilenler"
+
+#: crates/glint-model/src/entries/sort.rs
+msgid "Folders first"
+msgstr "Önce klasörler"
+
+#. a list has its files before its folders.
+#: crates/glint-model/src/entries/sort.rs
+msgid "Files first"
+msgstr "Önce dosyalar"
+
+#. a list has its folders and files in one order, with neither of them first.
+#: crates/glint-model/src/entries/sort.rs
+msgid "Mixed"
+msgstr "Karışık"
 
 #: crates/glint-model/src/file_types.rs
 #: crates/glint-views/src/components/settings/general.rs
@@ -3537,18 +3976,9 @@ msgstr "Ana sayfa"
 msgid "Desktop"
 msgstr "Masaüstü"
 
-#: crates/glint-model/src/plugins/check.rs crates/glint-model/src/style/make.rs
-#: crates/glint-model/src/style/parts.rs
-#: crates/glint-views/src/components/file_grid/mod.rs
-#: crates/glint-views/src/components/file_list/mod.rs
-#: crates/glint-views/src/components/preview/inside.rs
-#: crates/glint-views/src/components/settings/custom_menu.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/style/knobs.rs
-#: crates/glint-views/src/components/theme_gallery/stage.rs
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Files"
-msgstr "Dosyalar"
+#: crates/glint-model/src/plugins/check.rs
+msgid "Description and picture"
+msgstr "Açıklama ve resim"
 
 #: crates/glint-model/src/plugins/check.rs crates/glint-ui/src/about.rs
 #: crates/glint-ui/src/updater/view.rs
@@ -3622,8 +4052,9 @@ msgid "In the sidebar"
 msgstr "Kenar çubuğunda"
 
 #: crates/glint-model/src/plugins/make.rs
-msgid "In Ctrl+K"
-msgstr "Ctrl+K menüsünde"
+#: crates/glint-views/src/dialogs/plugin/market/about.rs
+msgid "In the command palette"
+msgstr "Komut paletinde"
 
 #: crates/glint-model/src/plugins/make.rs crates/glint-model/src/style/ink.rs
 #: crates/glint-model/src/style/shade.rs
@@ -3749,9 +4180,10 @@ msgstr "Ağ"
 msgid "Searches"
 msgstr "Aramalar"
 
-#: crates/glint-model/src/sidebar.rs
+#: crates/glint-model/src/sidebar.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/settings/plugins.rs
 #: crates/glint-views/src/components/settings/tools.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 msgid "Plugins"
 msgstr "Eklentiler"
@@ -3859,6 +4291,7 @@ msgstr "En yeni"
 #: crates/glint-views/src/dialogs/plugin/market/make.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 #: crates/glint-views/src/dialogs/remote.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 #: crates/glint-views/src/plugins/page/wishes/plan.rs
 msgid "Name"
 msgstr "Ad"
@@ -4513,14 +4946,6 @@ msgstr "Araçlar"
 msgid "List and grid"
 msgstr "Liste ve ızgara"
 
-#: crates/glint-model/src/style.rs
-#: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/disk_usage/view.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Disk usage"
-msgstr "Disk kullanımı"
-
 #: crates/glint-model/src/style.rs crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
@@ -4780,6 +5205,13 @@ msgstr ""
 
 #: crates/glint-ui/src/about.rs
 msgid ""
+"New versions download in the background and wait for you to restart Glint"
+msgstr ""
+"Yeni sürümler arka planda indirilir ve siz Glint'i yeniden başlatana kadar "
+"bekler"
+
+#: crates/glint-ui/src/about.rs
+msgid ""
 "New versions download in the background and install when you quit Glint, or "
 "when it starts with Windows"
 msgstr ""
@@ -4827,16 +5259,10 @@ msgstr "ripgrep, fd, pdu ve bir NTFS dizini ile çalışır"
 msgid "GitHub"
 msgstr "GitHub"
 
-#: crates/glint-ui/src/about.rs crates/glint-ui/src/workspace/chrome.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Keyboard shortcuts"
-msgstr "Klavye kısayolları"
-
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-ui/src/about.rs
-msgid "Every one on a sheet: F1 or Ctrl+/ anywhere"
-msgstr ""
-"Tüm kısayolları görmek için istediğiniz yerde F1 veya Ctrl+/ tuşlarına basın"
+msgid "Every one on a sheet: {0} anywhere"
+msgstr "Tüm kısayolları görmek için istediğiniz yerde {0} tuşuna basın"
 
 #: crates/glint-ui/src/about.rs
 #: crates/glint-views/src/components/plugin_beside/aside.rs
@@ -4860,36 +5286,6 @@ msgstr ""
 #: crates/glint-ui/src/about.rs
 msgid "Copy diagnostics"
 msgstr "Tanılamayı kopyala"
-
-#: crates/glint-ui/src/about.rs crates/glint-ui/src/startup.rs
-msgid "Changes won't be saved"
-msgstr "Değişiklikler kaydedilmeyecek"
-
-#: crates/glint-ui/src/about.rs
-msgid ""
-"A portable Glint keeps everything here. To back it up or take it along, copy "
-"the folder Glint is in"
-msgstr ""
-"Taşınabilir Glint her şeyi burada tutar. Yedeklemek veya yanınızda götürmek "
-"için Glint'in bulunduğu klasörü kopyalayın"
-
-#: crates/glint-ui/src/about.rs
-msgid ""
-"The .portable file beside Glint doesn't count, as an installer looks after "
-"this copy. The portable one is Glint-portable.zip, on GitHub"
-msgstr ""
-"Glint'in yanındaki .portable dosyası geçerli değil, çünkü bu kopyayı bir "
-"yükleyici yönetiyor. Taşınabilir olan, GitHub'daki Glint-portable.zip "
-"dosyasıdır"
-
-#: crates/glint-ui/src/about.rs
-msgid "Open the settings folder"
-msgstr "Ayarlar klasörünü aç"
-
-#: crates/glint-ui/src/about.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Settings folder"
-msgstr "Ayarlar klasörü"
 
 #: crates/glint-ui/src/about.rs
 msgid "Settings reset"
@@ -4928,6 +5324,326 @@ msgstr ""
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "About"
 msgstr "Hakkında"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"There is no data of Glint's in this folder, and none to copy to it while the "
+"old folder can't be found."
+msgstr ""
+"Bu klasörde Glint verisi yok; eski klasör bulunamadığı sürece buraya "
+"kopyalanacak veri de yok."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "New data folder"
+msgstr "Yeni veri klasörü"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Current data folder"
+msgstr "Geçerli veri klasörü"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-views/src/dialogs/marks_export.rs
+msgid "Choose…"
+msgstr "Seç…"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"This is the old data folder. What is in it is older than what Glint has now."
+msgstr ""
+"Bu eski veri klasörü. İçindekiler Glint'in şu anki verilerinden daha eski."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint starts again to finish this. The data also stays in the old folder "
+"until you delete it."
+msgstr ""
+"Glint bunu tamamlamak için yeniden başlar. Veriler, siz silene kadar eski "
+"klasörde de kalır."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint starts again with the data in this folder. The data that it uses now "
+"stays where it is."
+msgstr ""
+"Glint bu klasördeki verilerle yeniden başlar. Şu anda kullandığı veriler "
+"olduğu yerde kalır."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Glint starts again with its default settings."
+msgstr "Glint varsayılan ayarlarıyla yeniden başlar."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint needs this folder at every start. Without it, Glint has its default "
+"settings and saves nothing."
+msgstr ""
+"Glint her başladığında bu klasöre ihtiyaç duyar. O olmadan Glint varsayılan "
+"ayarlarını kullanır ve hiçbir şey kaydetmez."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"This folder is on another computer. Windows may ask you before it starts an "
+"update of Glint from there."
+msgstr ""
+"Bu klasör başka bir bilgisayarda. Windows, oradan bir Glint güncellemesi "
+"başlatmadan önce size sorabilir."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "The data in it goes to the Recycle Bin"
+msgstr "İçindeki veriler Geri Dönüşüm Kutusu'na gider"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "The data in it is deleted for good"
+msgstr "İçindeki veriler kalıcı olarak silinir"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "There is data of Glint's in this folder"
+msgstr "Bu klasörde Glint verileri var"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Use the data in this folder"
+msgstr "Bu klasördeki verileri kullan"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "With the settings and everything else it has"
+msgstr "İçindeki ayarlar ve diğer her şeyle birlikte"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Copy the data of this Glint"
+msgstr "Bu Glint'in verilerini kopyala"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-ui/src/startup/toasts.rs
+#: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
+#: crates/glint-views/src/components/file_list/cells.rs
+#: crates/glint-views/src/components/pane_bars/mod.rs
+#: crates/glint-views/src/components/plugin_beside/aside.rs
+#: crates/glint-views/src/components/preview/data/draw.rs
+#: crates/glint-views/src/components/preview/pdf/draw.rs
+#: crates/glint-views/src/components/settings/themes.rs
+#: crates/glint-views/src/components/settings/tools.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
+#: crates/glint-views/src/dialogs/marks_export.rs
+#: crates/glint-views/src/dialogs/media_tools.rs
+#: crates/glint-views/src/dialogs/plugin/market/about.rs
+#: crates/glint-views/src/dialogs/plugin/market/rows.rs
+#: crates/glint-views/src/dialogs/plugin/market/view.rs
+#: crates/glint-views/src/notices.rs
+#: crates/glint-views/src/plugins/page/draw.rs
+msgid "Stop"
+msgstr "Durdur"
+
+#. a button. The usual folder is the one in the person's AppData folder, where Glint keeps its data unless the person chose another one.
+#: crates/glint-ui/src/data_folder/dialog.rs crates/glint-ui/src/data_folder.rs
+msgid "Use the usual folder"
+msgstr "Varsayılan klasörü kullan"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Use it and start again"
+msgstr "Kullan ve yeniden başlat"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "Copy and start again"
+msgstr "Kopyala ve yeniden başlat"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-views/src/components/menus/send_to.rs
+msgid "Choose a folder…"
+msgstr "Klasör seç…"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "{size} to copy, {free} free there"
+msgstr "Kopyalanacak {size}, orada {free} boş"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid "{size} to copy"
+msgstr "Kopyalanacak {size}"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Copying"
+msgstr "Kopyalanıyor"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-ui/src/data_folder/row.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Data folder"
+msgstr "Veri klasörü"
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Glint didn't find the folder with its data. Choose another one that has it, "
+"or use the usual folder."
+msgstr ""
+"Glint, verilerinin bulunduğu klasörü bulamadı. Verilerin olduğu başka bir "
+"klasör seçin veya varsayılan klasörü kullanın."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+msgid ""
+"Your settings, the history and everything else that Glint keeps are in this "
+"folder. You can have them anywhere, such as on another drive."
+msgstr ""
+"Ayarlarınız, geçmiş ve Glint'in sakladığı diğer her şey bu klasördedir. "
+"Bunları istediğiniz yerde, örneğin başka bir sürücüde tutabilirsiniz."
+
+#: crates/glint-ui/src/data_folder/dialog.rs
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Change the data folder"
+msgstr "Veri klasörünü değiştir"
+
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/data_folder.rs
+msgid "Couldn't change the data folder"
+msgstr "Veri klasörü değiştirilemedi"
+
+#. a button beside the folder that Glint keeps its data in: chooses another folder for it.
+#: crates/glint-ui/src/data_folder/row.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Change…"
+msgstr "Değiştir…"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Open the data folder"
+msgstr "Veri klasörünü aç"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Glint didn't find it when it started, so nothing is saved now"
+msgstr ""
+"Glint başlarken onu bulamadı, bu yüzden şu anda hiçbir şey kaydedilmiyor"
+
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/startup.rs
+msgid "Changes won't be saved"
+msgstr "Değişiklikler kaydedilmeyecek"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid ""
+"A portable Glint keeps everything here. To back it up or take it along, copy "
+"the folder Glint is in"
+msgstr ""
+"Taşınabilir Glint her şeyi burada tutar. Yedeklemek veya yanınızda götürmek "
+"için Glint'in bulunduğu klasörü kopyalayın"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid ""
+"The .portable file beside Glint doesn't count, as an installer looks after "
+"this copy. The portable one is Glint-portable.zip, on GitHub"
+msgstr ""
+"Glint'in yanındaki .portable dosyası geçerli değil, çünkü bu kopyayı bir "
+"yükleyici yönetiyor. Taşınabilir olan, GitHub'daki Glint-portable.zip "
+"dosyasıdır"
+
+#: crates/glint-ui/src/data_folder/row.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Keep passwords on this PC"
+msgstr "Parolaları bu bilgisayarda tut"
+
+#. a switch of a portable Glint, whose folder can be on a USB stick. The passwords are those of servers and plugins.
+#: crates/glint-ui/src/data_folder/row.rs
+msgid ""
+"They are in Windows Credential Manager, never in Glint's folder. With this "
+"off, Windows forgets them when you sign out"
+msgstr ""
+"Windows Kimlik Bilgisi Yöneticisi'nde dururlar, asla Glint'in klasöründe "
+"değil. Bu kapalıyken Windows, oturumu kapattığınızda onları unutur"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Couldn't change how long passwords are kept"
+msgstr "Parolaların ne kadar süre tutulacağı değiştirilemedi"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Keep the old one"
+msgstr "Eskisini koru"
+
+#: crates/glint-ui/src/data_folder/row.rs crates/glint-ui/src/data_folder.rs
+msgid "Start again"
+msgstr "Yeniden başlat"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Glint has another data folder once it starts again"
+msgstr "Glint yeniden başladığında başka bir veri klasörü kullanacak"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Delete the old data"
+msgstr "Eski verileri sil"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Open the old data folder"
+msgstr "Eski veri klasörünü aç"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Old data folder"
+msgstr "Eski veri klasörü"
+
+#: crates/glint-ui/src/data_folder/row.rs
+msgid "Glint doesn't use it any more"
+msgstr "Glint artık onu kullanmıyor"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "A folder for Glint's data"
+msgstr "Glint'in verileri için bir klasör"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Glint's data folder is the same as before"
+msgstr "Glint'in veri klasörü öncekiyle aynı"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "It is {folder} now."
+msgstr "Artık {folder}."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Glint has another data folder"
+msgstr "Glint'in artık başka bir veri klasörü var"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "It is {folder} now. Glint doesn't use the old one any more."
+msgstr "Artık {folder}. Glint eskisini kullanmıyor."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Delete the old one"
+msgstr "Eskisini sil"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "The old data is in the Recycle Bin"
+msgstr "Eski veriler Geri Dönüşüm Kutusu'nda"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "The old data is deleted"
+msgstr "Eski veriler silindi"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Couldn't delete the old data"
+msgstr "Eski veriler silinemedi"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Delete the old data?"
+msgstr "Eski veriler silinsin mi?"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid ""
+"Glint's old data in {folder} is deleted for good. The data that it uses now "
+"stays."
+msgstr ""
+"Glint'in {folder} içindeki eski verileri kalıcı olarak silinir. Şu anda "
+"kullandığı veriler kalır."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Glint can't find its data"
+msgstr "Glint verilerini bulamıyor"
+
+#: crates/glint-ui/src/data_folder.rs
+msgid ""
+"Your settings and everything else that Glint keeps are in {folder}. Connect "
+"its drive or server, then start Glint again. Without that folder, Glint has "
+"its default settings and saves nothing."
+msgstr ""
+"Ayarlarınız ve Glint'in sakladığı diğer her şey {folder} içinde. O sürücüyü "
+"ya da sunucuyu bağlayın, ardından Glint'i yeniden başlatın. Bu klasör "
+"olmadan Glint varsayılan ayarlarını kullanır ve hiçbir şey kaydetmez."
+
+#: crates/glint-ui/src/data_folder.rs
+msgid "Go on without it"
+msgstr "Onlar olmadan devam et"
 
 #: crates/glint-ui/src/marks_follow.rs
 msgid "{n} came from XYplorer"
@@ -5014,11 +5730,10 @@ msgstr ""
 msgid "Archives are read-only"
 msgstr "Arşivler salt okunurdur"
 
+#. the items are on a phone, a camera or a player that is plugged in.
 #: crates/glint-ui/src/startup/toasts.rs
-#: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/menus/item.rs
-msgid "Shared by {server}"
-msgstr "{server} tarafından paylaşılıyor"
+msgid "Copy the items to this PC first."
+msgstr "Önce öğeleri bu bilgisayara kopyalayın."
 
 #: crates/glint-ui/src/startup/toasts.rs
 #: crates/glint-views/src/dialogs/versions.rs
@@ -5107,27 +5822,6 @@ msgstr ""
 msgid "Reading {name}… {percent}%"
 msgstr "{name} okunuyor… %{percent}"
 
-#: crates/glint-ui/src/startup/toasts.rs
-#: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/disk_usage/view.rs
-#: crates/glint-views/src/components/file_list/cells.rs
-#: crates/glint-views/src/components/pane_bars/mod.rs
-#: crates/glint-views/src/components/plugin_beside/aside.rs
-#: crates/glint-views/src/components/preview/data/draw.rs
-#: crates/glint-views/src/components/preview/pdf/draw.rs
-#: crates/glint-views/src/components/settings/themes.rs
-#: crates/glint-views/src/components/settings/tools.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
-#: crates/glint-views/src/dialogs/marks_export.rs
-#: crates/glint-views/src/dialogs/media_tools.rs
-#: crates/glint-views/src/dialogs/plugin/market/about.rs
-#: crates/glint-views/src/dialogs/plugin/market/rows.rs
-#: crates/glint-views/src/dialogs/plugin/market/view.rs
-#: crates/glint-views/src/notices.rs
-#: crates/glint-views/src/plugins/page/draw.rs
-msgid "Stop"
-msgstr "Durdur"
-
 #: crates/glint-ui/src/startup/tray_settings.rs
 msgid "Couldn't show Glint in the tray"
 msgstr "Glint tepside gösterilemedi"
@@ -5189,12 +5883,12 @@ msgstr ""
 
 #: crates/glint-ui/src/startup.rs
 msgid ""
-"This portable Glint is also open elsewhere, on this PC or on another one, "
+"Another Glint has the same data folder open, on this PC or on another one, "
 "and that one does the saving. To save here, close it there and start Glint "
 "again."
 msgstr ""
-"Bu taşınabilir Glint başka bir yerde, bu bilgisayarda veya başka birinde de "
-"açık ve değişiklikler yalnızca orada kaydediliyor. Burada kaydetmek için onu "
+"Başka bir Glint, bu bilgisayarda veya başka birinde aynı veri klasörünü açtı "
+"ve değişiklikler yalnızca orada kaydediliyor. Burada kaydetmek için onu "
 "orada kapatıp Glint'i yeniden başlatın."
 
 #: crates/glint-ui/src/startup.rs
@@ -5469,11 +6163,12 @@ msgstr "Pencere genişlediğinde gösterilir."
 msgid "The window is too narrow for the preview pane"
 msgstr "Pencere, önizleme bölmesi için çok dar"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-ui/src/workspace/chrome/handlers.rs
 msgid ""
-"For something inside an archive, the preview pane (Alt+P) shows its details."
+"For something inside an archive, the preview pane ({0}) shows its details."
 msgstr ""
-"Arşiv içindeki bir şey için önizleme bölmesi (Alt+P) onun ayrıntılarını "
+"Arşiv içindeki bir şey için önizleme bölmesi ({0}) onun ayrıntılarını "
 "gösterir."
 
 #: crates/glint-ui/src/workspace/chrome/handlers.rs
@@ -5488,24 +6183,15 @@ msgstr "Kenar çubuğunu yeniden boyutlandır"
 msgid "Glint: settings and more"
 msgstr "Glint: ayarlar ve daha fazlası"
 
-#. the kinds of file that Import lists: looks of Glint's window and other programs' color themes.
 #: crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/settings/themes.rs
-#: crates/glint-views/src/components/style/keep.rs
-#: crates/glint-views/src/components/theme_gallery/mod.rs
-#: crates/glint-views/src/components/theme_gallery/title.rs
-#: crates/glint-views/src/components/theme_gallery/trial.rs
-msgid "Themes"
-msgstr "Temalar"
+msgid "Switch to light theme"
+msgstr "Açık temaya geç"
 
 #: crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/settings/themes.rs
-msgid "Theme Studio"
-msgstr "Tema Stüdyosu"
+msgid "Switch to dark theme"
+msgstr "Koyu temaya geç"
 
 #: crates/glint-ui/src/workspace/chrome.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
@@ -5687,9 +6373,10 @@ msgstr "Şuraya taşı:"
 msgid "Copy to"
 msgstr "Şuraya kopyala"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-ui/src/workspace/commands.rs
-msgid "Or one in each pane, side by side (Ctrl+Shift+D)."
-msgstr "Veya her bölmede bir tane yan yana (Ctrl+Shift+D)."
+msgid "Or one in each pane, side by side ({0})."
+msgstr "Veya her bölmede bir tane yan yana ({0})."
 
 #: crates/glint-ui/src/workspace/commands.rs
 msgid "Select two files to compare"
@@ -5787,17 +6474,19 @@ msgstr "{name}'nin alt klasörleri"
 msgid "Back down to {name}"
 msgstr "{name} öğesine geri in"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/field.rs
-msgid "Type a path (Ctrl+L)"
-msgstr "Bir yol yazın (Ctrl+L)"
+msgid "Type a path ({0})"
+msgstr "Bir yol yazın ({0})"
 
 #: crates/glint-views/src/components/address_bar/field.rs
 msgid "Copy folder path"
 msgstr "Klasör yolunu kopyala"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/field.rs
-msgid "Copy folder path (Ctrl+Shift+C)"
-msgstr "Klasör yolunu kopyala (Ctrl+Shift+C)"
+msgid "Copy folder path ({0})"
+msgstr "Klasör yolunu kopyala ({0})"
 
 #: crates/glint-views/src/components/address_bar/field.rs
 msgid "An archive, opened like a folder (read-only)"
@@ -5813,20 +6502,12 @@ msgstr "Silinen öğeleri geri yükle veya kalıcı olarak sil"
 msgid "Search {folder}"
 msgstr "{folder} içinde ara"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-#: crates/glint-views/src/components/file_grid/empty.rs
-#: crates/glint-views/src/components/file_list/states.rs
-#: crates/glint-views/src/components/miniature/window.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Search"
-msgstr "Arama"
-
-#: crates/glint-views/src/components/address_bar/find.rs
-msgid "Filter this folder, or press Enter to search subfolders (Ctrl+F)"
+msgid "Filter this folder, or press Enter to search subfolders ({0})"
 msgstr ""
 "Bu klasörü filtreleyin veya alt klasörlerde arama yapmak için Enter tuşuna "
-"basın (Ctrl+F)"
+"basın ({0})"
 
 #: crates/glint-views/src/components/address_bar/find.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
@@ -5837,17 +6518,20 @@ msgstr "Aramayı temizle"
 msgid "Clear (Esc)"
 msgstr "Temizle (Esc)"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-msgid "Match case, inside files (Alt+C)"
-msgstr "Büyük/küçük harf eşleştir, dosyaların içinde (Alt+C)"
+msgid "Match case, inside files ({0})"
+msgstr "Büyük/küçük harf eşleştir, dosyaların içinde ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-msgid "Whole words, inside files (Alt+W)"
-msgstr "Tam kelimeler, dosyaların içinde (Alt+W)"
+msgid "Whole words, inside files ({0})"
+msgstr "Tam kelimeler, dosyaların içinde ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/find.rs
-msgid "Regular expression, inside files (Alt+R)"
-msgstr "Normal ifade, dosyaların içinde (Alt+R)"
+msgid "Regular expression, inside files ({0})"
+msgstr "Normal ifade, dosyaların içinde ({0})"
 
 #: crates/glint-views/src/components/address_bar/find.rs
 msgid "Search {folder} and its subfolders."
@@ -5938,19 +6622,16 @@ msgstr "Alt klasör yok"
 msgid "No matching folders"
 msgstr "Eşleşen klasör yok"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/pane_head/tiled.rs
-msgid "Up (Alt+Up, Ctrl+Backspace)"
-msgstr "Yukarı (Alt+Yukarı, Ctrl+Geri Tuşu)"
+msgid "Up ({0})"
+msgstr "Yukarı ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/mod.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
-#: crates/glint-views/src/dialogs/history/chrome.rs
-#: crates/glint-views/src/dialogs/timeline/chrome.rs
-#: crates/glint-views/src/dialogs/versions.rs
-#: crates/glint-views/src/dialogs/xray.rs
-msgid "Refresh (F5)"
-msgstr "Yenile (F5)"
+msgid "Refresh ({0})"
+msgstr "Yenile ({0})"
 
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -5958,37 +6639,45 @@ msgstr "Yenile (F5)"
 msgid "Address bar"
 msgstr "Adres çubuğu"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back (Alt+Left)"
-msgstr "Geri (Alt+Sol)"
+msgid "Back ({0})"
+msgstr "Geri ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward (Alt+Right)"
-msgstr "İleri (Alt+Sağ)"
+msgid "Forward ({0})"
+msgstr "İleri ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back to every file in {place} (Alt+Left)"
-msgstr "{place}'teki her dosyaya dön (Alt+Sol)"
+msgid "Back to every file in {place} ({0})"
+msgstr "{place}'teki her dosyaya dön ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward to every file in {place} (Alt+Right)"
-msgstr "{place} içindeki tüm dosyalara ileri git (Alt+Sağ)"
+msgid "Forward to every file in {place} ({0})"
+msgstr "{place} içindeki tüm dosyalara ileri git ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back to the results for “{query}” (Alt+Left)"
-msgstr "“{query}” sonuçlarına dön (Alt+Sol)"
+msgid "Back to the results for “{query}” ({0})"
+msgstr "“{query}” sonuçlarına dön ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward to the results for “{query}” (Alt+Right)"
-msgstr "“{query}” sonuçlarına ileri git (Alt+Sağ)"
+msgid "Forward to the results for “{query}” ({0})"
+msgstr "“{query}” sonuçlarına ileri git ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Back to {place} (Alt+Left)"
-msgstr "{place}'e geri dön (Alt+Sol)"
+msgid "Back to {place} ({0})"
+msgstr "{place}'e geri dön ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/address_bar/navigate.rs
-msgid "Forward to {place} (Alt+Right)"
-msgstr "{place} konumuna ileri git (Alt+Sağ)"
+msgid "Forward to {place} ({0})"
+msgstr "{place} konumuna ileri git ({0})"
 
 #: crates/glint-views/src/components/address_bar/panes.rs
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
@@ -6049,12 +6738,6 @@ msgstr "Bölmeleri düzenle ({0})"
 #: crates/glint-views/src/components/address_bar/panes.rs
 msgid "Arrange the panes"
 msgstr "Bölmeleri düzenle"
-
-#: crates/glint-views/src/components/address_bar/panes.rs
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/wallpaper.rs
-msgid "Panes"
-msgstr "Bölmeler"
 
 #: crates/glint-views/src/components/address_bar/search.rs
 msgid "of a type (ext:jpg,png for more)"
@@ -6178,14 +6861,14 @@ msgstr "Önizleme bölmesi ({0})"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/spec.rs
 #: crates/glint-views/src/components/theme_gallery/room.rs
 msgid "More"
 msgstr "Daha fazla"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
 #: crates/glint-views/src/components/settings/transfer.rs
 #: crates/glint-views/src/dialogs/mod.rs
 #: crates/glint-views/src/dialogs/versions.rs
@@ -6204,12 +6887,12 @@ msgstr "Liste ({0})"
 msgid "Grid, with thumbnails ({0})"
 msgstr "Izgara, küçük resimlerle ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
-#: crates/glint-views/src/components/command_bar/mod.rs
-#: crates/glint-views/src/components/menus/folder.rs
-msgid "View"
-msgstr "Görüntüle"
+msgid "Photos: pictures and videos side by side, each in its own shape ({0})"
+msgstr ""
+"Fotoğraflar: resimler ve videolar yan yana, her biri kendi oranında ({0})"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 msgid "Waiting for {program}…"
@@ -6437,13 +7120,14 @@ msgstr "Odaklanılan klasörde neler var?"
 msgid "← and → move between the columns."
 msgstr "← ve → sütunlar arasında hareket eder."
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/columns_view/inspector.rs
+msgid "{0} shows it full size; {1} the preview pane."
+msgstr "{0} tam boyutta gösterir, {1} önizleme bölmesini açar."
+
 #: crates/glint-views/src/components/columns_view/inspector.rs
 msgid "{name}, details"
 msgstr "{name}, ayrıntılar"
-
-#: crates/glint-views/src/components/columns_view/inspector.rs
-msgid "Space shows it full size; Alt+P the preview pane."
-msgstr "Boşluk tuşu tam boyutta gösterir, Alt+P önizleme bölmesini açar."
 
 #: crates/glint-views/src/components/columns_view/mod.rs
 #: crates/glint-views/src/components/disk_usage/model.rs
@@ -6530,6 +7214,7 @@ msgstr "Diğer bölmeye taşı"
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/compare_bar/mod.rs
+#: crates/glint-views/src/components/preview/frame.rs
 msgid "Compare “{a}” and “{b}” ({0})"
 msgstr "“{a}” ile “{b}”yi karşılaştırın ({0})"
 
@@ -6586,19 +7271,20 @@ msgstr ""
 msgid "Read-only archive"
 msgstr "Salt okunur arşiv"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid ""
-"Glint opens archives read-only. Copy (Ctrl+C), copy to the other pane or "
-"drag items to get them out; to change what's in the archive, copy it out "
-"first."
+"Glint opens archives read-only. Copy ({0}), copy to the other pane or drag "
+"items to get them out; to change what's in the archive, copy it out first."
 msgstr ""
 "Glint arşivleri salt okunur olarak açar. Öğeleri çıkarmak için kopyalayın "
-"(Ctrl+C), diğer bölmeye kopyalayın veya sürükleyin; arşivdekileri "
-"değiştirmek için önce dışarı kopyalayın."
+"({0}), diğer bölmeye kopyalayın veya sürükleyin; arşivdekileri değiştirmek "
+"için önce dışarı kopyalayın."
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
-msgid "Tile size: {size} (Ctrl+wheel, Ctrl+= and Ctrl+- in the grid)"
-msgstr "Döşeme boyutu: {size} (ızgarada Ctrl+tekerlek, Ctrl+= ve Ctrl+-)"
+msgid "Tile size: {size} (Ctrl+wheel, {0} and {1})"
+msgstr "Döşeme boyutu: {size} (Ctrl+tekerlek, {0} ve {1})"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -6784,29 +7470,6 @@ msgid "Rename {items}"
 msgstr "Yeniden adlandır: {items}"
 
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/menus/item/rows.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/preview/pane/several.rs
-#: crates/glint-views/src/components/sidebar/pins.rs
-#: crates/glint-views/src/components/sidebar/tag_dialogs.rs
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-#: crates/glint-views/src/components/status_bar/pieces.rs
-#: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
-#: crates/glint-views/src/plugins/page/wishes/plan.rs
-msgid "Rename"
-msgstr "Yeniden adlandır"
-
-#: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/menus/item/rows.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-#: crates/glint-views/src/components/theme_gallery/menu.rs
-#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
-#: crates/glint-views/src/notices.rs
-msgid "Delete"
-msgstr "Sil"
-
-#: crates/glint-views/src/components/command_bar/menus.rs
 msgid "Stop calculating folder sizes"
 msgstr "Klasör boyutlarını hesaplamayı durdurun"
 
@@ -6835,16 +7498,11 @@ msgid "Recent changes in this folder"
 msgstr "Bu klasördeki son değişiklikler"
 
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/palette/commands/files.rs
-msgid "Moved and deleted: where did a file go?"
-msgstr "Taşınanlar ve silinenler: bir dosya nereye gitti?"
-
-#: crates/glint-views/src/components/command_bar/menus.rs
 msgid "Clean up this folder…"
 msgstr "Bu klasörü temizle…"
 
 #: crates/glint-views/src/components/command_bar/menus.rs
-#: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/components/style/keep.rs
 #: crates/glint-views/src/components/theme_gallery/menu.rs
 msgid "Share"
 msgstr "Paylaş"
@@ -6884,9 +7542,10 @@ msgstr "Yeni"
 msgid "Tile size in the grid"
 msgstr "Izgaradaki döşeme boyutu"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/mod.rs
-msgid "Ctrl+Shift+B puts the selection in it, from any folder."
-msgstr "Ctrl+Shift+B, herhangi bir klasördeki seçimi buraya yerleştirir."
+msgid "{0} puts the selection in it, from any folder."
+msgstr "{0}, herhangi bir klasördeki seçimi buraya yerleştirir."
 
 #: crates/glint-views/src/components/command_bar/mod.rs
 msgid "The basket is empty"
@@ -7120,10 +7779,6 @@ msgid "Looking at what's to copy…"
 msgstr "Neyin kopyalanacağına bakılıyor…"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Copying"
-msgstr "Kopyalanıyor"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Checking the copy"
 msgstr "Kopya doğrulanıyor"
 
@@ -7139,12 +7794,9 @@ msgstr "Yanıt bekleniyor"
 #: crates/glint-views/src/components/settings/custom_menu.rs
 #: crates/glint-views/src/components/sidebar/edit.rs
 #: crates/glint-views/src/dialogs/plugin/market/submit.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Done"
 msgstr "Bitti"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Cancelled"
-msgstr "İptal edildi"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Failed"
@@ -7632,6 +8284,7 @@ msgstr "“{title}” eşlenemedi"
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/preview/marks/draw.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
+#: crates/glint-views/src/components/preview/plugin.rs
 #: crates/glint-views/src/components/preview/trouble.rs
 #: crates/glint-views/src/components/theme_gallery/wall.rs
 #: crates/glint-views/src/dialogs/media_tools.rs
@@ -8023,8 +8676,22 @@ msgid "This archive is empty"
 msgstr "Bu arşiv boş"
 
 #: crates/glint-views/src/components/file_list/calm.rs
-msgid "Drop files here, or paste them with Ctrl+V."
-msgstr "Dosyaları buraya bırakın veya Ctrl+V ile yapıştırın."
+msgid "Nothing to show yet"
+msgstr "Henüz gösterilecek bir şey yok"
+
+#. “File transfer” is a choice that Android offers for the USB connection, and “Allow” is the button of an iPhone that asks whether the PC may see its photos.
+#: crates/glint-views/src/components/file_list/calm.rs
+msgid ""
+"If this is a phone, unlock it and choose “File transfer” or “Allow” on it. "
+"What is on it then shows here by itself."
+msgstr ""
+"Bu bir telefonsa kilidini açın ve üzerinde “Dosya aktarımı” veya “İzin Ver” "
+"seçeneğini belirleyin. İçindekiler o zaman burada kendiliğinden görünür."
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/file_list/calm.rs
+msgid "Drop files here, or paste them with {0}."
+msgstr "Dosyaları buraya bırakın veya {0} ile yapıştırın."
 
 #: crates/glint-views/src/components/file_list/cells/marks.rs
 #: crates/glint-views/src/dialogs/tags.rs
@@ -8900,11 +9567,6 @@ msgid "Paste as link"
 msgstr "Bağlantı olarak yapıştır"
 
 #: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Time Machine scrubber"
-msgstr "Zaman Makinesi zaman çizgisi"
-
-#: crates/glint-views/src/components/menus/folder.rs
 msgid "Moved and deleted here"
 msgstr "Buradan taşınanlar ve silinenler"
 
@@ -9469,10 +10131,6 @@ msgid "Connecting…"
 msgstr "Bağlanıyor…"
 
 #: crates/glint-views/src/components/menus/send_to.rs
-msgid "Choose a folder…"
-msgstr "Klasör seç…"
-
-#: crates/glint-views/src/components/menus/send_to.rs
 msgid "Move or copy to"
 msgstr "Taşı veya kopyala"
 
@@ -9538,6 +10196,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/palette/commands/files.rs
 #: crates/glint-views/src/components/preview/marks/draw.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
 msgid "Label: {name}"
 msgstr "Renk etiketi: {name}"
 
@@ -9607,22 +10266,6 @@ msgid "Calculate folder sizes"
 msgstr "Klasör boyutlarını hesaplayın"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Show as a list"
-msgstr "Liste olarak göster"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Show as a grid, with thumbnails"
-msgstr "Küçük resimlerle birlikte ızgara olarak göster"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Choose the list's columns…"
-msgstr "Listenin sütunlarını seç…"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Show in columns"
-msgstr "Sütunlarda göster"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Sort ascending"
 msgstr "Artan sırada sırala"
 
@@ -9631,12 +10274,16 @@ msgid "Sort descending"
 msgstr "Azalan sırada sırala"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Zoom in: larger tiles"
-msgstr "Yakınlaştırın: daha büyük döşemeler"
+msgid "Sort folders first"
+msgstr "Önce klasörleri sırala"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Zoom out: smaller tiles"
-msgstr "Uzaklaştır: daha küçük döşemeler"
+msgid "Sort files first"
+msgstr "Önce dosyaları sırala"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Sort folders and files together"
+msgstr "Klasörleri ve dosyaları birlikte sırala"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "{label} tiles"
@@ -9647,22 +10294,8 @@ msgid "Hide hidden items"
 msgstr "Gizli öğeleri gizle"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid ""
-"Freeze order: keep this folder's list where it is while files change, or "
-"sort it again"
-msgstr ""
-"Sırayı dondur: dosyalar değişirken bu klasörün listesini olduğu yerde tutun "
-"veya yeniden sıralayın"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Leave the flat view, back to the folder"
 msgstr "Düz görünümü bırakıp klasöre geri dönün"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Flat view: every file in this folder and its subfolders as one list"
-msgstr ""
-"Düz görünüm: bu klasördeki ve alt klasörlerindeki tüm dosyalar tek liste "
-"halinde"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Show preview pane"
@@ -9683,10 +10316,6 @@ msgid "Move the preview to the sidebar"
 msgstr "Önizlemeyi kenar çubuğuna taşı"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Up one folder"
-msgstr "Bir klasör yukarı"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Recent: the files opened lately"
 msgstr "Son öğeler: son zamanlarda açılan dosyalar"
@@ -9694,11 +10323,6 @@ msgstr "Son öğeler: son zamanlarda açılan dosyalar"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Gallery: your photos and videos, by month"
 msgstr "Galeri: aya göre fotoğraflarınız ve videolarınız"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close tab"
-msgstr "Sekmeyi kapat"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Close the other tabs"
@@ -9712,15 +10336,6 @@ msgstr "Sekmeyi kopyala"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Move the tab to the other pane"
 msgstr "Sekmeyi diğer bölmeye taşıyın"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Reopen closed tab"
-msgstr "Kapatılan sekmeyi yeniden aç"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Next tab"
-msgstr "Sonraki sekme"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Close the second pane"
@@ -9743,15 +10358,6 @@ msgid "Compare panes: highlight differences between both panes"
 msgstr "Bölmeleri karşılaştırın: her iki bölme arasındaki farkları vurgulayın"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Switch to the other pane"
-msgstr "Diğer bölmeye geç"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Swap panes"
-msgstr "Bölmelerin yerini değiştir"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Show this folder in the other pane"
 msgstr "Bu klasörü diğer bölmede göster"
@@ -9766,10 +10372,6 @@ msgid "Open the other pane's folder here"
 msgstr "Diğer bölmenin klasörünü burada açın"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Zoom this pane, or put it back"
-msgstr "Bu bölmeyi büyüt ya da yerine koy"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Extract the file next to the archive"
 msgstr "Dosyayı arşivin yanına çıkart"
 
@@ -9780,10 +10382,6 @@ msgstr "Bu klasörün yolunu kopyala"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Invert selection"
 msgstr "Seçimi tersine çevir"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Go to the newest item"
-msgstr "En yeni öğeye git"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Rename the selected items"
@@ -9816,17 +10414,6 @@ msgstr ""
 "kontrol edilir"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Basket: open or close its drawer"
-msgstr "Sepet: çekmecesini açın veya kapatın"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid ""
-"Add to basket: gather the selection to move, copy, zip or rename together"
-msgstr ""
-"Sepete ekle: taşımak, kopyalamak, sıkıştırmak veya yeniden adlandırmak için "
-"seçimi bir araya toplayın"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Basket: move everything in it here"
 msgstr "Sepet: içindeki her şeyi buraya taşı"
 
@@ -9849,14 +10436,6 @@ msgstr ""
 "bağlantı veya kısayol"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Switch to light theme"
-msgstr "Açık temaya geç"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-msgid "Switch to dark theme"
-msgstr "Koyu temaya geç"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Choose a wallpaper for Glint"
 msgstr "Glint için duvar kağıdı seç"
 
@@ -9871,31 +10450,6 @@ msgstr "Duvar kağıdını göster"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Next wallpaper"
 msgstr "Sonraki duvar kağıdı"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/sidebar/edit.rs
-#: crates/glint-views/src/components/sidebar/interact.rs
-msgid "Edit sidebar"
-msgstr "Kenar çubuğunu düzenle"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/sidebar/interact.rs
-msgid "Add File Explorer's pins"
-msgstr "Dosya Gezgini'nde sabitlenenleri ekle"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/plugin_pages.rs
-#: crates/glint-views/src/components/settings/pages.rs
-#: crates/glint-views/src/components/settings/plugins.rs
-msgid "Plugin marketplace"
-msgstr "Eklenti mağazası"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/dialogs/plugin/market/make.rs
-#: crates/glint-views/src/dialogs/plugin/market/view.rs
-msgid "Make a plugin"
-msgstr "Eklenti oluştur"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
@@ -10182,9 +10736,10 @@ msgstr "{count} öğeden {shown} tanesi gösteriliyor"
 msgid "History"
 msgstr "Geçmiş"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/pane_head/lenses.rs
-msgid "Time Machine: scrub back through this folder's history (Ctrl+Shift+H)"
-msgstr "Zaman Makinesi: klasörün geçmişine göz at (Ctrl+Shift+H)"
+msgid "Time Machine: scrub back through this folder's history ({0})"
+msgstr "Zaman Makinesi: klasörün geçmişine göz at ({0})"
 
 #: crates/glint-views/src/components/pane_head/mod.rs
 msgid "Moved the marks of {n} into the files"
@@ -10256,6 +10811,14 @@ msgid ""
 msgstr ""
 "Windows, bu dosyanın bulunduğu klasörü hesabınıza kapalı tutar, böylece "
 "önizlenemez veya açılamaz. Önce klasöre erişim sağlayın."
+
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/components/preview/cards.rs
+msgid ""
+"Windows' previewers can't read a file on the device. Open the file to see it."
+msgstr ""
+"Windows'un önizleyicileri cihazdaki bir dosyayı okuyamaz. Görmek için "
+"dosyayı açın."
 
 #: crates/glint-views/src/components/preview/cards.rs
 msgid ""
@@ -10745,8 +11308,20 @@ msgid "Couldn't copy the name"
 msgstr "Ad kopyalanamadı"
 
 #: crates/glint-views/src/components/preview/frame.rs
-msgid "Compare “{a}” and “{b}” (Ctrl+M)"
-msgstr "“{a}” ile “{b}” öğelerini karşılaştır (Ctrl+M)"
+msgid "Hide “{name}” overlay"
+msgstr "“{name}” katmanını gizle"
+
+#: crates/glint-views/src/components/preview/frame.rs
+msgid "Show “{name}” over preview"
+msgstr "“{name}” görünümünü önizlemenin üzerinde göster"
+
+#: crates/glint-views/src/components/preview/frame.rs
+msgid "Open full view"
+msgstr "Tam görünümü aç"
+
+#: crates/glint-views/src/components/preview/frame.rs
+msgid "Hide overlay"
+msgstr "Katmanı gizle"
 
 #: crates/glint-views/src/components/preview/frame.rs
 msgid "Restore: back into {folder}"
@@ -10771,14 +11346,6 @@ msgstr "Önizleme: {name}"
 #: crates/glint-views/src/components/preview/hex.rs
 msgid "Go to 0x1F00 or 8192"
 msgstr "0x1F00 veya 8192 konumuna gidin"
-
-#: crates/glint-views/src/components/preview/hex.rs
-#: crates/glint-views/src/components/preview/pdf.rs
-#: crates/glint-views/src/components/preview/picture.rs
-#: crates/glint-views/src/components/preview/player/mod.rs
-#: crates/glint-views/src/components/preview/sheet.rs
-msgid "Extracting from the archive…"
-msgstr "Arşivden çıkarılıyor…"
 
 #: crates/glint-views/src/components/preview/hex.rs
 msgid "Type an offset: 0x1F00, or 8192"
@@ -10975,6 +11542,11 @@ msgstr "{oldest} – {newest}"
 #: crates/glint-views/src/components/preview/pane/several.rs
 msgid "Selected items"
 msgstr "Seçili öğeler"
+
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/components/preview/pane/several.rs
+msgid "Not for items on the device"
+msgstr "Cihazdaki öğeler için değil"
 
 #: crates/glint-views/src/components/preview/pane/several.rs
 msgid "Not for items in an archive, the Recycle Bin or a closed folder"
@@ -11381,6 +11953,11 @@ msgstr "{time} konumunda"
 msgid "The plugin “{name}” shows this file once you allow it."
 msgstr "İzin verdiğinizde bu dosyayı “{name}” eklentisi gösterir."
 
+#: crates/glint-views/src/components/preview/plugin.rs
+#: crates/glint-views/src/plugins/page/draw.rs
+msgid "Working…"
+msgstr "Çalışıyor…"
+
 #: crates/glint-views/src/components/preview/previewer.rs
 msgid "Copied {hex}"
 msgstr "{hex} kopyalandı"
@@ -11453,6 +12030,15 @@ msgstr "Bu dosya boş."
 #: crates/glint-views/src/components/preview/states.rs
 msgid "Preview shows the beginning of the file. Open it to see the rest."
 msgstr "Önizleme dosyanın başlangıcını gösterir. Gerisini görmek için açın."
+
+#: crates/glint-views/src/components/preview/states.rs
+msgid "Extracting from the archive…"
+msgstr "Arşivden çıkarılıyor…"
+
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/components/preview/states.rs
+msgid "Copying from the device…"
+msgstr "Cihazdan kopyalanıyor…"
 
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/preview/table/draw.rs
@@ -11595,9 +12181,10 @@ msgstr "İlk satır"
 msgid "First {n} lines"
 msgstr "İlk {n} satır"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/preview/text/status.rs
-msgid "Go to line (Ctrl+G)"
-msgstr "Satıra git (Ctrl+G)"
+msgid "Go to line ({0})"
+msgstr "Satıra git ({0})"
 
 #: crates/glint-views/src/components/preview/text/status.rs
 msgid "Show more"
@@ -11816,6 +12403,18 @@ msgstr "Tema"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Theme switch in the title bar"
+msgstr "Başlık çubuğunda açık/koyu düğmesi"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"One press goes from light to dark and back, handy while you make a theme"
+msgstr ""
+"Tek tıklama açık ile koyu arasında geçiş yapar, tema hazırlarken "
+"kullanışlıdır"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Accent color"
 msgstr "Vurgu rengi"
 
@@ -11907,12 +12506,13 @@ msgstr ""
 msgid "Hide the toolbar"
 msgstr "Araç çubuğunu gizle"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid ""
-"Its commands are in the right-click menus and the command palette (Ctrl+K) "
-"too. The basket still shows once something is in it"
+"Its commands are in the right-click menus and the command palette ({0}) too. "
+"The basket still shows once something is in it"
 msgstr ""
-"Komutları sağ tıklama menülerinde ve komut paletinde (Ctrl+K) de var. İçinde "
+"Komutları sağ tıklama menülerinde ve komut paletinde ({0}) de var. İçinde "
 "bir şey olduğunda sepet yine görünür"
 
 #: crates/glint-views/src/components/settings/appearance.rs
@@ -12186,16 +12786,9 @@ msgid "Right-click menu"
 msgstr "Sağ tıklama menüsü"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
-msgid ""
-"Other programs' Open, Save As and folder dialogs show Glint in their place "
-"while Glint is running. To keep that when its window is closed, turn on Keep "
-"running in the tray. Programs that run as administrator keep Windows' "
-"dialogs."
-msgstr ""
-"Glint çalışırken diğer programların Aç, Farklı Kaydet ve klasör iletişim "
-"kutularının yerinde Glint görünür. Penceresi kapatıldığında da böyle kalması "
-"için “Bildirim alanında çalışmaya devam et” seçeneğini açın. Yönetici olarak "
-"çalışan programlar Windows iletişim kutularını kullanmaya devam eder."
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint in Open and Save dialogs"
+msgstr "Açma ve Kaydetme iletişim kutularında Glint'i kullan"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid ""
@@ -12209,11 +12802,6 @@ msgstr ""
 "alanında çalışmaya devam et” ve “Windows ile başlat” seçeneklerini açın. "
 "Yönetici olarak çalışan programlar Windows iletişim kutularını kullanmaya "
 "devam eder."
-
-#: crates/glint-views/src/components/settings/file_dialogs.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "Use Glint in Open and Save dialogs"
-msgstr "Açma ve Kaydetme iletişim kutularında Glint'i kullan"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid "Programs that keep Windows' dialogs"
@@ -12262,14 +12850,39 @@ msgstr "Son klasör"
 msgid "When Glint starts"
 msgstr "Glint başladığında"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Files and folders Windows marks as hidden · Ctrl+H"
-msgstr "Windows'un gizli olarak işaretlediği dosya ve klasörler · Ctrl+H"
+msgid "Files and folders Windows marks as hidden · {0}"
+msgstr "Windows'un gizli olarak işaretlediği dosya ve klasörler · {0}"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Folders first"
-msgstr "Önce klasörler"
+msgid "Folders and files"
+msgstr "Klasörler ve dosyalar"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"In every folder. Sort by, in a folder's right-click menu, changes it for "
+"that folder alone"
+msgstr ""
+"Tüm klasörler için geçerlidir. Bir klasörün sağ tıklama menüsündeki “Sırala” "
+"bunu yalnızca o klasör için değiştirir"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folders open as"
+msgstr "Klasörlerin açılış görünümü"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Another view you choose in a folder is for that folder alone"
+msgstr ""
+"Bir klasörde seçtiğiniz başka bir görünüm yalnızca o klasör için geçerlidir"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Another view you choose in a tab is for every folder in that tab"
+msgstr ""
+"Bir sekmede seçtiğiniz başka bir görünüm o sekmedeki tüm klasörler için "
+"geçerlidir"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12278,39 +12891,43 @@ msgstr "Her klasörün görünümünü hatırla"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
-"Its columns, sort, grouping and list or grid, as you last set them there; "
-"until then, its kind's (a folder of pictures shows dimensions and when each "
-"was taken). Right-click the list's header for the columns"
+"Its columns, sort, grouping and view, as you last set them there; until "
+"then, its kind's (a folder of pictures shows dimensions and when each was "
+"taken). Off, all folders are sorted alike, and a tab shows them all in the "
+"view you choose in it. Right-click the list's header for the columns"
 msgstr ""
 "Her klasör için sütunları, sıralamayı, gruplandırmayı ve görünümü kaydeder. "
 "İlk açılışta klasör türüne uygun ayarlar kullanılır. Örneğin resimlerde "
-"boyutlar ve çekim tarihi gösterilir. Sütunları seçmek için liste başlığına "
-"sağ tıklayın."
+"boyutlar ve çekim tarihi gösterilir. Kapalıyken tüm klasörler aynı şekilde "
+"sıralanır ve bir sekme hepsini o sekmede seçtiğiniz görünümde gösterir. "
+"Sütunları seçmek için liste başlığına sağ tıklayın."
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Double-click an empty part to go up"
 msgstr "Yukarı çıkmak için boş bir yere çift tıkla"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. Alt+Up does the same"
-msgstr "Dosyaların yanında, listede ve ızgarada. Alt+Yukarı aynı işi yapar"
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "Dosyaların yanında, listede ve ızgarada. {0} aynı işi yapar"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Thumbnails in the list"
 msgstr "Listede küçük resimleri göster"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
 "Pictures and videos show a small one in place of their type's icon. Programs "
-"and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows "
-"thumbnails for every file Windows has one of."
+"and shortcuts show their own icon. The grid view ({0}) shows thumbnails for "
+"every file Windows has one of."
 msgstr ""
 "Resim ve videoların tür simgeleri yerine küçük resimleri gösterilir. "
 "Programlar ve kısayollar kendi simgelerini gösterir. Izgara görünümünde "
-"(Ctrl+Shift+2) Windows’un küçük resim sağladığı tüm dosyaların küçük "
-"resimleri gösterilir."
+"({0}) Windows’un küçük resim sağladığı tüm dosyaların küçük resimleri "
+"gösterilir."
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12334,13 +12951,14 @@ msgstr "README.md dosyasını genişletene kadar yalnızca başlığı görünü
 msgid "The list"
 msgstr "Liste"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
-"In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
-"tab."
+"In every tab, and for Photos too. Ctrl+wheel, {0} and {1} there change it "
+"for one tab."
 msgstr ""
-"Tüm sekmeler için geçerlidir. Izgarada yalnızca o sekmeyi değiştirmek için "
-"Ctrl+fare tekerleği, Ctrl+= veya Ctrl+- kullanın."
+"Tüm sekmeler ve Fotoğraflar görünümü için de geçerlidir. Yalnızca bir "
+"sekmeyi değiştirmek için orada Ctrl+fare tekerleği, {0} veya {1} kullanın."
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12364,10 +12982,23 @@ msgstr "Klasör simgelerinde resim göster"
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
 "In the grid, the first pictures in a folder stand in its pocket, or its "
-"album's cover does. The folders of a network drive stay plain."
+"album's cover does."
 msgstr ""
-"Izgarada klasör simgeleri ilk birkaç resmi veya albüm kapağını gösterir. Ağ "
-"sürücülerinde standart klasör simgeleri kullanılır."
+"Izgarada klasör simgeleri ilk birkaç resmi veya albüm kapağını gösterir."
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Larger folders in the grid"
+msgstr "Izgarada daha büyük klasörler"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"As wide as photos at every tile size, so the pictures on them are larger "
+"too. Off, they leave some room at their sides in smaller tiles."
+msgstr ""
+"Klasörler her döşeme boyutunda fotoğraflar kadar geniş olur, üzerlerindeki "
+"resimler de büyür. Kapalıyken küçük döşemelerde yanlarında biraz boşluk "
+"kalır."
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The grid"
@@ -12424,6 +13055,19 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Open the tree's folders with a click"
+msgstr "Ağaçtaki klasörleri tek tıklamayla aç"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A click on a folder under a drive or a place in the sidebar goes to it. Off, "
+"a click shows the folders in it"
+msgstr ""
+"Kenar çubuğunda bir sürücünün veya konumun altındaki klasöre tıklamak o "
+"klasöre gider. Kapalıyken tıklama, içindeki klasörleri gösterir"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Open the sidebar to the folder shown"
 msgstr "Açık klasörü kenar çubuğunda göster"
 
@@ -12455,6 +13099,20 @@ msgstr "Sabitlenenleri döşeme olarak göster"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Compact sidebar footer"
+msgstr "Kompakt kenar çubuğu altlığı"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Show Plugins, Themes and Settings as icons side by side instead of labeled "
+"rows"
+msgstr ""
+"Eklentiler, Temalar ve Ayarlar düğmelerini etiketli satırlar yerine yan yana "
+"simgeler olarak göster"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Cloud drives in the sidebar"
 msgstr "Kenar çubuğundaki bulut sürücüleri"
 
@@ -12473,8 +13131,10 @@ msgid "What the sidebar shows"
 msgstr "Kenar çubuğu içeriği"
 
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Hide sections and places, or put them in another order"
-msgstr "Bölümleri ve konumları gizleyin veya sıralarını değiştirin"
+msgid "Hide sections, places, or footer buttons, and put them in another order"
+msgstr ""
+"Bölümleri, yerleri veya altlık düğmelerini gizleyin ve sıralamasını "
+"değiştirin"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Add them"
@@ -12531,10 +13191,6 @@ msgstr "Galeriden çıkar"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Take {folder} out of the gallery"
 msgstr "{folder} klasörünü galeriden çıkar"
-
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Alt+P"
-msgstr "Alt+P"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -12633,14 +13289,15 @@ msgstr "Kopyalama ve taşıma"
 msgid "Ask before deleting for good"
 msgstr "Kalıcı olarak silmeden önce sor"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
 msgid ""
-"Without it, Shift+Del deletes at once, and nothing brings it back. Glint "
-"still asks in the Recycle Bin, and about what is too big for it"
+"Without it, {0} deletes at once, and nothing brings it back. Glint still "
+"asks in the Recycle Bin, and about what is too big for it"
 msgstr ""
-"Soru kapalıyken Shift+Del hemen siler ve silinen geri getirilemez. Glint, "
-"Geri Dönüşüm Kutusu'nda ve kutuya sığmayacak kadar büyük olanlar için yine "
-"de sorar"
+"Soru kapalıyken {0} hemen siler ve silinen geri getirilemez. Glint, Geri "
+"Dönüşüm Kutusu'nda ve kutuya sığmayacak kadar büyük olanlar için yine de "
+"sorar"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Deleting"
@@ -12787,6 +13444,7 @@ msgid "Find files by name"
 msgstr "Dosyaları ada göre bulun"
 
 #: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/keyboard.rs
 #: crates/glint-views/src/components/settings/overview.rs
 msgid "Off"
 msgstr "Kapalı"
@@ -12807,6 +13465,14 @@ msgstr "Ayarla"
 #: crates/glint-views/src/components/settings/general.rs
 msgid "A shortcut of your own"
 msgstr "Kendi kısayolunuz"
+
+#. under “Start with Windows” of a portable Glint, which goes from one PC to the next.
+#: crates/glint-views/src/components/settings/general.rs
+msgid ""
+"In the tray, when you sign in to this PC. Other PCs keep what you chose there"
+msgstr ""
+"Bu bilgisayarda oturum açtığınızda bildirim alanında başlar. Diğer "
+"bilgisayarlarda orada seçtiğiniz geçerli kalır"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "In the tray, when you sign in"
@@ -12923,9 +13589,10 @@ msgstr "Geçmişte {n} arama"
 msgid "Clear history"
 msgstr "Geçmişi temizle"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/general.rs
-msgid "The command palette (Ctrl+K) offers the folders you use most first"
-msgstr "Komut paleti (Ctrl+K) önce en çok kullandığınız klasörleri sunar"
+msgid "The command palette ({0}) offers the folders you use most first"
+msgstr "Komut paleti ({0}) önce en çok kullandığınız klasörleri sunar"
 
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Clear folders"
@@ -13096,6 +13763,16 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/instant.rs
 msgid ""
+"The service is installed in Windows, not in Glint's folder. It removes "
+"itself a few hours after that folder is deleted, or after a week without "
+"Glint when the folder is on a USB stick or a network drive."
+msgstr ""
+"Hizmet Glint'in klasörüne değil, Windows'a yüklenir. Bu klasör silindikten "
+"birkaç saat sonra veya klasör bir USB bellekte ya da ağ sürücüsündeyse Glint "
+"olmadan geçen bir haftanın ardından kendini kaldırır."
+
+#: crates/glint-views/src/components/settings/instant.rs
+msgid ""
 "The service updates itself when it can; otherwise Windows asks for "
 "administrator approval"
 msgstr ""
@@ -13140,6 +13817,15 @@ msgid ""
 msgstr ""
 "Kapatıldığında Glint bildirim alanında kalır ve Windows ile başlamaya devam "
 "eder: bunun anahtarları Hızlı arama bölümündedir."
+
+#: crates/glint-views/src/components/settings/integration.rs
+msgid ""
+"A portable Glint changes this PC only while it runs: File Explorer has "
+"everything back when it quits. Other PCs keep what you chose there."
+msgstr ""
+"Taşınabilir Glint bu bilgisayarı yalnızca çalışırken değiştirir: çıktığında "
+"Dosya Gezgini her şeyi geri alır. Diğer bilgisayarlarda orada seçtiğiniz "
+"geçerli kalır."
 
 #: crates/glint-views/src/components/settings/integration.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -13204,6 +13890,113 @@ msgstr ""
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Win+E opens Glint"
 msgstr "Win+E Glint'i açar"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Find a shortcut"
+msgstr "Kısayol bul"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Every command has Glint's keys again"
+msgstr "Tüm komutlar yeniden Glint'in tuşlarını kullanıyor"
+
+#. said about a letter, a digit or a sign that a person pressed for a command. Pressed in a folder, they go to the file whose name starts with them.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid ""
+"Letters, digits and signs find a file by its name. Hold Ctrl or Alt with "
+"them."
+msgstr ""
+"Harfler, rakamlar ve işaretler bir dosyayı adıyla bulur. Onlarla birlikte "
+"Ctrl veya Alt tuşunu basılı tutun."
+
+#. said about an arrow key, Home, End, Page Up or Page Down that a person pressed for a command.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "These keys move through the files. Hold Alt with them."
+msgstr ""
+"Bu tuşlar dosyalar arasında gezinir. Onlarla birlikte Alt tuşunu basılı "
+"tutun."
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Glint has these keys for moving around with the keyboard."
+msgstr "Glint bu tuşları klavyeyle gezinmek için kullanır."
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Windows has these keys for itself."
+msgstr "Windows bu tuşları kendine ayırır."
+
+#. said about keys such as Ctrl+C that a person pressed for a command of a part of the window that has a text box. "There" is that part.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "These keys edit text there."
+msgstr "Bu tuşlar orada metni düzenler."
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Add keys to “{name}”"
+msgstr "“{name}” için tuş ekle"
+
+#. about the keys of a command, in Settings. Delete is the key.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Press to change, Delete to remove"
+msgstr "Değiştirmek için tıklayın, kaldırmak için Delete"
+
+#. beside a command whose keys a person changed. Glint gives it none.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Reset to no keys"
+msgstr "Tuşsuz olarak sıfırla"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Reset to {keys}"
+msgstr "{keys} olarak sıfırla"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Press the new keys"
+msgstr "Yeni tuşlara basın"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Esc cancels"
+msgstr "Esc iptal eder"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "It has these keys already"
+msgstr "Bu komutta zaten bu tuşlar var"
+
+#. {keys} are keys that a person pressed for a command, such as Ctrl+T, and {commands} what they run now, such as “New tab”. A button beside it says "Use it here". Enter is the key.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "{keys} runs {commands} now. Press Enter to use it here."
+msgstr ""
+"{keys} şu anda {commands} komutunu çalıştırıyor. Burada kullanmak için Enter "
+"tuşuna basın."
+
+#. a button: take the keys from the command that has them, for the one that they were pressed for.
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Use it here"
+msgstr "Burada kullan"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/components/settings/tools.rs
+#: crates/glint-views/src/components/style/own.rs
+#: crates/glint-views/src/dialogs/plugin/market/about.rs
+#: crates/glint-views/src/dialogs/plugin/market/model.rs
+#: crates/glint-views/src/dialogs/remote.rs
+msgid "Remove"
+msgstr "Kaldır"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "Quick search, from any app"
+msgstr "Hızlı arama, herhangi bir uygulamadan"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Reset all"
+msgstr "Tümünü sıfırla"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+msgid "Press a command's keys to change them"
+msgstr "Değiştirmek için bir komutun tuşlarına tıklayın"
+
+#: crates/glint-views/src/components/settings/keyboard.rs
+#: crates/glint-views/src/dialogs/shortcuts.rs
+msgid "No shortcut has “{words}” in it"
+msgstr "“{words}” içeren kısayol yok"
 
 #: crates/glint-views/src/components/settings/labels.rs
 msgid "Sky"
@@ -13506,9 +14299,10 @@ msgstr ""
 msgid "What folders show, how they open, and the sidebar beside them"
 msgstr "Klasörlerin ne gösterdiği, nasıl açıldığı ve yanlarındaki kenar çubuğu"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "The preview pane, and Quick Look on Space"
-msgstr "Önizleme bölmesi ve boşluk tuşuyla Hızlı Bakış"
+msgid "The preview pane, and Quick Look ({0})"
+msgstr "Önizleme bölmesi ve Hızlı Bakış ({0})"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Who copies and moves, how it is checked, and what is asked first"
@@ -13523,6 +14317,11 @@ msgstr ""
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Commands of your own, plugins, and names given in one press"
 msgstr "Kendi komutlarınız, eklentiler ve tek basışta verilen adlar"
+
+#. under "Keyboard shortcuts", the title of a page of Settings.
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "The keys of every command, and your own in their place"
+msgstr "Her komutun tuşları ve yerlerine kendi tuşlarınız"
 
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "Where you've been, and what Glint remembers of it"
@@ -13693,6 +14492,11 @@ msgstr "Seçim rengi"
 #: crates/glint-views/src/components/style/paint.rs
 msgid "Line color"
 msgstr "Çizgi rengi"
+
+#: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/style/paint.rs
+msgid "Drive bar color"
+msgstr "Sürücü çubuklarının rengi"
 
 #: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/paint.rs
@@ -14101,12 +14905,14 @@ msgstr "Ekle"
 
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/settings/plugins.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 msgid "{n} update"
 msgstr "{n} güncelleme"
 
 #. a count other than one: {n} is the number
 #: crates/glint-views/src/components/settings/plugins.rs
+#: crates/glint-views/src/components/sidebar/foot.rs
 #: crates/glint-views/src/dialogs/plugin/market/view.rs
 msgid "{n} updates"
 msgstr "{n} güncelleme"
@@ -14259,6 +15065,26 @@ msgstr ""
 "Görünümü düzenleyicinizde açar. Orada her kaydettiğinizde pencere değişir."
 
 #: crates/glint-views/src/components/settings/themes.rs
+msgid "Press Submit"
+msgstr "Gönder'e basın"
+
+#: crates/glint-views/src/components/settings/themes.rs
+msgid "Glint sends it to the gallery. You need no account for that."
+msgstr "Glint onu galeriye gönderir. Bunun için hesabınızın olması gerekmez."
+
+#: crates/glint-views/src/components/settings/themes.rs
+msgid "Press Share"
+msgstr "Paylaş'a basın"
+
+#: crates/glint-views/src/components/settings/themes.rs
+msgid ""
+"The theme is copied and GitHub opens with an empty file. Paste it there, "
+"then press Commit changes and Propose changes."
+msgstr ""
+"Tema kopyalanır ve GitHub boş bir dosyayla açılır. Oraya yapıştırın, sonra "
+"Commit changes ve Propose changes düğmelerine basın."
+
+#: crates/glint-views/src/components/settings/themes.rs
 msgid "Make it yours"
 msgstr "Sizin olsun"
 
@@ -14274,18 +15100,6 @@ msgstr "Bir adla kaydedin"
 msgid "A line about it and a few tags help others find it"
 msgstr ""
 "Kısa bir açıklama ve birkaç etiket, başkalarının onu bulmasına yardımcı olur"
-
-#: crates/glint-views/src/components/settings/themes.rs
-msgid "Press Share"
-msgstr "Paylaş'a basın"
-
-#: crates/glint-views/src/components/settings/themes.rs
-msgid ""
-"The theme is copied and GitHub opens with an empty file. Paste it there, "
-"then press Commit changes and Propose changes."
-msgstr ""
-"Tema kopyalanır ve GitHub boş bir dosyayla açılır. Oraya yapıştırın, sonra "
-"Commit changes ve Propose changes düğmelerine basın."
 
 #: crates/glint-views/src/components/settings/themes.rs
 msgid "See who gets it"
@@ -14358,14 +15172,6 @@ msgid "Update to {version}"
 msgstr "{version} sürümüne güncelle"
 
 #: crates/glint-views/src/components/settings/tools.rs
-#: crates/glint-views/src/components/style/own.rs
-#: crates/glint-views/src/dialogs/plugin/market/about.rs
-#: crates/glint-views/src/dialogs/plugin/market/model.rs
-#: crates/glint-views/src/dialogs/remote.rs
-msgid "Remove"
-msgstr "Kaldır"
-
-#: crates/glint-views/src/components/settings/tools.rs
 msgid "Looking for them…"
 msgstr "Aranıyor…"
 
@@ -14433,8 +15239,8 @@ msgid "Search history"
 msgstr "Arama geçmişi"
 
 #: crates/glint-views/src/components/settings/transfer.rs
-msgid "Folders Ctrl+K ranks"
-msgstr "Ctrl+K menüsünde sıralanan klasörler"
+msgid "Folders the command palette ranks"
+msgstr "Komut paletinde sıralanan klasörler"
 
 #: crates/glint-views/src/components/settings/transfer.rs
 msgid "Folders' own views"
@@ -14862,7 +15668,9 @@ msgid "What's tagged “{tag}”"
 msgstr "“{tag}” ile etiketlenenler"
 
 #: crates/glint-views/src/components/sidebar/draw.rs
+#: crates/glint-views/src/components/sidebar/hidden.rs
 #: crates/glint-views/src/components/sidebar/interact.rs
+#: crates/glint-views/src/components/sidebar/mod.rs
 msgid "Add a connection"
 msgstr "Bağlantı ekle"
 
@@ -14879,6 +15687,10 @@ msgstr "Hızlı erişime sabitle"
 msgid "Alt+Shift+Up and Alt+Shift+Down move it"
 msgstr "Alt+Shift+Yukarı ve Alt+Shift+Aşağı bunu taşır"
 
+#: crates/glint-views/src/components/sidebar/foot.rs
+msgid "{count} available"
+msgstr "{count} kullanılabilir"
+
 #: crates/glint-views/src/components/sidebar/hidden.rs
 msgid "Edit sidebar shows it again: right-click the sidebar."
 msgstr ""
@@ -14887,6 +15699,21 @@ msgstr ""
 #: crates/glint-views/src/components/sidebar/hidden.rs
 msgid "{name} is hidden from the sidebar"
 msgstr "{name} kenar çubuğundan gizlendi"
+
+#: crates/glint-views/src/components/sidebar/hidden.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
+#: crates/glint-views/src/components/sidebar/mod.rs
+#: crates/glint-views/src/components/sidebar/workspaces.rs
+msgid "Workspaces"
+msgstr "Çalışma alanları"
+
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Move left"
+msgstr "Sola taşı"
+
+#: crates/glint-views/src/components/sidebar/interact.rs
+msgid "Move right"
+msgstr "Sağa taşı"
 
 #: crates/glint-views/src/components/sidebar/interact.rs
 #: crates/glint-views/src/components/sidebar/mod.rs
@@ -14961,11 +15788,6 @@ msgstr ""
 msgid "Your photos and videos, newest first by when each was taken"
 msgstr ""
 "Fotoğraflarınız ve videolarınız, çekildikleri zamana göre en yeniler önce"
-
-#: crates/glint-views/src/components/sidebar/rows.rs
-#: crates/glint-views/src/components/this_pc/mod.rs
-msgid "Portable device"
-msgstr ""
 
 #: crates/glint-views/src/components/sidebar/tag_dialogs.rs
 msgid "Give the tag another name"
@@ -15075,10 +15897,6 @@ msgstr ""
 #: crates/glint-views/src/components/sidebar/workspaces.rs
 msgid "Workspace name"
 msgstr "Çalışma alanı adı"
-
-#: crates/glint-views/src/components/sidebar/workspaces.rs
-msgid "Workspaces"
-msgstr "Çalışma alanları"
 
 #: crates/glint-views/src/components/sidebar/workspaces.rs
 msgid "Save the tabs and panes as a workspace, or switch to one"
@@ -15208,9 +16026,10 @@ msgstr "{paths} kopyalandı"
 msgid "Status bar"
 msgstr "Durum çubuğu"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/status_bar/pieces.rs
-msgid "Copy selected paths (Ctrl+Shift+C)"
-msgstr "Seçilen yolları kopyala (Ctrl+Shift+C)"
+msgid "Copy selected paths ({0})"
+msgstr "Seçilen yolları kopyala ({0})"
 
 #: crates/glint-views/src/components/status_bar/pieces.rs
 msgid "A page of the plugin “{name}”"
@@ -15220,9 +16039,10 @@ msgstr "“{name}” eklentisinin bir sayfası"
 msgid "X-Ray"
 msgstr "Röntgen"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/status_bar/pieces.rs
-msgid "Rename the selected items (F2)"
-msgstr "Seçilen öğeleri yeniden adlandırın (F2)"
+msgid "Rename the selected items ({0})"
+msgstr "Seçilen öğeleri yeniden adlandırın ({0})"
 
 #: crates/glint-views/src/components/status_bar/pieces.rs
 msgid "Compress the selected items to a .zip archive"
@@ -15636,6 +16456,19 @@ msgid "Exported {name}"
 msgstr "Dışa aktarıldı: {name}"
 
 #: crates/glint-views/src/components/style/keep.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "Submit"
+msgstr "Gönder"
+
+#: crates/glint-views/src/components/style/keep.rs
+msgid "Sends the theme to the gallery, where everyone can have it"
+msgstr "Temayı galeriye gönderir; orada herkes alabilir"
+
+#: crates/glint-views/src/components/style/keep.rs
+msgid "Copies the theme and opens GitHub, where you offer it to everyone"
+msgstr "Temayı kopyalar ve GitHub'ı açar; orada herkese sunabilirsiniz"
+
+#: crates/glint-views/src/components/style/keep.rs
 msgid "Couldn't copy the theme"
 msgstr "Tema kopyalanamadı"
 
@@ -15876,6 +16709,12 @@ msgid "Behind the files that are selected"
 msgstr "Seçili dosyaların arkası"
 
 #: crates/glint-views/src/components/style/paint.rs
+msgid "How full each drive is. One that is nearly full stays red"
+msgstr ""
+"Her sürücünün ne kadar dolu olduğu. Neredeyse dolu olanın çubuğu kırmızı "
+"kalır"
+
+#: crates/glint-views/src/components/style/paint.rs
 msgid "The pictures of folders that have no color of their own"
 msgstr "Kendi rengi olmayan klasörlerin resimleri"
 
@@ -15946,14 +16785,17 @@ msgid "Colors of the light theme"
 msgstr "Açık temanın renkleri"
 
 #: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Name of the theme"
 msgstr "Temanın adı"
 
 #: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Your name (optional)"
 msgstr "Adınız (isteğe bağlı)"
 
 #: crates/glint-views/src/components/style/saving.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "A line about it (optional)"
 msgstr "Kısa bir açıklama (isteğe bağlı)"
 
@@ -15980,10 +16822,6 @@ msgstr "Üzerine kaydet"
 #: crates/glint-views/src/components/style/saving.rs
 msgid "Think of a name"
 msgstr "Bir ad düşünün"
-
-#: crates/glint-views/src/components/style/saving.rs
-msgid "Copies the theme and opens GitHub, where you offer it to everyone"
-msgstr "Temayı kopyalar ve GitHub'ı açar; orada herkese sunabilirsiniz"
 
 #: crates/glint-views/src/components/style/saving.rs
 #: crates/glint-views/src/components/theme_gallery/menu.rs
@@ -16301,6 +17139,12 @@ msgstr "Dene"
 #: crates/glint-views/src/components/theme_gallery/tells.rs
 msgid "Show its page on the web"
 msgstr "Web sayfasını aç"
+
+#: crates/glint-views/src/components/theme_gallery/menu.rs
+#: crates/glint-views/src/components/theme_gallery/room.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "Submit to the gallery"
+msgstr "Galeriye gönder"
 
 #: crates/glint-views/src/components/theme_gallery/menu.rs
 msgid "Deleted {name}"
@@ -16629,6 +17473,11 @@ msgstr "Şimdiki görünüm"
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid "Not ready"
 msgstr "Hazır değil"
+
+#. a phone, a camera or a music player that is plugged in.
+#: crates/glint-views/src/components/this_pc/mod.rs
+msgid "Portable device"
+msgstr "Taşınabilir cihaz"
 
 #: crates/glint-views/src/components/this_pc/mod.rs
 msgid ""
@@ -17368,6 +18217,14 @@ msgid "Clean up another folder"
 msgstr "Başka bir klasörü temizle"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/dialogs/history/chrome.rs
+#: crates/glint-views/src/dialogs/timeline/chrome.rs
+#: crates/glint-views/src/dialogs/versions.rs
+#: crates/glint-views/src/dialogs/xray.rs
+msgid "Refresh (F5)"
+msgstr "Yenile (F5)"
+
+#: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid "What to look for"
 msgstr "Ne aranacak"
 
@@ -17412,12 +18269,13 @@ msgid ""
 "There is no Recycle Bin on this drive: they can't be restored afterwards"
 msgstr "Bu sürücüde Geri Dönüşüm Kutusu yok: bu işlem geri alınamaz"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid ""
-"Move them to the Recycle Bin: Ctrl+Z takes it back. Windows asks first about "
+"Move them to the Recycle Bin: {0} takes it back. Windows asks first about "
 "one too big for the Recycle Bin."
 msgstr ""
-"Geri Dönüşüm Kutusu’na taşıyın. Ctrl+Z ile geri alabilirsiniz. Kutuya "
+"Geri Dönüşüm Kutusu’na taşıyın. {0} ile geri alabilirsiniz. Kutuya "
 "sığmayacak kadar büyük dosyalar için Windows önce onay ister."
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
@@ -17444,15 +18302,18 @@ msgid "Move {what} ({size}) to the Recycle Bin?"
 msgstr "{what} ({size}) Geri Dönüşüm Kutusu'na taşınsın mı?"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
 msgid "Move {what} to the Recycle Bin?"
 msgstr "{what} Geri Dönüşüm Kutusu'na taşınsın mı?"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
 #: crates/glint-views/src/plugins/page/wishes/plan.rs
 msgid "Move to the Recycle Bin"
 msgstr "Geri Dönüşüm Kutusu'na taşı"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
+#: crates/glint-views/src/notices.rs
 #: crates/glint-views/src/plugins/page/wishes/plan.rs
 msgid "Move"
 msgstr "Taşı"
@@ -17924,6 +18785,16 @@ msgstr "0x{offset} konumunda"
 msgid "First difference at 0x{offset}"
 msgstr "İlk fark 0x{offset} konumunda"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/dialogs/compare_files/bytes.rs
+msgid "Previous difference ({0})"
+msgstr "Önceki fark ({0})"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/dialogs/compare_files/bytes.rs
+msgid "Next difference ({0})"
+msgstr "Sonraki fark ({0})"
+
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 #: crates/glint-views/src/dialogs/compare_files/pictures.rs
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
@@ -17933,14 +18804,6 @@ msgstr "Karşılaştırma"
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Go to byte offset"
 msgstr "Bayt uzaklığına git"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Previous difference (Alt+Up)"
-msgstr "Önceki fark (Alt+Yukarı)"
-
-#: crates/glint-views/src/dialogs/compare_files/bytes.rs
-msgid "Next difference (Alt+Down)"
-msgstr "Sonraki fark (Alt+Aşağı)"
 
 #: crates/glint-views/src/dialogs/compare_files/bytes.rs
 msgid "Reading the files…"
@@ -18152,17 +19015,20 @@ msgstr "Değişiklikler"
 msgid "Only the lines that changed"
 msgstr "Yalnızca değişen satırlar"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Find in files (Ctrl+F)"
-msgstr "Dosyalarda bul (Ctrl+F)"
+msgid "Find in files ({0})"
+msgstr "Dosyalarda bul ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Previous change (Alt+Up)"
-msgstr "Önceki değişiklik (Alt+Yukarı)"
+msgid "Previous change ({0})"
+msgstr "Önceki değişiklik ({0})"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/compare_files/text/toolbar.rs
-msgid "Next change (Alt+Down)"
-msgstr "Sonraki değişiklik (Alt+Aşağı)"
+msgid "Next change ({0})"
+msgstr "Sonraki değişiklik ({0})"
 
 #: crates/glint-views/src/dialogs/compare_files/text.rs
 msgid "Comparing the files…"
@@ -18400,10 +19266,6 @@ msgstr "XYplorer"
 #: crates/glint-views/src/dialogs/marks_export.rs
 msgid "A file XYplorer's tagload brings in"
 msgstr "XYplorer'ın tagload komutunun içe aldığı bir dosya"
-
-#: crates/glint-views/src/dialogs/marks_export.rs
-msgid "Choose…"
-msgstr "Seç…"
 
 #: crates/glint-views/src/dialogs/marks_export.rs
 msgid "Exporting…"
@@ -18696,8 +19558,12 @@ msgid "Make a copy that plays"
 msgstr "Oynatılabilen bir kopya oluştur"
 
 #: crates/glint-views/src/dialogs/password.rs
-msgid "Its password stays in memory until Glint closes."
-msgstr "Parolası, Glint kapanana kadar bellekte kalır."
+msgid ""
+"The password is forgotten when Glint's window closes, when the PC sleeps, "
+"and after 15 minutes without use."
+msgstr ""
+"Parola; Glint penceresi kapandığında, bilgisayar uyku moduna geçtiğinde ve "
+"15 dakika boyunca kullanılmadığında unutulur."
 
 #: crates/glint-views/src/dialogs/password.rs
 msgid "“{name}” is password-protected"
@@ -18716,6 +19582,10 @@ msgid "The password again"
 msgstr "Parolayı doğrula"
 
 #: crates/glint-views/src/dialogs/password.rs
+msgid "The two aren't the same."
+msgstr "İkisi aynı değil."
+
+#: crates/glint-views/src/dialogs/password.rs
 msgid "Compress with a password"
 msgstr "Parolayle sıkıştır"
 
@@ -18726,10 +19596,6 @@ msgid ""
 msgstr ""
 "AES-256. Glint parolayı saklamaz: parola olmadan arşivdeki hiçbir şey "
 "okunamaz."
-
-#: crates/glint-views/src/dialogs/password.rs
-msgid "The two aren't the same."
-msgstr "İkisi aynı değil."
 
 #: crates/glint-views/src/dialogs/password.rs
 msgid "Compress"
@@ -19069,10 +19935,6 @@ msgid "In the command palette, after “{keyword}”"
 msgstr "Komut paletinde, “{keyword}” sözcüğünden sonra"
 
 #: crates/glint-views/src/dialogs/plugin/market/about.rs
-msgid "In the command palette"
-msgstr "Komut paletinde"
-
-#: crates/glint-views/src/dialogs/plugin/market/about.rs
 msgid "A page of its own"
 msgstr "Kendi sayfası"
 
@@ -19149,6 +20011,7 @@ msgid "In the marketplace it can't be changed any more."
 msgstr "Mağazaya girdikten sonra değiştirilemez."
 
 #: crates/glint-views/src/dialogs/plugin/market/make.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "Made by"
 msgstr "Hazırlayan"
 
@@ -19297,12 +20160,14 @@ msgstr "{n} test başarılı"
 #. a count of one: {n} is 1
 #: crates/glint-views/src/dialogs/plugin/market/submit.rs
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "And {n} more fault"
 msgstr "Ve {n} hata daha"
 
 #. a count other than one: {n} is the number
 #: crates/glint-views/src/dialogs/plugin/market/submit.rs
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
+#: crates/glint-views/src/dialogs/submit_theme.rs
 msgid "And {n} more faults"
 msgstr "Ve {n} hata daha"
 
@@ -19481,13 +20346,15 @@ msgstr "Kodunda sorun yok"
 msgid "Try it"
 msgstr "Deneyin"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Choose a file of these types and open the preview (Alt+P): {types}"
-msgstr "Şu türlerden bir dosya seçin ve önizlemeyi açın (Alt+P): {types}"
+msgid "Choose a file of these types and open the preview ({0}): {types}"
+msgstr "Şu türlerden bir dosya seçin ve önizlemeyi açın ({0}): {types}"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Look at files of these types in the grid (Ctrl+Shift+2): {types}"
-msgstr "Izgarada (Ctrl+Shift+2) şu türlerden dosyalara bakın: {types}"
+msgid "Look at files of these types in the grid ({0}): {types}"
+msgstr "Izgarada ({0}) şu türlerden dosyalara bakın: {types}"
 
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
 msgid "Right-click a column's head in the file list and tick it there"
@@ -19499,13 +20366,15 @@ msgstr ""
 msgid "Look at the names in the file list"
 msgstr "Dosya listesindeki adlara bakın"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Press Ctrl+K and type “{keyword}” first"
-msgstr "Ctrl+K tuşlarına basın ve önce “{keyword}” yazın"
+msgid "Press {0} and type “{keyword}” first"
+msgstr "{0} tuşlarına basın ve önce “{keyword}” yazın"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
-msgid "Press Ctrl+K and type something"
-msgstr "Ctrl+K tuşlarına basın ve bir şey yazın"
+msgid "Press {0} and type something"
+msgstr "{0} tuşlarına basın ve bir şey yazın"
 
 #: crates/glint-views/src/dialogs/plugin/market/workshop.rs
 msgid "Open it in the sidebar, under Plugins"
@@ -19742,10 +20611,6 @@ msgid "Anywhere"
 msgstr "Her yerde"
 
 #: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Compare two files"
-msgstr "İki dosyayı karşılaştır"
-
-#: crates/glint-views/src/dialogs/shortcuts.rs
 msgid "The next name starting with what's typed"
 msgstr "Yazılanla başlayan sonraki ad"
 
@@ -19810,21 +20675,74 @@ msgstr "Basılı tutun: yalnızca tuş basılıyken bakış"
 msgid "To the Recycle Bin, then on to the next item"
 msgstr "Geri Dönüşüm Kutusu’na taşı, sonra sonraki öğeye geç"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Quick search, from any app"
-msgstr "Hızlı arama, herhangi bir uygulamadan"
+msgid "{0} shows this sheet from anywhere in Glint"
+msgstr "{0} bu sayfayı Glint'in herhangi bir yerinden gösterir"
 
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "Find a shortcut"
-msgstr "Kısayol bul"
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "dark, calm, blue"
+msgstr "koyu, sakin, mavi"
 
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "No shortcut has “{words}” in it"
-msgstr "“{words}” içeren kısayol yok"
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "About it"
+msgstr "Açıklama"
 
-#: crates/glint-views/src/dialogs/shortcuts.rs
-msgid "F1 or Ctrl+/ shows this sheet from anywhere in Glint"
-msgstr "F1 veya Ctrl+/ bu sayfayı Glint'in herhangi bir yerinden gösterir"
+#. a count of one: {n} is 1
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "{n} drawing of its own goes with it."
+msgstr "Kendine ait {n} çizim onunla birlikte gider."
+
+#. a count other than one: {n} is the number
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "{n} drawings of its own go with it."
+msgstr "Kendine ait {n} çizim onunla birlikte gider."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"The picture behind the window is no part of a theme. It stays on this PC."
+msgstr ""
+"Pencerenin arkasındaki resim temanın parçası değildir. Bu bilgisayarda kalır."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"I made this theme, or whoever did is fine with this. Everybody may use and "
+"change it, under the MIT license."
+msgstr ""
+"Bu temayı ben yaptım ya da yapan kişinin buna rızası var. Herkes onu MIT "
+"lisansıyla kullanabilir ve değiştirebilir."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "Do it on GitHub"
+msgstr "GitHub'da yap"
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"Everybody can see what you send, with the name you give. Somebody looks at "
+"it first, and then it hangs in the gallery."
+msgstr ""
+"Gönderdiğinizi, verdiğiniz adla birlikte herkes görür. Önce biri inceler, "
+"sonra galeride yerini alır."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "The theme is sent"
+msgstr "Tema gönderildi"
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid ""
+"Somebody looks at it first. Once it's accepted it hangs in the gallery for "
+"everyone, and you see there how many have it."
+msgstr ""
+"Önce biri inceler. Kabul edildiğinde galeride herkese görünür ve kaç kişinin "
+"indirdiğini orada görürsünüz."
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "See it on GitHub"
+msgstr "GitHub'da görüntüle"
+
+#: crates/glint-views/src/dialogs/submit_theme.rs
+msgid "You have sent a theme with this name before. This one takes its place."
+msgstr "Bu adda bir temayı daha önce gönderdiniz. Bu, onun yerini alır."
 
 #: crates/glint-views/src/dialogs/tags/dialog.rs
 msgid "Work, Taxes 2026, Red"
@@ -21078,6 +21996,25 @@ msgid "What “{name}” did with {n} items"
 msgstr "“{name}” eklentisinin {n} öğede yaptıkları"
 
 #: crates/glint-views/src/notices.rs
+msgid "Shared by {server}"
+msgstr "{server} tarafından paylaşılıyor"
+
+#. {device} is a phone, a camera or a player that is plugged in. Its storages are the memory in it and its cards.
+#: crates/glint-views/src/notices.rs
+msgid "Storages of {device}"
+msgstr "{device} depolama alanları"
+
+#. {device} is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/notices.rs
+msgid "Only what is inside the storages of {device} can be changed"
+msgstr "Yalnızca {device} depolama alanlarının içindekiler değiştirilebilir"
+
+#. {device} is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/notices.rs
+msgid "Not possible on {device}"
+msgstr "{device} üzerinde mümkün değil"
+
+#: crates/glint-views/src/notices.rs
 msgid "Archives are read-only: open a folder in the other pane to copy into"
 msgstr ""
 "Arşivler salt okunurdur: içine kopyalamak için diğer bölmede bir klasör açın"
@@ -21109,6 +22046,15 @@ msgstr "Seçili klasörlerde {n} kopya oluşturuldu"
 msgid "Made {n} copies in the selected folders"
 msgstr "Seçili klasörlerde {n} kopya oluşturuldu"
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/notices.rs
+msgid "Copy or cut some first ({0}, {1})."
+msgstr "Önce bir şeyler kopyalayın veya kesin ({0}, {1})."
+
+#: crates/glint-views/src/notices.rs
+msgid "There are no files on the clipboard"
+msgstr "Panoda dosya yok"
+
 #. the title of a notice, once Redo (Ctrl+Y) has done again what Undo had taken back. The line under it says what that was, as in "Moved 3 items".
 #: crates/glint-views/src/notices.rs
 msgid "Done again"
@@ -21131,14 +22077,6 @@ msgstr "Kesildi: {what}"
 #: crates/glint-views/src/notices.rs
 msgid "Emptied the Recycle Bin"
 msgstr "Geri Dönüşüm Kutusu boşaltıldı"
-
-#: crates/glint-views/src/notices.rs
-msgid "Copy or cut some first (Ctrl+C, Ctrl+X)."
-msgstr "Önce bir şeyler kopyalayın veya kesin (Ctrl+C, Ctrl+X)."
-
-#: crates/glint-views/src/notices.rs
-msgid "There are no files on the clipboard"
-msgstr "Panoda dosya yok"
 
 #: crates/glint-views/src/notices.rs
 msgid "Copy files, a picture or text first, here or in another app."
@@ -21333,6 +22271,11 @@ msgstr "Yazdıklarınız burada gösterilenleri zaten daraltıyor."
 msgid "Nothing to search below the Recycle Bin"
 msgstr "Geri Dönüşüm Kutusu'nun altında aranacak bir şey yok"
 
+#. the device is a phone, a camera or a player that is plugged in.
+#: crates/glint-views/src/notices.rs
+msgid "Folders on {device} can't be searched"
+msgstr "{device} üzerindeki klasörlerde arama yapılamaz"
+
 #: crates/glint-views/src/notices.rs
 msgid ""
 "It reads each drive's file table once and keeps up with every change. "
@@ -21412,6 +22355,10 @@ msgid "Copying out “{name}”"
 msgstr "“{name}” dışarı kopyalanıyor"
 
 #: crates/glint-views/src/notices.rs
+msgid "Copying out {what}"
+msgstr "{what} dışarı kopyalanıyor"
+
+#: crates/glint-views/src/notices.rs
 msgid "Couldn't compress “{name}”"
 msgstr "“{name}” sıkıştırılamadı"
 
@@ -21434,6 +22381,14 @@ msgstr "“{name}” çıkarılamadı"
 #: crates/glint-views/src/notices.rs
 msgid "Couldn't extract {what}"
 msgstr "{what} çıkarılamadı"
+
+#: crates/glint-views/src/notices.rs
+msgid "Couldn't copy out “{name}”"
+msgstr "“{name}” dışarı kopyalanamadı"
+
+#: crates/glint-views/src/notices.rs
+msgid "Couldn't copy out {what}"
+msgstr "{what} dışarı kopyalanamadı"
 
 #: crates/glint-views/src/notices.rs
 msgid "Couldn't copy the dropped files"
@@ -21638,10 +22593,6 @@ msgid "The plugin has changed since this began."
 msgstr "Eklenti bu arada değişti."
 
 #: crates/glint-views/src/plugins/page/draw.rs
-msgid "Working…"
-msgstr "Çalışıyor…"
-
-#: crates/glint-views/src/plugins/page/draw.rs
 msgid "{what} · {n}%"
 msgstr "{what} · %{n}"
 
@@ -21823,6 +22774,294 @@ msgstr "İzin ver…"
 msgid "The plugin “{name}” needs {engine}, which runs its code."
 msgstr ""
 "“{name}” eklentisi, kodunu çalıştıran {engine} programına ihtiyaç duyuyor."
+
+#~ msgid "To the Recycle Bin (Shift: for good)"
+#~ msgstr "Geri Dönüşüm Kutusu’na taşı (Shift ile kalıcı olarak sil)"
+
+#~ msgid "The menu of what's selected (or the menu key)"
+#~ msgstr "Seçilen öğenin menüsü (veya menü tuşu)"
+
+#~ msgid "Next tab (Shift: previous)"
+#~ msgstr "Sonraki sekme (Shift: önceki)"
+
+#~ msgid "The menu of what's previewed (or the menu key)"
+#~ msgstr "Önizlenenlerin menüsü (veya menü tuşu)"
+
+#~ msgid "In Ctrl+K"
+#~ msgstr "Ctrl+K menüsünde"
+
+#~ msgid "Every one on a sheet: F1 or Ctrl+/ anywhere"
+#~ msgstr ""
+#~ "Tüm kısayolları görmek için istediğiniz yerde F1 veya Ctrl+/ tuşlarına "
+#~ "basın"
+
+#~ msgid ""
+#~ "For something inside an archive, the preview pane (Alt+P) shows its "
+#~ "details."
+#~ msgstr ""
+#~ "Arşiv içindeki bir şey için önizleme bölmesi (Alt+P) onun ayrıntılarını "
+#~ "gösterir."
+
+#~ msgid "Or one in each pane, side by side (Ctrl+Shift+D)."
+#~ msgstr "Veya her bölmede bir tane yan yana (Ctrl+Shift+D)."
+
+#~ msgid "Type a path (Ctrl+L)"
+#~ msgstr "Bir yol yazın (Ctrl+L)"
+
+#~ msgid "Copy folder path (Ctrl+Shift+C)"
+#~ msgstr "Klasör yolunu kopyala (Ctrl+Shift+C)"
+
+#~ msgid "Filter this folder, or press Enter to search subfolders (Ctrl+F)"
+#~ msgstr ""
+#~ "Bu klasörü filtreleyin veya alt klasörlerde arama yapmak için Enter "
+#~ "tuşuna basın (Ctrl+F)"
+
+#~ msgid "Match case, inside files (Alt+C)"
+#~ msgstr "Büyük/küçük harf eşleştir, dosyaların içinde (Alt+C)"
+
+#~ msgid "Whole words, inside files (Alt+W)"
+#~ msgstr "Tam kelimeler, dosyaların içinde (Alt+W)"
+
+#~ msgid "Regular expression, inside files (Alt+R)"
+#~ msgstr "Normal ifade, dosyaların içinde (Alt+R)"
+
+#~ msgid "Up (Alt+Up, Ctrl+Backspace)"
+#~ msgstr "Yukarı (Alt+Yukarı, Ctrl+Geri Tuşu)"
+
+#~ msgid "Back (Alt+Left)"
+#~ msgstr "Geri (Alt+Sol)"
+
+#~ msgid "Forward (Alt+Right)"
+#~ msgstr "İleri (Alt+Sağ)"
+
+#~ msgid "Back to every file in {place} (Alt+Left)"
+#~ msgstr "{place}'teki her dosyaya dön (Alt+Sol)"
+
+#~ msgid "Forward to every file in {place} (Alt+Right)"
+#~ msgstr "{place} içindeki tüm dosyalara ileri git (Alt+Sağ)"
+
+#~ msgid "Back to the results for “{query}” (Alt+Left)"
+#~ msgstr "“{query}” sonuçlarına dön (Alt+Sol)"
+
+#~ msgid "Forward to the results for “{query}” (Alt+Right)"
+#~ msgstr "“{query}” sonuçlarına ileri git (Alt+Sağ)"
+
+#~ msgid "Back to {place} (Alt+Left)"
+#~ msgstr "{place}'e geri dön (Alt+Sol)"
+
+#~ msgid "Forward to {place} (Alt+Right)"
+#~ msgstr "{place} konumuna ileri git (Alt+Sağ)"
+
+#~ msgid "Space shows it full size; Alt+P the preview pane."
+#~ msgstr "Boşluk tuşu tam boyutta gösterir, Alt+P önizleme bölmesini açar."
+
+#~ msgid ""
+#~ "Glint opens archives read-only. Copy (Ctrl+C), copy to the other pane or "
+#~ "drag items to get them out; to change what's in the archive, copy it out "
+#~ "first."
+#~ msgstr ""
+#~ "Glint arşivleri salt okunur olarak açar. Öğeleri çıkarmak için kopyalayın "
+#~ "(Ctrl+C), diğer bölmeye kopyalayın veya sürükleyin; arşivdekileri "
+#~ "değiştirmek için önce dışarı kopyalayın."
+
+#~ msgid "Tile size: {size} (Ctrl+wheel, Ctrl+= and Ctrl+-)"
+#~ msgstr "Döşeme boyutu: {size} (Ctrl+tekerlek, Ctrl+= ve Ctrl+-)"
+
+#~ msgid "Ctrl+Shift+B puts the selection in it, from any folder."
+#~ msgstr "Ctrl+Shift+B, herhangi bir klasördeki seçimi buraya yerleştirir."
+
+#~ msgid "Drop files here, or paste them with Ctrl+V."
+#~ msgstr "Dosyaları buraya bırakın veya Ctrl+V ile yapıştırın."
+
+#~ msgid ""
+#~ "Time Machine: scrub back through this folder's history (Ctrl+Shift+H)"
+#~ msgstr "Zaman Makinesi: klasörün geçmişine göz at (Ctrl+Shift+H)"
+
+#~ msgid "Compare “{a}” and “{b}” (Ctrl+M)"
+#~ msgstr "“{a}” ile “{b}” öğelerini karşılaştır (Ctrl+M)"
+
+#~ msgid "Go to line (Ctrl+G)"
+#~ msgstr "Satıra git (Ctrl+G)"
+
+#~ msgid ""
+#~ "Its commands are in the right-click menus and the command palette "
+#~ "(Ctrl+K) too. The basket still shows once something is in it"
+#~ msgstr ""
+#~ "Komutları sağ tıklama menülerinde ve komut paletinde (Ctrl+K) de var. "
+#~ "İçinde bir şey olduğunda sepet yine görünür"
+
+#~ msgid "Files and folders Windows marks as hidden · Ctrl+H"
+#~ msgstr "Windows'un gizli olarak işaretlediği dosya ve klasörler · Ctrl+H"
+
+#~ msgid "Beside the files, in the list and the grid. Alt+Up does the same"
+#~ msgstr "Dosyaların yanında, listede ve ızgarada. Alt+Yukarı aynı işi yapar"
+
+#~ msgid ""
+#~ "Pictures and videos show a small one in place of their type's icon. "
+#~ "Programs and shortcuts show their own icon. The grid view (Ctrl+Shift+2) "
+#~ "shows thumbnails for every file Windows has one of."
+#~ msgstr ""
+#~ "Resim ve videoların tür simgeleri yerine küçük resimleri gösterilir. "
+#~ "Programlar ve kısayollar kendi simgelerini gösterir. Izgara görünümünde "
+#~ "(Ctrl+Shift+2) Windows’un küçük resim sağladığı tüm dosyaların küçük "
+#~ "resimleri gösterilir."
+
+#~ msgid ""
+#~ "In every tab, and for Photos too. Ctrl+wheel, Ctrl+= and Ctrl+- there "
+#~ "change it for one tab."
+#~ msgstr ""
+#~ "Tüm sekmeler ve Fotoğraflar görünümü için de geçerlidir. Yalnızca bir "
+#~ "sekmeyi değiştirmek için orada Ctrl+fare tekerleği, Ctrl+= veya Ctrl+- "
+#~ "kullanın."
+
+#~ msgid "Alt+P"
+#~ msgstr "Alt+P"
+
+#~ msgid ""
+#~ "Without it, Shift+Del deletes at once, and nothing brings it back. Glint "
+#~ "still asks in the Recycle Bin, and about what is too big for it"
+#~ msgstr ""
+#~ "Soru kapalıyken Shift+Del hemen siler ve silinen geri getirilemez. Glint, "
+#~ "Geri Dönüşüm Kutusu'nda ve kutuya sığmayacak kadar büyük olanlar için "
+#~ "yine de sorar"
+
+#~ msgid "The command palette (Ctrl+K) offers the folders you use most first"
+#~ msgstr "Komut paleti (Ctrl+K) önce en çok kullandığınız klasörleri sunar"
+
+#~ msgid "The preview pane, and Quick Look on Space"
+#~ msgstr "Önizleme bölmesi ve boşluk tuşuyla Hızlı Bakış"
+
+#~ msgid "Folders Ctrl+K ranks"
+#~ msgstr "Ctrl+K menüsünde sıralanan klasörler"
+
+#~ msgid "Copy selected paths (Ctrl+Shift+C)"
+#~ msgstr "Seçilen yolları kopyala (Ctrl+Shift+C)"
+
+#~ msgid "Rename the selected items (F2)"
+#~ msgstr "Seçilen öğeleri yeniden adlandırın (F2)"
+
+#~ msgid ""
+#~ "Move them to the Recycle Bin: Ctrl+Z takes it back. Windows asks first "
+#~ "about one too big for the Recycle Bin."
+#~ msgstr ""
+#~ "Geri Dönüşüm Kutusu’na taşıyın. Ctrl+Z ile geri alabilirsiniz. Kutuya "
+#~ "sığmayacak kadar büyük dosyalar için Windows önce onay ister."
+
+#~ msgid "Previous difference (Alt+Up)"
+#~ msgstr "Önceki fark (Alt+Yukarı)"
+
+#~ msgid "Next difference (Alt+Down)"
+#~ msgstr "Sonraki fark (Alt+Aşağı)"
+
+#~ msgid "Find in files (Ctrl+F)"
+#~ msgstr "Dosyalarda bul (Ctrl+F)"
+
+#~ msgid "Previous change (Alt+Up)"
+#~ msgstr "Önceki değişiklik (Alt+Yukarı)"
+
+#~ msgid "Next change (Alt+Down)"
+#~ msgstr "Sonraki değişiklik (Alt+Aşağı)"
+
+#~ msgid "Choose a file of these types and open the preview (Alt+P): {types}"
+#~ msgstr "Şu türlerden bir dosya seçin ve önizlemeyi açın (Alt+P): {types}"
+
+#~ msgid "Look at files of these types in the grid (Ctrl+Shift+2): {types}"
+#~ msgstr "Izgarada (Ctrl+Shift+2) şu türlerden dosyalara bakın: {types}"
+
+#~ msgid "Press Ctrl+K and type “{keyword}” first"
+#~ msgstr "Ctrl+K tuşlarına basın ve önce “{keyword}” yazın"
+
+#~ msgid "Press Ctrl+K and type something"
+#~ msgstr "Ctrl+K tuşlarına basın ve bir şey yazın"
+
+#~ msgid "F1 or Ctrl+/ shows this sheet from anywhere in Glint"
+#~ msgstr "F1 veya Ctrl+/ bu sayfayı Glint'in herhangi bir yerinden gösterir"
+
+#~ msgid "Copy or cut some first (Ctrl+C, Ctrl+X)."
+#~ msgstr "Önce bir şeyler kopyalayın veya kesin (Ctrl+C, Ctrl+X)."
+
+#~ msgid "Tile size: {size} (Ctrl+wheel, Ctrl+= and Ctrl+- in the grid)"
+#~ msgstr "Döşeme boyutu: {size} (ızgarada Ctrl+tekerlek, Ctrl+= ve Ctrl+-)"
+
+#~ msgid ""
+#~ "Its columns, sort, grouping and list or grid, as you last set them there; "
+#~ "until then, its kind's (a folder of pictures shows dimensions and when "
+#~ "each was taken). Right-click the list's header for the columns"
+#~ msgstr ""
+#~ "Her klasör için sütunları, sıralamayı, gruplandırmayı ve görünümü "
+#~ "kaydeder. İlk açılışta klasör türüne uygun ayarlar kullanılır. Örneğin "
+#~ "resimlerde boyutlar ve çekim tarihi gösterilir. Sütunları seçmek için "
+#~ "liste başlığına sağ tıklayın."
+
+#~ msgid ""
+#~ "In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one "
+#~ "tab."
+#~ msgstr ""
+#~ "Tüm sekmeler için geçerlidir. Izgarada yalnızca o sekmeyi değiştirmek "
+#~ "için Ctrl+fare tekerleği, Ctrl+= veya Ctrl+- kullanın."
+
+#~ msgid ""
+#~ "Keep this drive connected. Without it, Glint has its default settings and "
+#~ "saves nothing."
+#~ msgstr ""
+#~ "Bu sürücüyü bağlı tutun. O olmadan Glint varsayılan ayarlarını kullanır "
+#~ "ve hiçbir şey kaydetmez."
+
+#~ msgid ""
+#~ "Your settings and everything else that Glint keeps are in {folder}. "
+#~ "Connect that drive, then start Glint again. Without it, Glint has its "
+#~ "default settings and saves nothing."
+#~ msgstr ""
+#~ "Ayarlarınız ve Glint'in sakladığı diğer her şey {folder} içinde. O "
+#~ "sürücüyü bağlayın, ardından Glint'i yeniden başlatın. O olmadan Glint "
+#~ "varsayılan ayarlarını kullanır ve hiçbir şey kaydetmez."
+
+#~ msgid ""
+#~ "A portable Glint uses instant search when an installed Glint has turned "
+#~ "it on. It can't turn it on, update it or turn it off itself."
+#~ msgstr ""
+#~ "Taşınabilir Glint, yüklü bir Glint açtıysa anında aramayı kullanır. Onu "
+#~ "kendisi açamaz, güncelleyemez veya kapatamaz."
+
+#~ msgid "Open the settings folder"
+#~ msgstr "Ayarlar klasörünü aç"
+
+#~ msgid "Settings folder"
+#~ msgstr "Ayarlar klasörü"
+
+#~ msgid ""
+#~ "This portable Glint is also open elsewhere, on this PC or on another one, "
+#~ "and that one does the saving. To save here, close it there and start "
+#~ "Glint again."
+#~ msgstr ""
+#~ "Bu taşınabilir Glint başka bir yerde, bu bilgisayarda veya başka birinde "
+#~ "de açık ve değişiklikler yalnızca orada kaydediliyor. Burada kaydetmek "
+#~ "için onu orada kapatıp Glint'i yeniden başlatın."
+
+#~ msgid ""
+#~ "Other programs' Open, Save As and folder dialogs show Glint in their "
+#~ "place while Glint is running. To keep that when its window is closed, "
+#~ "turn on Keep running in the tray. Programs that run as administrator keep "
+#~ "Windows' dialogs."
+#~ msgstr ""
+#~ "Glint çalışırken diğer programların Aç, Farklı Kaydet ve klasör iletişim "
+#~ "kutularının yerinde Glint görünür. Penceresi kapatıldığında da böyle "
+#~ "kalması için “Bildirim alanında çalışmaya devam et” seçeneğini açın. "
+#~ "Yönetici olarak çalışan programlar Windows iletişim kutularını kullanmaya "
+#~ "devam eder."
+
+#~ msgid ""
+#~ "In the grid, the first pictures in a folder stand in its pocket, or its "
+#~ "album's cover does. The folders of a network drive stay plain."
+#~ msgstr ""
+#~ "Izgarada klasör simgeleri ilk birkaç resmi veya albüm kapağını gösterir. "
+#~ "Ağ sürücülerinde standart klasör simgeleri kullanılır."
+
+#~ msgid "Its password stays in memory until Glint closes."
+#~ msgstr "Parolası, Glint kapanana kadar bellekte kalır."
+
+#~ msgid "Hide sections and places, or put them in another order"
+#~ msgstr "Bölümleri ve konumları gizleyin veya sıralarını değiştirin"
 
 #~ msgid "it isn't a RAR archive UnRAR can read"
 #~ msgstr "UnRAR'ın okuyabileceği bir RAR arşivi değil"

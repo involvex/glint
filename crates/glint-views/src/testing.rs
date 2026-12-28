@@ -16,23 +16,35 @@ pub use glint_explorer::testing::{
     Board, drag_for, entry_of, marks, name_of, page_of, plain_drag, read_of, send_answer, share, under,
 };
 pub use glint_kit::testing::{
-    Host, bounds_of, by_id, click, click_label, element, frame_after, frames, has, has_id, heard, lock, mirror,
-    on_scrollbar, open_window, passes_on, press, press_at, press_with_at, role_of, second_click_at, set_rtl,
+    Host, bounds_of, by_id, choose_keys, click, click_label, element, frame_after, frames, has, has_id, heard, lock,
+    mirror, on_scrollbar, open_window, passes_on, press, press_at, press_with_at, role_of, second_click_at, set_rtl,
     set_windows_accent, settle, settle_notifications, tab_reaches, type_into, until,
 };
 
 use crate::clipboard::{NotCopied, Refusing, refusing};
+#[cfg(test)]
+use crate::components::file_grid::thumbnail::GIVEN_ICON;
 use crate::components::status_bar::index::{Index, IndexState, Volume};
+#[cfg(test)]
+use crate::explorer::fake::{FakeDisk, folder};
 use crate::kit::prelude::{Role, WindowExt};
 use crate::platform::secondary::{SecondaryGuard, as_secondary, window_on};
 #[cfg(test)]
+use crate::{state, theme};
+#[cfg(test)]
 use glint_core::data_lens::{ColumnKind, TableColumn, TablePreview};
 use glint_core::fsx::{Unreported, unreported};
+#[cfg(test)]
+use glint_core::thumbs::{FolderIcon, Pixels as IconPixels};
+#[cfg(test)]
+use glint_model::entries::{FileEntry, attr};
 use glint_model::store::AppState;
+#[cfg(test)]
+use glint_model::style::Color;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{App, AppContext as _, ClipboardItem, TestAppContext, VisualTestContext};
 #[cfg(test)]
-use gpui_kit::{Modifiers, Pixels, Point, Window, point, px};
+use gpui_kit::{ElementId, Hsla, Modifiers, Pixels, Point, Window, point, px};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -138,6 +150,64 @@ pub fn choose(visual: &mut VisualTestContext, name: &str) {
     }
     visual.run_until_parked();
     press(visual, "enter");
+}
+
+/// Gives the folder at `path` an icon in Windows, which is there in every size.
+#[cfg(test)]
+pub fn give_icon(disk: &FakeDisk, path: &str) {
+    crate::art::read_folders_with(|_, size| {
+        let pixels = usize::try_from(size * size).ok()?;
+        Some(IconPixels {
+            width: size,
+            height: size,
+            bgra: [0, 0, 255, 255].repeat(pixels),
+        })
+    });
+    disk.give_icon(path, Some(FolderIcon::in_file("C:\\icons.dll", 1)));
+}
+
+/// The folder `name` in `dir` as a listing has it once it was given an icon ([`give_icon`]).
+#[cfg(test)]
+#[must_use]
+pub fn folder_with_icon(dir: &str, name: &str) -> FileEntry {
+    let mut folder = folder(dir, name);
+    folder.attrs |= attr::READONLY;
+    folder
+}
+
+/// Renders a frame, then says whether a folder is drawn by the icon it was given.
+#[cfg(test)]
+pub fn has_given_icon(cx: &mut VisualTestContext) -> bool {
+    has_id(cx, GIVEN_ICON)
+}
+
+/// Gives the bars that show how full a drive is a color of their own, as a theme can, and says which.
+#[cfg(test)]
+pub fn color_drive_bars(cx: &mut VisualTestContext) -> Hsla {
+    let own = Color([59, 130, 246]);
+    cx.update(|_, cx| {
+        state::update(cx, |s| {
+            (s.style.light.drive_bar, s.style.dark.drive_bar) = (Some(own), Some(own));
+        });
+        theme::set_looks(cx, theme::Looks::from(state::settings(cx)));
+        theme::apply(cx);
+    });
+    theme::of_color(own)
+}
+
+/// Renders a frame, then gives each plain color that something inside the element `id` is filled with.
+#[cfg(test)]
+pub fn fills_in(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<Hsla> {
+    let id = id.into();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let place = window.find(id).bounds().scale(window.scale_factor());
+        let quads = window.painted_quads().into_iter();
+        quads
+            .filter(|quad| place.contains(&quad.bounds.center()))
+            .filter_map(|quad| quad.background.as_solid())
+            .collect()
+    })
 }
 
 /// An index status with no version or error.

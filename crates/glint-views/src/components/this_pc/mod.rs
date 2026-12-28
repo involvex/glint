@@ -15,11 +15,11 @@ mod tests;
 
 use crate::components::cursor::{asks_for_menu, menu_under};
 use crate::components::status_bar::index::{self, IndexModel, shared_model};
-use crate::explorer::{Drive, DriveKind, Explorer, ExplorerEvent, KnownId, NavOptions, Phone, Tab, TabId, drive_name};
+use crate::explorer::{Drive, DriveKind, Explorer, ExplorerEvent, KnownId, NavOptions, Tab, TabId, drive_name};
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::Answer;
 use crate::state::UiState;
-use crate::{actions, drops, i18n, state, t, theme};
+use crate::{actions, drops, i18n, shortcuts, state, t, theme};
 use glint_model::format::format_size;
 use glint_model::location::Location;
 pub(crate) use model::is_ejectable;
@@ -56,23 +56,23 @@ struct DriveTile {
     path: Location,
     kind: DriveKind,
     title: SharedString,
-    /// The free space and size as text, or the path for a WSL distribution, or the file system, or "Not ready".
+    /// The free space and size as text, or the path for a WSL distribution, or what a phone is, or the file system, or "Not
+    /// ready".
     subtitle: SharedString,
     /// The file system, shown as a badge (not for WSL).
     fs: String,
     total: u64,
     free: u64,
     percent: u32,
-    /// A phone or camera Windows lists under This PC, with no eject or disk map.
-    portable: bool,
     focus: FocusHandle,
 }
 
 impl DriveTile {
     fn new(drive: &Drive, focus: FocusHandle) -> Self {
-        let wsl = drive.kind == DriveKind::Wsl;
-        let subtitle: SharedString = if wsl {
+        let subtitle: SharedString = if drive.kind == DriveKind::Wsl {
             drive.path.clone().into()
+        } else if drive.kind == DriveKind::Device {
+            portable_device()
         } else {
             let sized = free_of(drive.total, drive.free);
             if !sized.is_empty() {
@@ -93,30 +93,16 @@ impl DriveTile {
             total: drive.total,
             free: drive.free,
             percent: model::used_percent(drive.total, drive.free),
-            portable: false,
             focus,
         }
     }
+}
 
-    fn phone(phone: &Phone, focus: FocusHandle) -> Self {
-        let subtitle = if phone.total > 0 {
-            free_of(phone.total, phone.free)
-        } else {
-            t!("Portable device")
-        };
-        DriveTile {
-            path: Location::parse(&phone.path),
-            kind: DriveKind::Removable,
-            title: phone.name.clone().into(),
-            subtitle,
-            fs: String::new(),
-            total: phone.total,
-            free: phone.free,
-            percent: model::used_percent(phone.total, phone.free),
-            portable: true,
-            focus,
-        }
-    }
+/// What a phone, a camera or a player is called where a drive says how much room it has: Windows tells that of each of its
+/// storages alone.
+pub(crate) fn portable_device() -> SharedString {
+    // For translators: a phone, a camera or a music player that is plugged in.
+    t!("Portable device")
 }
 
 /// This PC's view of the explorer. One per pane: the pane shows This PC while its tab is This PC.
@@ -199,7 +185,7 @@ impl ThisPc {
     /// the keyboard stays where it was.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.shows_folders = state::settings(cx).this_pc.folders;
-        let (known, drives, phones) = {
+        let (known, drives) = {
             let explorer = crate::explorer::explorer(cx);
             let explorer = explorer.read(cx);
             let known = if self.shows_folders {
@@ -207,7 +193,7 @@ impl ThisPc {
             } else {
                 Arc::default()
             };
-            (known, explorer.drives().clone(), explorer.phones().clone())
+            (known, explorer.drives().clone())
         };
         let old_known: Vec<FocusHandle> = self.known.iter().map(|k| k.focus.clone()).collect();
         let known_tiles: Vec<KnownTile> = known
@@ -224,7 +210,7 @@ impl ThisPc {
             })
             .collect();
         let old_drives: Vec<FocusHandle> = self.drives.iter().map(|d| d.focus.clone()).collect();
-        let mut drive_tiles: Vec<DriveTile> = drives
+        let drive_tiles: Vec<DriveTile> = drives
             .iter()
             .enumerate()
             .map(|(i, d)| {
@@ -235,13 +221,6 @@ impl ThisPc {
                 DriveTile::new(d, focus)
             })
             .collect();
-        for (i, phone) in phones.iter().enumerate() {
-            let focus = old_drives
-                .get(drives.len() + i)
-                .cloned()
-                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
-            drive_tiles.push(DriveTile::phone(phone, focus));
-        }
 
         self.known = known_tiles;
         self.drives = drive_tiles;
@@ -526,7 +505,7 @@ impl ThisPc {
         if !self.has_focus(window) {
             return;
         }
-        if event.keystroke.key == "backspace" && !event.keystroke.modifiers.modified() {
+        if shortcuts::runs(&event.keystroke, &actions::BackOrUp) {
             window.dispatch_action(Box::new(actions::BackOrUp), cx);
             cx.stop_propagation();
             return;

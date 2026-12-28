@@ -5,8 +5,9 @@
 use super::answering::{Replaces, Step};
 use super::naming::Note;
 use super::{AnswerBar, AnswerBarEvent, Done, GiveUp, ToFiles};
-use crate::components::command_bar::{Word, keyed, tool, word};
+use crate::components::command_bar::{Word, tool, word};
 use crate::components::file_grid::thumbnail::Face;
+use crate::components::keyed::keyed;
 use crate::components::menus::{Entry, MenuViewEvent, Node, Opens};
 use crate::components::preview::pane;
 use crate::i18n::{self, Separator};
@@ -206,7 +207,7 @@ impl AnswerBar {
             )
     }
 
-    /// List or grid.
+    /// List, grid or photos.
     fn views(&self, t: &theme::Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shown = self.explorer.read(cx).active_tab().map(|tab| tab.view);
         let views = [
@@ -221,6 +222,15 @@ impl AnswerBar {
                 "answer-grid",
                 IconName::LayoutGrid,
                 keyed("Grid, with thumbnails ({0})", &[&actions::GridView]),
+            ),
+            (
+                ViewMode::Photos,
+                "answer-photos",
+                IconName::LayoutTemplate,
+                keyed(
+                    "Photos: pictures and videos side by side, each in its own shape ({0})",
+                    &[&actions::PhotosView],
+                ),
             ),
         ];
         row_start()

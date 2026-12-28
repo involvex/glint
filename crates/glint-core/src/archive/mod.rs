@@ -32,6 +32,8 @@ mod msi;
 mod open;
 pub use open::{ReadProgress, archive_progress, cancel_archive_read};
 mod pack;
+mod passwords;
+pub use passwords::{Forgotten, PasswordsInUse, forget_passwords};
 mod promised;
 pub use promised::{clipboard_promises, clipboard_stage, dropped_stage, receive};
 pub(crate) mod rar;
@@ -48,6 +50,7 @@ pub use staging::{
 mod stream;
 mod tar;
 pub(crate) mod tree;
+pub(crate) use tree::clean_name;
 mod unlock;
 pub use unlock::archive_unlock;
 
@@ -56,13 +59,14 @@ use crate::{fsx, said};
 use glint_model::english;
 use glint_model::format::{format_count, format_size, plural_sentence};
 use glint_model::num::usize_from_u64;
+use passwords::Kept;
 pub use read::Format;
 use read::Source;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use tree::Tree;
 
@@ -78,6 +82,12 @@ const PREVIEW_BUDGET: u64 = 1 << 30;
 const NESTED_MAX: u64 = 4 << 30;
 /// Entries kept in memory across the archives opened, most recently used kept first.
 const CACHE_NODES: usize = 3_000_000;
+/// How often the archives that nothing asked for since the time before are let go of ([`State::let_go_unused`]):
+/// one stays in memory for one to two of these after its last use.
+const REST: std::time::Duration = std::time::Duration::from_secs(120);
+/// An archive that took longer to read than this many milliseconds does not rest: reading it again would be a wait,
+/// so it stays within [`CACHE_NODES`].
+const SOON_READ_AGAIN: f64 = 250.0;
 /// Extracted copies for previews, thumbnails and opening, kept for reuse while the app runs.
 const COPIES_KEPT: usize = 2_000;
 
@@ -183,6 +193,10 @@ impl fmt::Display for Failure {
                         english!("It's too big to open from inside the archive ({size}). Copy it out first."),
                         &[("size", &size)],
                     ),
+                    Refused::OnDevice => said(
+                        english!("It's too big to preview on the device ({size}). Copy it to this PC first."),
+                        &[("size", &size)],
+                    ),
                 }
             }
             Failure::NoSpace { need, free } => said(
@@ -217,6 +231,8 @@ pub enum Refused {
     Preview,
     /// Opening it, or an archive inside it.
     Open,
+    /// A preview of a file on a phone or a camera, which has to be copied from there first.
+    OnDevice,
 }
 
 /// What Glint doesn't read, of an archive or of one of its entries ([`Failure::Unreadable`]). Each says it as a
@@ -522,6 +538,8 @@ pub struct Opened {
     /// The archive file on disk everything comes from, and its size and date when this was read.
     outer: String,
     stamp: (u64, i64),
+    /// Whether it's a file in another archive that only a password opens.
+    protected: bool,
     /// Where its bytes are: the archive file itself, or a temp copy of an archive in another one.
     file: PathBuf,
     format: Format,
@@ -529,6 +547,8 @@ pub struct Opened {
     tree: Tree,
     /// How long reading its list of entries took.
     read_ms: f64,
+    /// [`State::clock`] when it was last asked for.
+    used: AtomicU64,
     /// The file nodes of each solid block, in tree order, made the first time one is read together:
     /// after that a block is read over its own entries, not the whole archive.
     blocks: OnceLock<HashMap<usize, Vec<u32>>>,
@@ -546,6 +566,11 @@ impl fmt::Debug for Opened {
 }
 
 impl Opened {
+    /// Whether only a password opens the entry `item`: this archive's, or that of an archive around it.
+    fn is_protected(&self, item: read::ItemIndex) -> bool {
+        self.protected || self.source.encrypted(item)
+    }
+
     /// The file nodes of `block`, in tree order: what the archive-wide scan finds, in the order it
     /// finds it, worked out once for the whole archive.
     fn block_members(&self, block: usize) -> &[u32] {
@@ -572,13 +597,33 @@ impl Opened {
 /// (false, its index).
 type Unit = (String, (bool, usize));
 
+/// A temp copy of a file in an archive.
+struct Copied {
+    file: PathBuf,
+    /// Whether only a password opens the file it's of.
+    protected: bool,
+    /// Whether it was opened in another program, which may still have it open.
+    given: bool,
+    /// Whether it's an archive, to be opened like a folder.
+    nested: bool,
+}
+
+impl Copied {
+    /// Whether it goes as soon as its archive's password is forgotten, and not only when the app closes.
+    fn goes_when_locked(&self) -> bool {
+        self.protected && !self.given
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Archives read, least recently used first.
     opened: Vec<Arc<Opened>>,
     /// Single entries extracted for previews, thumbnails and opening, by archive, entry and stamp.
-    copies: HashMap<String, PathBuf>,
+    copies: HashMap<String, Copied>,
     copy_order: Vec<String>,
+    /// Copies that aren't in `copies` any more and go with their archive's password, by the same keys.
+    astray: Vec<(String, Copied)>,
     /// A lock for each 7z block (or zip entry) being extracted for previews and thumbnails.
     reading: HashMap<Unit, Arc<Mutex<()>>>,
     /// Running copies out of archives, by the tab that started each, to stop them.
@@ -592,10 +637,49 @@ struct State {
     /// One read of each archive at a time: the listing, the preview and folder sizes asking at once
     /// share it.
     loading: HashMap<String, Arc<Mutex<()>>>,
-    /// The password given for each archive (lowercase path, as the UI writes it), while the app runs.
+    /// The password given for each archive (lowercase path, as the UI writes it), until `forget_passwords` forgets it.
     /// Known limit: one password is kept per archive. An entry under another password asks again, and that one replaces
     /// it.
-    passwords: HashMap<String, String>,
+    passwords: HashMap<String, Arc<Kept>>,
+    /// Counts the times an archive in memory was asked for.
+    clock: u64,
+    /// `clock` as it was when [`State::let_go_unused`] last ran.
+    rested: u64,
+    /// The rounds of [`State::let_go_unused`] are under way.
+    resting: bool,
+}
+
+impl State {
+    /// `archive` was asked for now.
+    fn used(&mut self, archive: &Opened) {
+        self.clock += 1;
+        archive.used.store(self.clock, Ordering::Relaxed);
+    }
+
+    /// Whether `archive` goes once nothing asks for it: it is read again in a moment.
+    fn rests(archive: &Opened) -> bool {
+        archive.read_ms < SOON_READ_AGAIN
+    }
+
+    /// Takes out the archives that nothing asked for since the call before this one, but for those that are slow to
+    /// read. A tab that is in one reads it again at its next step.
+    fn let_go_unused(&mut self) -> Vec<Arc<Opened>> {
+        let before = std::mem::replace(&mut self.rested, self.clock);
+        let unused = |archive: &Arc<Opened>| Self::rests(archive) && archive.used.load(Ordering::Relaxed) <= before;
+        let (gone, kept) = std::mem::take(&mut self.opened).into_iter().partition(unused);
+        self.opened = kept;
+        gone
+    }
+
+    /// Drops the archive at `key` (lowercase), and archives in it, from memory: they're read again, with the password
+    /// they have then.
+    fn drop_archive(&mut self, key: &str) {
+        let inside = format!("{key}\\");
+        self.opened.retain(|o| {
+            let path = o.path.to_lowercase();
+            path != key && !path.starts_with(&inside)
+        });
+    }
 }
 
 /// Shared by listings, previews, thumbnails and searches, which reach an archive by its path alone.

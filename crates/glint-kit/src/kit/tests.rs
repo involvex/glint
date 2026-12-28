@@ -110,6 +110,15 @@ fn nearly_full_rounds_at_ninety_percent() {
     assert!(is_nearly_full(1000, 0));
 }
 
+#[test]
+fn a_drives_bar_has_the_color_the_theme_has_for_it_or_what_suits_its_place() {
+    let mut t = theme::Tokens::dark();
+    let fills = |t: &theme::Tokens| [CapacityTone::Quiet, CapacityTone::Accent].map(|tone| tone.fill(t));
+    assert_eq!(fills(&t), [t.muted_foreground.opacity(0.7), t.primary]);
+    t.drive_bar = Some(gpui_kit::blue());
+    assert_eq!(fills(&t), [gpui_kit::blue(); 2]);
+}
+
 /// Every icon the views draw.
 const ICONS_THE_SKELETON_DRAWS: &[IconName] = &[
     IconName::Activity,
@@ -1154,6 +1163,14 @@ mod lines {
         }
         assert_eq!(broken.concat().replace('\u{200B}', ""), path);
         assert_eq!(breaks_at_folders("Copied 2 items".into()), "Copied 2 items");
+        // A row that has room for one or both of the backslashes before a server's name ends before them.
+        let share = r"They are now in \\server\Letters";
+        let whole = rows(breaks_at_folders(share.into()));
+        assert!(
+            whole.iter().any(|row| row.starts_with("\\\u{2060}\\server")),
+            "{whole:?}"
+        );
+        assert_eq!(whole.concat().replace(['\u{200B}', '\u{2060}'], ""), share);
     }
 
     #[gpui_kit::test]

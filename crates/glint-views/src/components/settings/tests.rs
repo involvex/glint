@@ -20,10 +20,13 @@ pub(super) use crate::testing::type_into;
 use crate::testing::{self, Host};
 use glint_core::host::async_runtime::JoinError;
 use glint_core::index::{VolumeSource, VolumeState};
+use glint_core::themes::OfferError;
 use glint_core::{openers, verbs};
+#[cfg(test)]
+use glint_model::entries::FoldersAt;
 use glint_model::store::{AppState, Backdrop};
 #[cfg(test)]
-use glint_model::store::{Theme, ThemeMemory};
+use glint_model::store::{Theme, ThemeMemory, ViewMode};
 use glint_model::style::{Listed, ThemeFile, ThemeFileError};
 use glint_win::fonts::Family;
 use glint_win::window::Hwnd;
@@ -80,6 +83,10 @@ pub struct Fake {
     pub hides_whole_themes: Mutex<bool>,
     /// They can be looked at only once the sender of this is gone.
     pub holds_whole_themes: Mutex<Option<async_channel::Receiver<()>>>,
+    /// What becomes of the themes that are sent, one after another. Any after those is taken, as number 7.
+    pub offers: Mutex<VecDeque<Result<u64, OfferError>>>,
+    /// The texts and the keys of those that were sent.
+    pub offered: Mutex<Vec<(String, String)>>,
     /// How turning instant search off fails next.
     pub fail_disable: Mutex<Option<CallError>>,
 }
@@ -111,6 +118,8 @@ impl Fake {
             whole_themes: Mutex::new(Vec::new()),
             hides_whole_themes: Mutex::new(false),
             holds_whole_themes: Mutex::new(None),
+            offers: Mutex::new(VecDeque::new()),
+            offered: Mutex::new(Vec::new()),
             fail_disable: Mutex::new(None),
         }
     }
@@ -305,6 +314,7 @@ impl Backend for Fake {
     }
 
     fn kept_themes(&self) -> Fut<glint_core::themes::Kept, glint_core::themes::Error> {
+        self.said("kept_themes");
         ready(Ok(glint_core::themes::Kept {
             themes: lock(&self.kept_themes).clone(),
             at: None,
@@ -330,6 +340,11 @@ impl Backend for Fake {
         } else {
             Ok(self.whole(&listed.file).unwrap_or(listed.theme))
         })
+    }
+
+    fn offer_theme(&self, text: String, key: String) -> Fut<u64, OfferError> {
+        lock(&self.offered).push((text, key));
+        ready(lock(&self.offers).pop_front().unwrap_or(Ok(7)))
     }
 
     fn pick_settings_file(&self, _owner: Option<Hwnd>) -> Fut<Option<String>, PickerError> {
@@ -684,6 +699,7 @@ fn settings_opens_as_a_named_dialog_with_every_section_listed(cx: &mut TestAppCo
         ("copying", "Copying and deleting"),
         ("labels", "Labels"),
         ("context-menu", "Right-click menu"),
+        ("shortcuts", "Keyboard shortcuts"),
         ("history", "History"),
         ("cleanup", "Clean up"),
         ("instant-search", "Instant search"),
@@ -733,10 +749,21 @@ fn a_switch_and_its_label_change_the_settings(cx: &mut TestAppContext) {
     // The label toggles it too.
     click(&mut visual, "settings-label-show-hidden");
     assert!(!settings(&mut visual).show_hidden);
-    // "Folders first" is on by default.
-    assert!(settings(&mut visual).folders_first);
-    click(&mut visual, "settings-switch-folders-first");
-    assert!(!settings(&mut visual).folders_first);
+    // "Each folder keeps its own view" is on by default.
+    assert!(settings(&mut visual).folder.per_folder_views);
+    click(&mut visual, "settings-switch-per-folder-views");
+    assert!(!settings(&mut visual).folder.per_folder_views);
+    // The folders have three places.
+    for (i, at) in FoldersAt::ALL.into_iter().enumerate().rev() {
+        click(&mut visual, &format!("settings-choice-folders-at-{i}"));
+        assert_eq!(settings(&mut visual).folders_at, at);
+    }
+    // And a folder with no view of its own opens in any of the four.
+    let views = [ViewMode::List, ViewMode::Grid, ViewMode::Photos, ViewMode::Columns];
+    for (i, view) in views.into_iter().enumerate().rev() {
+        click(&mut visual, &format!("settings-choice-folder-view-{i}"));
+        assert_eq!(settings(&mut visual).view, view);
+    }
 }
 
 #[gpui_kit::test]
@@ -769,6 +796,9 @@ fn a_segmented_choice_marks_the_chosen_option_and_writes_the_setting(cx: &mut Te
     );
     click(&mut visual, "settings-choice-theme-0");
     assert_eq!(settings(&mut visual).theme, Theme::Light);
+    // Whoever makes themes can have a switch between the two at hand.
+    click(&mut visual, "settings-switch-mode-switch");
+    assert!(settings(&mut visual).title_bar.mode_switch);
     // The text size and the language are choices too.
     click(&mut visual, "settings-choice-font-size-2");
     assert_eq!(settings(&mut visual).font_size, glint_model::store::FontSize::Large);
@@ -804,7 +834,7 @@ fn the_keyboards_ring_goes_round_each_card_of_the_theme(cx: &mut TestAppContext)
     assert_eq!(shown, [0, 1, 2]);
 }
 
-/// Bug: Tab went through all nineteen pages before it came to what is on the one shown, and from a card of the Overview
+/// Bug: Tab went through all of the pages before it came to what is on the one shown, and from a card of the Overview
 /// that was opened, the keyboard was nowhere.
 #[gpui_kit::test]
 fn tab_passes_the_pages_in_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext) {
@@ -818,13 +848,13 @@ fn tab_passes_the_pages_in_one_stop_and_the_arrows_go_through_them(cx: &mut Test
     let shown = |visual: &VisualTestContext| view.read_with(visual, |v, _| v.page());
 
     testing::press(&mut visual, "ctrl-f");
-    assert_eq!(press(&mut visual, "tab"), "Overview, Tab, selected, 1 of 19");
-    assert_eq!(press(&mut visual, "up"), "Overview, Tab, selected, 1 of 19");
-    assert_eq!(press(&mut visual, "down"), "Themes, Tab, selected, 2 of 19");
-    assert_eq!(press(&mut visual, "end"), "About, Tab, selected, 19 of 19");
-    assert_eq!(press(&mut visual, "down"), "About, Tab, selected, 19 of 19");
+    assert_eq!(press(&mut visual, "tab"), "Overview, Tab, selected, 1 of 20");
+    assert_eq!(press(&mut visual, "up"), "Overview, Tab, selected, 1 of 20");
+    assert_eq!(press(&mut visual, "down"), "Themes, Tab, selected, 2 of 20");
+    assert_eq!(press(&mut visual, "end"), "About, Tab, selected, 20 of 20");
+    assert_eq!(press(&mut visual, "down"), "About, Tab, selected, 20 of 20");
     assert_eq!(shown(&visual), Page::About);
-    assert_eq!(press(&mut visual, "home"), "Overview, Tab, selected, 1 of 19");
+    assert_eq!(press(&mut visual, "home"), "Overview, Tab, selected, 1 of 20");
 
     // Tab goes on into the page, here to its cards, and one that is opened leaves the keyboard on the new page.
     let mut card = press(&mut visual, "tab");

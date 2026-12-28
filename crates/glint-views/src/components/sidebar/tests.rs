@@ -8,10 +8,11 @@ use crate::components::menus::Node;
 use crate::dialogs::action_run::CoreError;
 use crate::dialogs::tags::set_tags;
 use crate::explorer::fake::{FakeDisk, file, folder, path_with_unit};
-use crate::explorer::{Drive, DriveKind, KnownFolder, KnownId, NavOptions, init_with};
+use crate::explorer::{Drive, DriveKind, KnownFolder, KnownId, NavOptions, Reach, init_with};
 use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent, DropPlace};
 use crate::platform::file_dialog::testing::{FakeDialog, asked_with};
 use crate::testing;
+use glint_model::entries::FoldersAt;
 use glint_model::file_dialog::Wants;
 use glint_model::location::{Location, Place};
 use glint_model::marks::{Marks, default_labels};
@@ -66,6 +67,9 @@ struct Fakes {
     clouds_asked: Mutex<usize>,
     /// The programs that files were dropped on, with those files.
     opened_in: Mutex<Vec<(PathBuf, Vec<PathBuf>)>>,
+    /// The programs that have a window, and those that were asked to show theirs.
+    running: Mutex<Vec<PathBuf>>,
+    shown: Mutex<Vec<PathBuf>>,
     /// What File Explorer has pinned.
     explorers_pins: Mutex<Result<Vec<PathBuf>, CoreError>>,
 }
@@ -89,6 +93,8 @@ impl Default for Fakes {
             clouds: Mutex::default(),
             clouds_asked: Mutex::default(),
             opened_in: Mutex::default(),
+            running: Mutex::default(),
+            shown: Mutex::default(),
             explorers_pins: Mutex::new(Ok(Vec::new())),
         }
     }
@@ -128,7 +134,7 @@ impl Fakes {
     fn sources(self: &Arc<Self>) -> Sources {
         let (for_folders, for_counts, for_tags) = (self.clone(), self.clone(), self.clone());
         let (for_marks, for_tagged, for_clouds) = (self.clone(), self.clone(), self.clone());
-        let (for_programs, for_pins) = (self.clone(), self.clone());
+        let (for_programs, for_pins, for_running) = (self.clone(), self.clone(), self.clone());
         Sources {
             subfolders: Arc::new(move |path, hidden| {
                 let folders = for_folders.clone();
@@ -179,6 +185,11 @@ impl Fakes {
             open_in: Arc::new(move |program, files| {
                 for_programs.opened_in.lock().unwrap().push((program, files));
                 Box::pin(async { Ok(()) })
+            }),
+            show_running: Arc::new(move |program| {
+                let runs = for_running.running.lock().unwrap().contains(&program);
+                for_running.shown.lock().unwrap().push(program);
+                Box::pin(async move { runs })
             }),
             explorers_pins: Arc::new(move || {
                 let pins = for_pins.clone();
@@ -365,7 +376,9 @@ impl World {
                 Row::Search(s) => format!("? {}", s.query),
                 Row::Label(l) => format!("~ {}", l.name),
                 Row::Tag(t) => format!("# {}", t.name),
+                Row::Workspaces => "Workspaces".to_string(),
                 Row::AddConnection => "+ add".to_string(),
+                Row::Foot(foot) => foot.title().to_string(),
                 Row::Edit(edit) => format!("{} {}", if edit.shown { "+" } else { "-" }, row_name(&edit.row)),
                 Row::Group(group) => format!("[{}]", group.name),
                 Row::Reset => "reset".to_string(),
@@ -923,6 +936,21 @@ fn a_click_on_a_folder_of_the_tree_opens_it_there_and_leaves_the_tab_alone(cx: &
 }
 
 #[gpui_kit::test]
+fn a_click_on_a_folder_of_the_tree_goes_there_where_settings_say_so(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.cx.update(|_, cx| state::update(cx, |s| s.tree.click_opens = true));
+    w.focus();
+    w.press("right");
+    w.settle(|w| w.names().contains(&"> Documents".to_string()));
+    w.press_folder(DOCS, MouseButton::Left, 1);
+    w.settle(|w| w.path() == DOCS && !w.tab_loading());
+    assert_eq!(w.explorer.read_with(&w.cx, |e, _| e.panes()[0].tabs.len()), 1);
+    // Its arrow opens it in the tree, and a click doesn't.
+    assert!(!w.names().contains(&" > Reports".to_string()));
+}
+
+#[gpui_kit::test]
 fn a_middle_click_on_a_folder_of_the_tree_shows_it_in_a_new_tab(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut w = world(cx);
@@ -964,7 +992,7 @@ fn an_explorer_change_the_sidebar_does_not_show_rebuilds_nothing(cx: &mut TestAp
     w.explorer.update(&mut w.cx, |e, cx| {
         e.set_selection([format!("{HOME}\\readme.txt")], None, None, cx);
     });
-    w.cx.update(|_, cx| state::update(cx, |s| s.folders_first = !s.folders_first));
+    w.cx.update(|_, cx| state::update(cx, |s| s.folders_at = FoldersAt::Among));
     w.cx.run_until_parked();
     assert_eq!(built(&mut w), before);
     // Another folder does.
@@ -2269,6 +2297,28 @@ fn a_folder_with_a_label_has_its_color_and_follows_it(cx: &mut TestAppContext) {
     w.settle(is_red);
 }
 
+/// Issue #140. Documents looks as Glint draws it until a person chooses an icon for it.
+#[gpui_kit::test]
+fn a_folder_has_the_icon_it_was_given_in_windows_and_so_has_documents(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    w.pin(r"D:\Work");
+    for path in [r"D:\Work", DOCS] {
+        assert!(!testing::has_given_icon(&mut w.cx), "{path}");
+        testing::give_icon(&w.disk, path);
+        w.explorer.update(&mut w.cx, Explorer::look_again);
+        w.settle(|w| testing::has_given_icon(&mut w.cx));
+        w.disk.give_icon(path, None);
+        w.explorer.update(&mut w.cx, Explorer::look_again);
+        w.settle(|w| !testing::has_given_icon(&mut w.cx));
+    }
+    let asked = w.disk.take_icons_asked();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|(_, reach)| *reach == Reach::Near),
+        "naming a folder asks nothing over the network: {asked:?}"
+    );
+}
+
 mod workspace_tests {
     use super::*;
     use crate::components::sidebar::workspaces;
@@ -2705,6 +2755,19 @@ fn a_drive_without_a_known_size_keeps_the_bars_place_so_rows_do_not_jump(cx: &mu
         c_box.size.height, e_box.size.height,
         "the same row height with and without a size"
     );
+}
+
+#[gpui_kit::test]
+fn a_drives_bar_is_gray_until_the_theme_has_a_color_for_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut w = world(cx);
+    let name = w.names().into_iter().find(|name| name.contains("C:")).expect("C:");
+    let id = w.id_of(&name);
+    let gray = w.cx.update(|_, cx| CapacityTone::Quiet.fill(theme::tokens(cx)));
+    assert!(testing::fills_in(&mut w.cx, id.clone()).contains(&gray));
+    let own = testing::color_drive_bars(&mut w.cx);
+    let fills = testing::fills_in(&mut w.cx, id);
+    assert!(fills.contains(&own) && !fills.contains(&gray), "{fills:?}");
 }
 
 impl World {

@@ -19,6 +19,7 @@ mod roots;
 mod search;
 mod typing;
 
+use crate::components::keyed::keyed;
 use crate::components::peek_card::{self, PeekHost};
 use crate::components::tab_strip::menu::Popup;
 use crate::core_bridge::Core;
@@ -26,13 +27,13 @@ use crate::explorer::{
     self, CoreSource, Drive, DriveKind, Explorer, KnownFolder, NavOptions, Refresh, Source, TabId, Visit,
 };
 use crate::kit::prelude::*;
-use crate::{aware, clipboard, i18n, plugins, t, theme};
+use crate::{actions, aware, clipboard, i18n, plugins, t, theme};
 use completion::{Look, Suggestion, Typed};
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::mosaic::Mosaic;
 use glint_model::plugins::Plugin;
-use look::{eased, look_icon, suggestion_name, tip};
+use look::{eased, icon_of, look_icon, suggestion_name, tip};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -152,7 +153,8 @@ fn path_views(explorer: &Explorer, location: &Location, is_archive: impl Fn(&Loc
                 place_name(&crumb.name)
             } else if let Some(drive) = drive {
                 explorer::drive_name(drive)
-            } else if crumb.location.is_shell() {
+            } else if crumb.location.is_on_device() {
+                // It was unplugged.
                 crumb.name
             } else {
                 // A root that is no drive is shown by its path.
@@ -618,13 +620,7 @@ impl AddressBar {
     /// `window` that it wasn't copied.
     fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The clipboard takes the path as text.
-        let shown = if self.seen.location.is_shell() {
-            glint_model::shell_path::display_path(&self.seen.location.text(), &t!("This PC"))
-                .unwrap_or_else(|| self.seen.location.text().into_owned())
-        } else {
-            self.seen.location.text().into_owned()
-        };
-        self.copied = clipboard::copy_text(cx, shown).is_ok();
+        self.copied = clipboard::copy_text(cx, self.seen.location.text().into_owned()).is_ok();
         if !self.copied {
             // No mark from an earlier copy stays to say otherwise.
             cx.notify();
@@ -696,17 +692,23 @@ impl Render for AddressBar {
             );
             self.history_button(forward, false, cx)
         });
-        let up = button("address-up", IconName::ArrowUp, t!("Up (Alt+Up, Ctrl+Backspace)"), None)
-            .disabled(seen.location.is_this_pc())
-            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)));
+        let up = button(
+            "address-up",
+            IconName::ArrowUp,
+            keyed("Up ({0})", &[&actions::Up]),
+            None,
+        )
+        .disabled(seen.location.is_this_pc())
+        .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)));
         // The spinner stands in for the arrow while the folder loads (a loading button would stop answering).
         let refresh = md.then(|| {
+            let words = keyed("Refresh ({0})", &[&actions::Refresh]);
             Button::new("address-refresh")
                 .ghost()
                 .when(!seen.tab_state.loading, |b| b.icon(IconName::RotateCw))
                 .when(seen.tab_state.loading, |b| b.child(Spinner::new().xsmall()))
-                .accessibility_label(t!("Refresh (F5)"))
-                .tooltip(t!("Refresh (F5)"))
+                .accessibility_label(words.clone())
+                .tooltip(words)
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
         });
 
@@ -757,11 +759,12 @@ impl AddressBar {
     }
 }
 
-/// The folder on disk a crumb is, when it takes files dropped on it and can be dragged out: not an archive, This PC,
-/// the Recycle Bin, Recent or the Gallery.
+/// The folder on disk or on a phone that a crumb is, when it takes files dropped on it and can be dragged out: not an
+/// archive, the phone itself, This PC, the Recycle Bin, Recent or the Gallery.
 fn crumb_folder(crumb: &CrumbView) -> Option<&Path> {
     match &crumb.location {
-        Location::Disk(folder) | Location::Shell(folder) if !crumb.archive => Some(folder),
+        Location::Disk(folder) if !crumb.archive => Some(folder),
+        Location::Device(folder) if crumb.location.keeper().is_none() => Some(folder),
         _ => None,
     }
 }

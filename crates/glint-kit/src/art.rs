@@ -3,11 +3,12 @@
 //! Each is an SVG rasterized once at the exact pixel size it covers and cached, so a frame costs a lookup. Sizes are
 //! logical pixels; [`set_scale`] gives the device pixels per logical one.
 //!
-//! [`folder`], [`page()`], [`page_with`] (a page with a picture on it), [`emblem()`] (the rail, tabs, This PC, the
-//! address bar and the preview pane) and [`kind`] (a folder or a page by file kind) are Glint's own drawings, or those of
-//! another look the person chose ([`Icons`](glint_model::style::Icons)), or drawings of their own ([`Drawings`]). [`of_type()`]
-//! is the icon that Windows has for a type of files. [`Light`], [`scene()`], [`pattern()`], [`weather()`], [`stickers()`] and
-//! [`film()`] are what is behind the window, on it and over it.
+//! [`folder`], [`page()`], [`folder_with`] and [`page_with`] (those with a picture on them), [`emblem()`] (the rail, tabs,
+//! This PC, the address bar and the preview pane) and [`kind`] (a folder or a page by file kind) are Glint's own drawings, or
+//! those of another look the person chose ([`Icons`](glint_model::style::Icons)), or drawings of their own ([`Drawings`]).
+//! [`of_type()`] is the icon that Windows has for a type of files, and [`of_folder()`] the one that a folder was given there.
+//! [`Light`], [`scene()`], [`pattern()`], [`weather()`], [`stickers()`] and [`film()`] are what is behind the window, on it
+//! and over it.
 
 mod emblem;
 mod film;
@@ -15,7 +16,6 @@ mod focus;
 mod light;
 mod looks;
 mod motif;
-mod of_type;
 mod own;
 mod page;
 mod pattern;
@@ -25,15 +25,13 @@ mod stickers;
 mod strokes;
 mod tiled;
 mod weather;
+mod windows_icon;
 
 pub use emblem::{Emblem, drive_letter, is_system_drive};
 pub use film::film;
 pub use light::Light;
 pub use looks::dressed;
 pub use motif::{motif, motif_on_folders, name_of_sign, sign_named, signs, signs_like, sticker_names, turns, wide};
-#[cfg(any(test, feature = "test-support"))]
-pub use of_type::read_types_with;
-pub use of_type::{TypeIcon, of_type};
 pub use own::{Pose, fitted};
 pub use pattern::pattern;
 pub use scene::{Lettering, Part, banner, has_banner, has_head_drawing, poster, scene, scene_is_in_head, scene_swatch};
@@ -44,6 +42,9 @@ pub use stickers::{
 };
 pub use strokes::{Assets, path_for};
 pub use weather::{tints, weather};
+pub use windows_icon::{WindowsIcon, of_folder, of_type};
+#[cfg(any(test, feature = "test-support"))]
+pub use windows_icon::{read_folders_with, read_types_with};
 
 use crate::kit::IconName;
 use crate::theme;
@@ -59,8 +60,32 @@ use looks::Look;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::LocalKey;
+
+/// How many background renders of scenes, patterns, or own drawings may run at once.
+pub(super) fn max_making() -> usize {
+    static MAX: OnceLock<usize> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(4, 12)
+    })
+}
+
+/// Schedules a single window refresh for the current turn, coalescing concurrent background completions.
+pub(super) fn request_refresh(cx: &mut App) {
+    thread_local! {
+        static REFRESH_QUEUED: Cell<bool> = const { Cell::new(false) };
+    }
+    if REFRESH_QUEUED.with(|queued| queued.replace(true)) {
+        return;
+    }
+    cx.defer(|cx| {
+        REFRESH_QUEUED.with(|queued| queued.set(false));
+        cx.refresh_windows();
+    });
+}
 
 /// Which drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -213,13 +238,28 @@ impl<K: Named> MadeCache<K> {
 
     /// Starts a frame: lets go of the pictures neither it nor the one before it used, least recently used
     /// first, until the store is within its byte and entry budgets. One that somebody holds ([`holding`]) stays.
-    fn begin_frame(&mut self, evicted: &mut Vec<Arc<RenderImage>>) {
+    ///
+    /// With `back`, those go too that were last used in a frame after the one that many before this, however few the
+    /// store holds: what drew them is gone ([`let_go_since`]).
+    fn begin_frame(&mut self, back: Option<u64>, evicted: &mut Vec<Arc<RenderImage>>) {
         self.frame += 1;
+        // A picture used in the frame that just ended, or the one before, may still be on screen.
+        let pinned = self.frame - 1;
+        if let Some(back) = back {
+            let since = self.frame.saturating_sub(back);
+            let bytes = &mut self.bytes;
+            self.entries.retain(|_, kept| {
+                let goes = since < kept.frame && kept.frame < pinned && !kept.is_held();
+                if goes {
+                    *bytes -= kept.bytes;
+                    evicted.extend(kept.image.take());
+                }
+                !goes
+            });
+        }
         if self.fits() {
             return;
         }
-        // A picture used in the frame that just ended, or the one before, may still be on screen.
-        let pinned = self.frame - 1;
         let mut order: Vec<(u64, K)> = self
             .entries
             .iter()
@@ -252,6 +292,37 @@ thread_local! {
     static GLYPHS: RefCell<HashMap<IconName, Option<Arc<str>>>> = RefCell::new(HashMap::new());
     /// The pictures that were asked for since somebody began to hold them. `None` while nobody does.
     static NOTED: RefCell<Option<Pictures>> = const { RefCell::new(None) };
+    /// How many frames were started ([`take_evicted`]).
+    static FRAMES: Cell<u64> = const { Cell::new(0) };
+    /// The frame since which the pictures were drawn that wait to be let go of, and the frame in which that was asked
+    /// ([`let_go_since`]).
+    static LETS_GO: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+}
+
+/// A frame of the window, for [`let_go_since`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment(u64);
+
+/// The frame that was drawn last.
+#[must_use]
+pub fn now() -> Moment {
+    Moment(FRAMES.get())
+}
+
+/// Has the stores let go of the pictures that were drawn since `moment` and aren't any more, however few they hold. For
+/// something that drew many pictures and is gone, such as the gallery of themes: they would stay until as many others
+/// were drawn. They go once two frames were drawn without them, since none can be on the screen then. Until then
+/// [`lets_go`] says that they wait.
+pub fn let_go_since(moment: Moment) {
+    let since = LETS_GO.get().map_or(moment.0, |(since, _)| since.min(moment.0));
+    LETS_GO.set(Some((since, FRAMES.get())));
+}
+
+/// Whether pictures wait for a frame to be let go of ([`let_go_since`]). A window that draws nothing by itself asks
+/// for one then.
+#[must_use]
+pub fn lets_go() -> bool {
+    LETS_GO.get().is_some()
 }
 
 /// Pictures that are drawn. The stores let go of none of them while this is there.
@@ -285,15 +356,23 @@ pub fn holding<R>(held: &mut Pictures, draw: impl FnOnce() -> R) -> R {
 /// starts the frame, which is when pictures nothing draws any more may go.
 #[must_use]
 pub fn take_evicted() -> Vec<Arc<RenderImage>> {
+    let frame = FRAMES.get() + 1;
+    FRAMES.set(frame);
+    // What waits to be let go of may be on the screen until two frames were drawn since.
+    let due = LETS_GO.get().filter(|&(_, asked)| frame >= asked + 2);
+    if due.is_some() {
+        LETS_GO.set(None);
+    }
+    let back = due.map(|(since, _)| frame - since);
     EVICTED.with(|evicted| {
         let mut evicted = evicted.borrow_mut();
-        MADE.with(|made| made.borrow_mut().begin_frame(&mut evicted));
-        light::begin_frame(&mut evicted);
-        pattern::begin_frame(&mut evicted);
-        film::begin_frame(&mut evicted);
-        scene::begin_frame(&mut evicted);
-        own::begin_frame(&mut evicted);
-        of_type::begin_frame(&mut evicted);
+        MADE.with(|made| made.borrow_mut().begin_frame(back, &mut evicted));
+        light::begin_frame(back, &mut evicted);
+        pattern::begin_frame(back, &mut evicted);
+        film::begin_frame(back, &mut evicted);
+        scene::begin_frame(back, &mut evicted);
+        own::begin_frame(back, &mut evicted);
+        windows_icon::begin_frame(back, &mut evicted);
         std::mem::take(&mut *evicted)
     })
 }
@@ -561,18 +640,28 @@ fn folder_named(names: &[&str], across: Pixels, color: Hsla, mark: Option<IconNa
     match looks::sign(cx) {
         None => plain(None),
         Some(Motif::Sign(name)) => plain(sign_named(&name)),
-        Some(sign) => {
-            let (folder, unit) = (plain(None), across / 48.);
-            let Some((sign, room)) = motif(&sign, unit * 16., Pose::UPRIGHT, gpui_kit::white(), cx) else {
-                return folder;
-            };
-            let on_its_front = div()
-                .absolute()
-                .left(unit * 24. - room.width / 2.)
-                .top(unit * 28.6 - room.height / 2.);
-            folder.relative().child(on_its_front.child(sign))
-        }
+        Some(sign) => match motif(&sign, across / 3., Pose::UPRIGHT, gpui_kit::white(), cx) {
+            Some((sign, room)) => on_its_front(plain(None), across, sign, room),
+            None => plain(None),
+        },
     }
+}
+
+/// `folder`, which is `across` wide, with `sign` in the middle of its front, as large as `room` says.
+fn on_its_front(folder: Div, across: Pixels, sign: impl IntoElement, room: Size<Pixels>) -> Div {
+    let unit = across / 48.;
+    let place = div()
+        .absolute()
+        .left(unit * 24. - room.width / 2.)
+        .top(unit * 28.6 - room.height / 2.);
+    folder.relative().child(place.child(sign))
+}
+
+/// A folder, `across` wide, in `color`, with `image` on it, drawn at `size`, in the place of a sign.
+pub fn folder_with(across: Pixels, color: Hsla, image: Arc<RenderImage>, size: Size<Pixels>, cx: &App) -> Div {
+    let own = looks::own(&[Drawings::FOLDER], cx).and_then(|drawing| fitted(&drawing, across, color, None, cx));
+    let folder = own.unwrap_or_else(|| shown(Shape::Folder, across, color, None, IconName::Folder, cx));
+    on_its_front(folder, across, img(image).w(size.width).h(size.height), size)
 }
 
 /// Where an open folder's pocket begins and ends, and where a closed one's begins, from the top. These and the numbers
@@ -605,10 +694,13 @@ const fn under_glints(folder: bool) -> f32 {
     1. - if folder { POCKET_FOOT } else { PAGE_FOOT } / 48.
 }
 
+/// How much of its picture's square is empty at either side of Glint's own folder.
+const BESIDE_FOLDER: f32 = 4. / 48.;
+
 /// How much of a picture's square is empty at either side of a folder, or of a file's page, as [`under`] says it.
 #[must_use]
 pub fn beside(folder: bool, cx: &App) -> f32 {
-    let side = if folder { 4. / 48. } else { 8. / 48. };
+    let side = if folder { BESIDE_FOLDER } else { 8. / 48. };
     own_margins(folder, cx).map_or(side, |own| own.side)
 }
 
@@ -908,7 +1000,7 @@ mod tests {
             for i in 0..10u32 {
                 cache.insert(key(512, round * 10 + i), Some(drawn()), &mut evicted);
             }
-            cache.begin_frame(&mut evicted);
+            cache.begin_frame(None, &mut evicted);
             assert!(cache.bytes <= BYTES_KEPT, "round {round}: {} bytes", cache.bytes);
             let kept: usize = cache.entries.values().map(|kept| kept.bytes).sum();
             assert_eq!(kept, cache.bytes, "round {round}");
@@ -924,11 +1016,11 @@ mod tests {
         for i in 0..20u32 {
             cache.insert(key(1024, i), Some(drawn()), &mut evicted);
         }
-        cache.begin_frame(&mut evicted);
+        cache.begin_frame(None, &mut evicted);
         assert_eq!(cache.entries.len(), 20);
         assert_eq!(evicted.len(), 0);
         // The frame after still keeps them: they were drawn in the frame before it.
-        cache.begin_frame(&mut evicted);
+        cache.begin_frame(None, &mut evicted);
         assert!(cache.bytes <= BYTES_KEPT);
         assert_ne!(evicted.len(), 0);
     }
@@ -942,14 +1034,14 @@ mod tests {
             cache.insert(key(1024, i), Some(drawn()), &mut evicted);
         }
         for _ in 0..3 {
-            cache.begin_frame(&mut evicted);
+            cache.begin_frame(None, &mut evicted);
         }
         assert_eq!(evicted.len(), 0);
         assert_eq!(cache.entries.len(), 16);
         // One more is over, and only the excess goes.
         let newest = key(1024, 16);
         cache.insert(newest, Some(drawn()), &mut evicted);
-        cache.begin_frame(&mut evicted);
+        cache.begin_frame(None, &mut evicted);
         assert_eq!(evicted.len(), 1);
         assert_eq!(cache.bytes, BYTES_KEPT);
         assert_eq!(cache.entries.len(), 16);
@@ -967,13 +1059,78 @@ mod tests {
             }
         });
         for _ in 0..3 {
-            cache.begin_frame(&mut evicted);
+            cache.begin_frame(None, &mut evicted);
         }
         assert_eq!((cache.entries.len(), evicted.len()), (20, 0));
         drop(held);
-        cache.begin_frame(&mut evicted);
+        cache.begin_frame(None, &mut evicted);
         assert!(cache.bytes <= BYTES_KEPT);
         assert_ne!(evicted.len(), 0);
+    }
+
+    #[test]
+    fn what_was_drawn_since_a_moment_goes_once_two_frames_were_drawn_without_it() {
+        let mut cache = MadeCache::new();
+        let (mut evicted, mut held) = (Vec::new(), Pictures::default());
+        // What the window had before, which was not drawn since.
+        cache.insert(key(8, 0), Some(drawn()), &mut evicted);
+        cache.begin_frame(None, &mut evicted);
+        // Three frames of something else: its pictures, one that somebody holds, and one that is drawn to the end.
+        for _ in 0..3 {
+            cache.begin_frame(None, &mut evicted);
+            cache.insert(key(8, 1), Some(drawn()), &mut evicted);
+            cache.insert(key(8, 2), None, &mut evicted);
+            holding(&mut held, || cache.insert(key(8, 3), Some(drawn()), &mut evicted));
+            cache.insert(key(8, 4), Some(drawn()), &mut evicted);
+        }
+        // It is gone, and the window draws two frames without it.
+        cache.begin_frame(None, &mut evicted);
+        cache.get(key(8, 4));
+        assert_eq!(
+            (cache.entries.len(), evicted.len()),
+            (5, 6),
+            "nothing went but what was drawn anew"
+        );
+        evicted.clear();
+        // The frame it began in is five back from this one.
+        cache.begin_frame(Some(5), &mut evicted);
+        let left = |cache: &MadeCache| [0, 1, 2, 3, 4].map(|nth| cache.entries.contains_key(&key(8, nth)));
+        assert_eq!(left(&cache), [true, false, false, true, true]);
+        assert_eq!(evicted.len(), 1, "one that couldn't be drawn has no picture");
+        let kept: usize = cache.entries.values().map(|kept| kept.bytes).sum();
+        assert_eq!(kept, cache.bytes);
+        drop(held);
+    }
+
+    #[test]
+    fn pictures_wait_two_frames_to_be_let_go_of() {
+        let before = now();
+        let _released = take_evicted();
+        assert!(!lets_go());
+        let since = now();
+        let _released = take_evicted();
+        let key = key(8, 0);
+        let draw = || MADE.with(|made| made.borrow_mut().insert(key, Some(drawn()), &mut Vec::new()));
+        let has = || MADE.with(|made| made.borrow().entries.contains_key(&key));
+        draw();
+        let_go_since(since);
+        // The earliest that anybody asked for counts.
+        let_go_since(since);
+        assert!(lets_go() && has());
+        assert_eq!(take_evicted().len(), 0);
+        assert!(lets_go() && has(), "it may be on the screen yet");
+        assert_eq!(take_evicted().len(), 1);
+        assert!(!lets_go() && !has());
+        // What was drawn before that moment stays.
+        draw();
+        let after = now();
+        let _released = [take_evicted(), take_evicted()];
+        let_go_since(after);
+        let _released = [take_evicted(), take_evicted()];
+        assert!(!lets_go() && has());
+        let_go_since(before);
+        let _released = [take_evicted(), take_evicted()];
+        assert!(!has());
     }
 
     #[test]
@@ -1011,8 +1168,8 @@ mod tests {
         }
         let (entries_before, bytes_before) = (cache.entries.len(), cache.bytes);
         // The new cache lets go at a frame boundary, of what neither the frame nor the one before it used.
-        cache.begin_frame(&mut evicted);
-        cache.begin_frame(&mut evicted);
+        cache.begin_frame(None, &mut evicted);
+        cache.begin_frame(None, &mut evicted);
         println!(
             "art cache: {entries_before} entries, {bytes_before} bytes -> {} entries, {} bytes",
             cache.entries.len(),
@@ -1028,8 +1185,8 @@ mod tests {
         for i in 0..=most {
             cache.insert(key(8, i), Some(drawn()), &mut evicted);
         }
-        cache.begin_frame(&mut evicted);
-        cache.begin_frame(&mut evicted);
+        cache.begin_frame(None, &mut evicted);
+        cache.begin_frame(None, &mut evicted);
         assert_eq!(cache.entries.len(), MOST_KEPT);
     }
 
@@ -1145,6 +1302,8 @@ mod tests {
             },
             Emblem::Removable { nearly_full: false },
             Emblem::Removable { nearly_full: true },
+            Emblem::Phone { nearly_full: false },
+            Emblem::Phone { nearly_full: true },
             Emblem::Network,
             Emblem::Disc,
             Emblem::Wsl,
@@ -1257,6 +1416,7 @@ mod tests {
                 red,
             ),
             (Emblem::Removable { nearly_full: false }, drive_tone),
+            (Emblem::Phone { nearly_full: false }, drive_tone),
             (Emblem::Network, drive_tone),
             (Emblem::Disc, drive_tone),
             (Emblem::Wsl, theme::place_tone(Place::Wsl, cx)),

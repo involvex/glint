@@ -2,9 +2,9 @@
 //! its own controls, as by hand. Nothing is loaded into the program, so this does for every one that doesn't run with
 //! more rights.
 //!
-//! Only the look that Windows has given these dialogs since Vista is told here. A dialog with a program's own template
-//! has the look before it, and what is in that one can be anything. The folder dialog from before Vista, which is a tree
-//! of folders, is told and answered in its own way ([`TreeDialog`]).
+//! The look that Windows has given these dialogs since Vista is told here. An Open or Save As dialog that its program
+//! listens in on, or put controls of its own in, has the look before it, and is told and answered in its own way
+//! ([`OldDialog`]), as is the folder dialog from before Vista, which is a tree of folders ([`TreeDialog`]).
 
 use crate::dialogs::is_dialog_box;
 use crate::error::{CallError, Named};
@@ -14,6 +14,7 @@ use std::ops::ControlFlow;
 use std::os::windows::ffi::OsStringExt;
 use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Registry::REG_DWORD;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationSelectionPattern, IUIAutomationTreeWalker,
     UIA_SelectionPatternId,
@@ -58,6 +59,8 @@ pub enum Look {
     FileDialog,
     /// A Browse For Folder dialog, which has a tree of folders, and a box to name one in ([`TreeDialog`]).
     TreeDialog,
+    /// An Open or Save As dialog with the look from before Vista ([`OldDialog`]).
+    OldDialog,
 }
 
 /// Looks whether `window` is an Open, Save As or folder dialog. That can be told before the dialog is laid out, and so
@@ -75,10 +78,29 @@ pub fn look(window: Hwnd) -> Look {
         found = Look::FileDialog;
         ControlFlow::Break(())
     });
-    if found == Look::Untold && tree::is_one(window) {
-        found = Look::TreeDialog;
+    if found != Look::Untold {
+        return found;
     }
-    found
+    if tree::is_one(window) {
+        Look::TreeDialog
+    } else if old::is_one(window) {
+        Look::OldDialog
+    } else {
+        Look::Untold
+    }
+}
+
+/// Whether Windows hides the extensions of the types of file it knows, as it does unless told not to. An Open or Save
+/// As dialog then shows a name without the extension its program gave it, and has that one in mind for as long as
+/// nothing is typed into its name box: typed over, the same name is saved without it.
+#[must_use]
+pub fn hides_extensions() -> bool {
+    /// Where File Explorer keeps its settings. Asked of the registry, since `SHGetSettings` would be one more thing
+    /// that Windows has to find in shell32 before it starts Glint.
+    const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    let hides = crate::registry::get(SETTINGS, "HideFileExt");
+    // They are hidden until the setting says zero.
+    !hides.is_some_and(|hides| hides.kind == REG_DWORD && hides.data.iter().all(|&byte| byte == 0))
 }
 
 /// What a dialog asks for.
@@ -205,12 +227,7 @@ impl FileDialog {
     ///
     /// When the dialog has gone, or its program doesn't answer.
     pub fn set_name(&self, name: &OsStr) -> Result<(), CallError> {
-        // The box takes no more than the 259 units of a path from the keyboard, which the names of a few files are past.
-        ask(self.name, EM_SETLIMITTEXT, 0, 0)?;
-        ask(self.name, EM_SETSEL, 0, -1)?;
-        // SAFETY: the message takes a text that ends in a zero, which the window reads, and a flag: the typing can be
-        // undone.
-        unsafe { self.name.send_text_within(EM_REPLACESEL, WPARAM(1), name, ANSWER) }
+        type_over(self.name, name)
     }
 
     /// The kinds of file it offers, as its list says them. None when the program gave none.
@@ -458,9 +475,7 @@ fn control(window: Hwnd) -> Option<Control> {
     let kind = match window.class_name().to_str()? {
         "Button" => {
             let label = text_of(window);
-            // SAFETY: Windows checks the handle, and the index is a number.
-            let style = unsafe { GetWindowLongPtrW(window.get(), GWL_STYLE) };
-            if TICKED.contains(&(style & 0xF)) {
+            if TICKED.contains(&(style_of(window) & 0xF)) {
                 ControlKind::Check {
                     label,
                     on: is_on(window),
@@ -616,6 +631,26 @@ fn text_of(window: Hwnd) -> OsString {
     window.text_within(LONGEST_LINE, ANSWER).unwrap_or_default()
 }
 
+/// The style of `window`, in which the kind of a control is. Nothing for a window that has gone.
+fn style_of(window: Hwnd) -> isize {
+    // SAFETY: Windows checks the handle, and the index is a number.
+    unsafe { GetWindowLongPtrW(window.get(), GWL_STYLE) }
+}
+
+/// Types `text` over what the edit field `field` of a dialog holds, as by hand.
+///
+/// # Errors
+///
+/// When the field has gone, or its program doesn't answer.
+fn type_over(field: Hwnd, text: &OsStr) -> Result<(), CallError> {
+    // The box takes no more than the 259 units of a path from the keyboard, which the names of a few files are past.
+    ask(field, EM_SETLIMITTEXT, 0, 0)?;
+    ask(field, EM_SETSEL, 0, -1)?;
+    // SAFETY: the message takes a text that ends in a zero, which the window reads, and a flag: the typing can be
+    // undone.
+    unsafe { field.send_text_within(EM_REPLACESEL, WPARAM(1), text, ANSWER) }
+}
+
 /// Whether the box to tick or the option at `button` is on.
 fn is_on(button: Hwnd) -> bool {
     ask(button, BM_GETCHECK, 0, 0).is_ok_and(|state| state == 1)
@@ -749,8 +784,11 @@ fn window_of(part: &IUIAutomationElement) -> Option<Hwnd> {
     (!window.0.is_null()).then(|| window.into())
 }
 
+mod old;
+mod places;
 mod tree;
 
+pub use old::OldDialog;
 pub use tree::{Root, TreeDialog};
 
 #[cfg(any(test, feature = "test-support"))]

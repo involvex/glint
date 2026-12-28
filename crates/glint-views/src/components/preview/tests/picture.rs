@@ -241,6 +241,53 @@ fn a_photo_is_held_about_as_large_as_it_is_drawn(cx: &mut TestAppContext) {
     assert!(picture.env.has("2400 × 1800 px"), "its own size is said all the same");
 }
 
+/// Bug: a photo read for less room than it has now was read again with the room for a step of the zoom, though it only
+/// fits its space. Quick Look begins with what the pane holds of a photo, which is less: a 3000 x 2000 photo was held
+/// whole there, in 24 MB where 6 serve, and the GPU had as much again.
+#[gpui_kit::test]
+fn a_photo_read_for_less_room_is_held_about_as_large_as_it_is_drawn_in_more(cx: &mut TestAppContext) {
+    fn held_and_drawn(view: &Entity<PictureView>, env: &Env) -> (Size<f32>, Size<f32>) {
+        view.read_with(&env.visual, |picture, _| {
+            let (width, height) = picture.held().expect("it is shown");
+            let drawn = picture.placed().expect("it is shown").size;
+            (size(width, height), drawn.map(|side| f32::from(side) * 2.))
+        })
+    }
+    fn read_for_its_room(view: &Entity<PictureView>, env: &mut Env) -> (Size<f32>, Size<f32>) {
+        env.until("it is read for the room it has now", |env| {
+            let (held, drawn) = held_and_drawn(view, env);
+            held.width >= drawn.width
+        });
+        env.settle();
+        held_and_drawn(view, env)
+    }
+
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.visual.simulate_resize(size(px(300.), px(200.)));
+    env.open_files("pictures", &[("photo.png", &PHOTO)]);
+    env.select("photo.png");
+    let in_pane = env.picture();
+    let (small, _) = held_and_drawn(&in_pane, &env);
+
+    env.visual.simulate_resize(size(px(1000.), px(500.)));
+    let (held, drawn) = read_for_its_room(&in_pane, &mut env);
+    assert!(
+        small.width < drawn.width,
+        "{small:?} was held, it is drawn on {drawn:?}"
+    );
+    assert!(held.width < drawn.width * 2., "in the pane: {held:?} for {drawn:?}");
+
+    env.look();
+    let looked = env.looked_as::<PictureView>();
+    let (held, drawn) = read_for_its_room(&looked, &mut env);
+    assert!(
+        small.width < drawn.width,
+        "{small:?} was held, Quick Look draws it on {drawn:?}"
+    );
+    assert!(held.width < drawn.width * 2., "in Quick Look: {held:?} for {drawn:?}");
+}
+
 #[gpui_kit::test]
 fn zooming_in_reads_a_photo_again_and_zooming_out_lets_go_of_that(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1161,6 +1208,38 @@ fn going_back_to_a_photo_doesnt_read_it_again(cx: &mut TestAppContext) {
         "a picture read before is shown again from what was kept"
     );
     assert_eq!(env.fake.count("thumbnail"), 0, "it is not asked of Windows again");
+}
+
+/// Bug: a photo that was looked at stayed in memory for as long as Glint ran, with up to 64 MB of others. Looks at
+/// a.png, then at b.png for three minutes: a.png is let go of, so with its file gone there is nothing to show of it.
+/// b.png was shown all the while and is kept.
+#[gpui_kit::test]
+fn a_photo_left_behind_is_let_go_of_after_a_minute_or_two(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let red = png(40, 20, |_, _| [200, 10, 10, 255]);
+    let blue = png(40, 20, |_, _| [10, 10, 200, 255]);
+    env.open_files("pictures", &[("a.png", &red), ("b.png", &blue), ("c.png", &red)]);
+    env.select("a.png");
+    env.select("b.png");
+    for name in ["a.png", "b.png"] {
+        std::fs::remove_file(env.path(name)).expect("the file is deleted");
+    }
+    for _ in 0..3 {
+        env.executor.advance_clock(Duration::from_secs(60));
+        env.visual.run_until_parked();
+    }
+    let shown = |env: &mut Env, name: &str| {
+        env.select(name);
+        let picture = env.picture();
+        picture.read_with(&env.visual, |picture, _| picture.failure().is_none())
+    };
+    assert!(shown(&mut env, "c.png"));
+    assert!(shown(&mut env, "b.png"), "one that was shown at the last round is kept");
+    assert!(
+        !shown(&mut env, "a.png"),
+        "nothing is kept of one that no view showed for two rounds"
+    );
 }
 
 /// The files in a folder on a drive in this PC, with the first of them in Quick Look.

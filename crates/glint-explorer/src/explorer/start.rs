@@ -12,7 +12,7 @@ use super::saved_sets::open_list;
 use super::sets::TabSet;
 use super::source::Effect;
 use super::tab::Tab;
-use super::types::{ExplorerEvent, LaunchTarget, NavOptions, Notice, Pane, TabId, ViewMode};
+use super::types::{ExplorerEvent, LaunchTarget, NavOptions, Notice, Pane, TabId};
 use glint_model::location::{Location, Place};
 use glint_model::paths::into_text;
 use glint_model::store::{Session, StartFolder};
@@ -99,6 +99,7 @@ impl Explorer {
 
     /// Sets up the tabs the app starts with, and says which folders to open (the first half of `init`).
     fn begin(&mut self, launch: &[LaunchTarget], cx: &mut Context<Self>) -> Start {
+        let before = self.active_pane;
         let prefs = Prefs::read(cx);
         let home = self.home_folder();
         let session = self.memory.session().cloned();
@@ -116,9 +117,8 @@ impl Explorer {
         } else if let Some((first, rest)) = launch.split_first() {
             // The first one instead of the start folder.
             let id = self.active_tab_id();
-            let view = self.tabs.get(&id).map_or(ViewMode::List, |t| t.usual.view());
-            self.tabs
-                .insert(id, Tab::blank(id, first.path.clone(), view, first.select.as_deref()));
+            let tab = Tab::blank(id, first.path.clone(), first.select.as_deref());
+            self.tabs.insert(id, tab.shown_as(self.view_setting.usual(), None));
             let last = self.place_outside_tabs(rest, cx);
             self.show_on_start(last);
             Start::Tabs(self.visible_tabs())
@@ -137,6 +137,7 @@ impl Explorer {
             }
         };
         cx.emit(ExplorerEvent::TabsChanged);
+        self.tell_of_keyboard(before, cx);
         cx.notify();
         start
     }
@@ -149,7 +150,8 @@ impl Explorer {
         for saved in session.panes.iter().filter(|p| !p.paths.is_empty()).take(2) {
             let opened = open_list(saved, |wanted| {
                 let id = self.new_tab_id();
-                let tab = Tab::blank(id, wanted.location.clone(), wanted.view, None).with_tiles(wanted.tiles);
+                let usual = self.view_setting.usual_of(wanted.view);
+                let tab = Tab::blank(id, wanted.location.clone(), None).shown_as(usual, wanted.tiles);
                 tabs.insert(id, tab);
                 id
             });
@@ -247,6 +249,7 @@ impl Explorer {
     /// folder without a word, and never tells of a USB stick, which isn't watched, or the Recycle Bin.
     pub fn look_again(&mut self, cx: &mut Context<Self>) {
         self.watch_shown(true);
+        self.folder_icons.look_again();
         self.reload_recycle_bins(cx);
     }
 
@@ -295,7 +298,7 @@ impl Explorer {
             .filter_map(|id| self.tabs.get(&id))
             .filter_map(|t| match &t.location {
                 Location::Disk(path) => Some(into_text(path)),
-                Location::Archive { .. } | Location::Place(_) | Location::Shell(_) => None,
+                Location::Archive { .. } | Location::Device(_) | Location::Place(_) => None,
             })
             .collect();
         let key = paths.join("\n");

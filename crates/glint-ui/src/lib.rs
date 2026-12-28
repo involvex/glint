@@ -13,6 +13,7 @@
 #![cfg_attr(test, expect(clippy::missing_panics_doc, reason = "tests panic when they fail"))]
 
 mod about;
+mod data_folder;
 mod marks_follow;
 mod selftest;
 mod startup;
@@ -20,7 +21,7 @@ pub mod updater;
 mod workspace;
 
 // The kit's modules keep their paths here (`crate::kit`, `crate::theme`, `crate::t!`).
-pub(crate) use glint_kit::{actions, art, i18n, interface_size, keep, kit, perf, stage, t, theme, unheard};
+pub(crate) use glint_kit::{actions, art, i18n, interface_size, keep, kit, perf, shortcuts, stage, t, theme, unheard};
 // So do the explorer's (`crate::explorer`, `crate::core_bridge`, `crate::state`).
 pub(crate) use glint_explorer::{aware, core_bridge, explorer, persistence, platform, state};
 // So do the views' (`crate::components`, `crate::dialogs`, `crate::notices`).
@@ -45,6 +46,10 @@ pub fn run() -> i32 {
         platform::launch::Startup::Exit => return 0,
         platform::launch::Startup::Run(request) => request,
     };
+    // Windows starts Glint before it has every drive there, and the data can be on one of those.
+    if request.tray {
+        glint_core::data_folder::wait_for_it(platform::launch::is_called);
+    }
     // The last session's folders are read now, on a thread of their own, while GPUI and the GPU are made (that
     // takes 85-155 ms): a tab's first listing is then waiting for it. A secondary window leaves it to the main one.
     if !platform::secondary::is_secondary() {
@@ -76,8 +81,8 @@ pub fn run() -> i32 {
         persistence::init(cx);
         glint_core::startup::mark("saved state");
         theme::init(cx);
-        actions::init(cx);
-        glint_core::startup::mark("theme, language, actions");
+        shortcuts::init(cx);
+        glint_core::startup::mark("theme, language, shortcuts");
         core_bridge::init(cx);
         glint_core::startup::mark("core");
         about::init(cx);
@@ -104,5 +109,6 @@ pub fn run() -> i32 {
     platform::tray::shutdown();
     platform::preview_host::shutdown();
     perf::write_kept();
+    platform::restart::start_if_asked();
     core_bridge::exit_code()
 }

@@ -5,14 +5,19 @@
 use super::actions_types::{Measured, PinState, QuarterTurn};
 use super::archive_types::{OpenHow, StagePurpose};
 use super::find_types::{FindOptions, Found, SearchIndex};
+use super::folder_icons::Reach;
 use super::ops_types::{ClipboardFiles, FileOp, JobKind, NewKind};
 use super::source::{CompressRequest, Effect, Resolved};
-use super::types::{Drive, KnownFolder, ListKind, Phone};
+use super::types::{Drive, KnownFolder, Late, ListKind};
+use glint_core::archive::Forgotten;
 use glint_core::index::Elsewhere;
 use glint_core::marks::carry::Uncarried;
 use glint_core::shell::Mover;
+use glint_core::thumbs::FolderIcon;
 use glint_model::better_names::Told;
-use glint_model::entries::{FileEntry, InArchive, RawEntry, Sort, SortKey, attr, sort_entries, with_details};
+use glint_model::entries::{
+    FileEntry, FoldersAt, InArchive, RawEntry, Sort, SortKey, attr, sort_entries, with_details,
+};
 use glint_model::paths::into_text;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +25,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 mod actions;
 mod archives;
@@ -141,11 +147,9 @@ struct State {
     /// Reads of a path as a row (`entries_of`) held back the same way.
     row_gates: HashMap<String, async_channel::Receiver<()>>,
     drives: Vec<Drive>,
-    /// The portable devices under This PC.
-    phones: Vec<Phone>,
     /// Reading the drives waits here until released.
     drives_gate: Option<async_channel::Receiver<()>>,
-    late_drives: Option<async_channel::Receiver<Drive>>,
+    late_drives: Option<async_channel::Receiver<Late>>,
     known: Vec<KnownFolder>,
     resolves: HashMap<String, Resolved>,
     opens: HashMap<PathBuf, Option<PathBuf>>,
@@ -158,6 +162,9 @@ struct State {
     elsewhere: Option<Elsewhere>,
     /// The folders asked for what stands for them ([`Source::covers`](super::Source::covers)), in order.
     looked_into: Vec<PathBuf>,
+    /// The icons that folders were given in Windows, and those asked for one, in order.
+    folder_icons: HashMap<PathBuf, FolderIcon>,
+    icons_asked: Vec<(PathBuf, Reach)>,
     /// What files say of themselves.
     told: HashMap<PathBuf, Told>,
     window: bool,
@@ -275,6 +282,18 @@ struct ArchiveFake {
     contents: HashMap<String, Vec<(String, u64)>>,
     /// A single compressed file (lower-case path) extracts as this one file.
     single: HashMap<String, String>,
+    passwords: PasswordFake,
+}
+
+/// What the fake keeps for the passwords of archives.
+#[derive(Default)]
+struct PasswordFake {
+    /// Each time some were to be forgotten: the places looked at, and how long one may have been unused.
+    asked: Vec<(Vec<String>, Duration)>,
+    /// What the next time forgets, and whether others are left then.
+    next: Forgotten,
+    /// How long nobody has touched the keyboard or the mouse.
+    idle: Duration,
 }
 
 /// A staging the fake was asked for.
@@ -342,7 +361,7 @@ fn sorted(entries: Vec<FileEntry>) -> Vec<FileEntry> {
             key: SortKey::Name,
             desc: false,
         },
-        true,
+        FoldersAt::First,
         false,
         None,
         None,

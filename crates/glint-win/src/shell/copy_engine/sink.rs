@@ -7,7 +7,7 @@
 )]
 
 use super::Done;
-use crate::shell::display_name;
+use crate::shell::{device, display_name};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use windows::Win32::UI::Shell::{
@@ -35,9 +35,8 @@ impl Track {
         if result.is_err() {
             return;
         }
-        // A phone has no path on a disk: its shell parsing name is what the caller holds.
-        if let Some(from) = path(item, SIGDN_FILESYSPATH).or_else(|| path(item, SIGDN_DESKTOPABSOLUTEPARSING)) {
-            let to = path(created, name).or_else(|| path(created, SIGDN_DESKTOPABSOLUTEPARSING));
+        if let Some(from) = path(item, SIGDN_FILESYSPATH) {
+            let to = path(created, name);
             self.done
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -48,9 +47,9 @@ impl Track {
 
 /// The name of kind `kind` of the item that `item` refers to, as a path. `None` for no item, or one without the name.
 fn path(item: &Ref<'_, IShellItem>, kind: SIGDN) -> Option<PathBuf> {
-    item.as_ref()
-        .and_then(|item| display_name(item, kind))
-        .map(PathBuf::from)
+    let item = item.as_ref()?;
+    // What is on a phone or a camera has another path, and what the Recycle Bin's items go by isn't one.
+    device::path_of(item).or_else(|| display_name(item, kind).map(PathBuf::from))
 }
 
 impl IFileOperationProgressSink_Impl for Track_Impl {
@@ -140,17 +139,9 @@ impl IFileOperationProgressSink_Impl for Track_Impl {
         _: &PCWSTR,
         _: &PCWSTR,
         _: u32,
-        result: HRESULT,
-        created: Ref<'_, IShellItem>,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
     ) -> windows::core::Result<()> {
-        if result.is_ok()
-            && let Some(to) = path(&created, SIGDN_FILESYSPATH).or_else(|| path(&created, SIGDN_DESKTOPABSOLUTEPARSING))
-        {
-            self.done.lock().unwrap_or_else(PoisonError::into_inner).push(Done {
-                from: to.clone(),
-                to: Some(to),
-            });
-        }
         Ok(())
     }
     fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {

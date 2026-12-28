@@ -3,8 +3,8 @@
 use super::*;
 use glint_model::file_dialog::{Answer, Asks, FileKind, Label, Refused, SaveAs, Typed, Wants};
 use glint_win::dialogs::{FileType, Pick};
-use glint_win::file_dialog::ControlKind;
-use glint_win::file_dialog::testing::{Browse, Folder, From, answered, shown_by, wait};
+use glint_win::file_dialog::testing::{Browse, Folder, From, Old, answered, shown_as, shown_by, wait};
+use glint_win::file_dialog::{ControlKind, Group};
 use std::ffi::OsStr;
 use std::os::windows::process::CommandExt as _;
 use std::sync::Arc;
@@ -261,7 +261,8 @@ fn a_dialog_is_hidden_while_a_window_stands_in_for_it_and_seen_again_after() {
             r#"echo {"said":"shown"}& echo nothing known& "#,
             r#"echo {"said":"closes","width":980,"height":640,"preview":true}"#
         );
-        stand_in(window, "app.exe", Duration::from_secs(20), start(says.into()));
+        let told = Look::FileDialog;
+        stand_in(window, "app.exe", told, Duration::from_secs(20), start(says.into()));
         assert_eq!(window.mark(MARK), Some(LEFT));
         let closes = Said::Closes {
             width: 980,
@@ -271,17 +272,17 @@ fn a_dialog_is_hidden_while_a_window_stands_in_for_it_and_seen_again_after() {
         assert_eq!(*heard.lock().unwrap(), [("app.exe".to_owned(), closes)]);
         // One that was left to Windows, and one that another Glint has: no window comes in its place.
         let nothing = |_| -> io::Result<Child> { panic!("nothing is started") };
-        stand_in(window, "app.exe", SHOWN_WITHIN, nothing);
+        stand_in(window, "app.exe", told, SHOWN_WITHIN, nothing);
         window.set_mark(MARK, None).unwrap();
         let other = NamedMutex::create(&taken_name(window)).unwrap();
-        stand_in(window, "app.exe", SHOWN_WITHIN, nothing);
+        stand_in(window, "app.exe", told, SHOWN_WITHIN, nothing);
         assert_eq!(window.mark(MARK), None);
         drop(other);
         // One that says nothing in time is stopped.
         let since = Instant::now();
         let mut started = 0;
         let slow = start(format!("{A_SECOND}& {A_SECOND}& {A_SECOND}"));
-        stand_in(window, "app.exe", Duration::from_millis(50), |of| {
+        stand_in(window, "app.exe", told, Duration::from_millis(50), |of| {
             started += 1;
             slow(of)
         });
@@ -289,7 +290,7 @@ fn a_dialog_is_hidden_while_a_window_stands_in_for_it_and_seen_again_after() {
         assert_eq!(window.mark(MARK), Some(LEFT));
         // One that can't be started.
         window.set_mark(MARK, None).unwrap();
-        stand_in(window, "app.exe", SHOWN_WITHIN, |_| {
+        stand_in(window, "app.exe", told, SHOWN_WITHIN, |_| {
             started += 1;
             Err(io::ErrorKind::NotFound.into())
         });
@@ -297,6 +298,38 @@ fn a_dialog_is_hidden_while_a_window_stands_in_for_it_and_seen_again_after() {
         assert_eq!(watching().stand_ins, [] as [u32; 0]);
         dialog.cancel().unwrap();
     });
+}
+
+#[test]
+fn the_glint_that_was_started_for_a_dialog_waits_until_it_is_its_own() {
+    let at = Folder::new("handed");
+    answered(Pick::Folders { multiple: false }, &at.0, |dialog| {
+        let window = dialog.window();
+        let ours = std::process::id() as usize;
+        // Windows' own first process stands for the main Glint here.
+        let main = 4;
+        // No Glint has marked it: it was named by hand.
+        assert!(is_handed_over(window, main));
+        // The main Glint has it, and hands it over once it knows that Glint can answer it.
+        window.set_mark(MARK, Some(main as usize)).unwrap();
+        let since = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(60));
+                window.set_mark(MARK, Some(ours)).unwrap();
+            });
+            assert!(is_handed_over(window, main));
+        });
+        assert!(since.elapsed() >= Duration::from_millis(50), "{:?}", since.elapsed());
+        // It leaves it to Windows, or another Glint has it.
+        window.set_mark(MARK, Some(LEFT)).unwrap();
+        assert!(!is_handed_over(window, main));
+        window.set_mark(MARK, Some(8)).unwrap();
+        assert!(!is_handed_over(window, main));
+        window.set_mark(MARK, None).unwrap();
+        dialog.cancel().unwrap();
+    });
+    assert!(!is_handed_over(Hwnd::from_raw(0), 4));
 }
 
 #[test]
@@ -396,4 +429,273 @@ fn a_tree_that_begins_at_a_folder_is_left_to_windows() {
     });
     assert_eq!(chosen, None);
     assert!(!tree::takes_paths(Hwnd::from_raw(0)));
+}
+
+#[test]
+fn an_old_dialog_is_read_and_given_a_file() {
+    let at = Folder::new("old");
+    let elsewhere = Folder::new("old-elsewhere");
+    let wanted = elsewhere.0.join("two, too.txt");
+    let got = Old::default().answered(&at.0, |dialog| {
+        let window = dialog.window();
+        assert!(old::is_told(window));
+        let asked = Asked::read(window).expect("the dialog is laid out");
+        assert_eq!((asked.window, asked.wants), (window, Wants::Open { several: false }));
+        assert_eq!(
+            (asked.title.as_str(), asked.name.as_str(), asked.folder.as_deref()),
+            ("A test of Glint", "", Some(at.0.as_path()))
+        );
+        assert_ne!(asked.button, Label::default());
+        assert!(!asked.button.text.contains('&'), "{:?}", asked.button);
+        let kinds: Vec<&str> = asked.kinds.iter().map(|kind| kind.name.as_str()).collect();
+        assert_eq!((kinds, asked.kind), (vec!["Text", "Pictures", "All"], Some(0)));
+        assert_eq!(asked.program, std::env::current_exe().ok());
+        assert_eq!(asked.controls, []);
+        let stands = Stands {
+            name: String::new(),
+            folder: Some(at.0.clone()),
+        };
+        assert_eq!(asked.dialog.stands(), Some(stands));
+        // It asks for no folder.
+        assert_eq!(
+            asked.dialog.give(&Answer::Folder(at.0.clone())).unwrap(),
+            Outcome::Stays
+        );
+        // A file of another folder than the one it shows.
+        let file = Answer::Files(vec![wanted.clone()]);
+        assert_eq!(asked.dialog.give(&file).unwrap(), Outcome::Closed);
+    });
+    assert_eq!(got.files, [wanted]);
+    assert!(!old::is_told(Hwnd::from_raw(0)));
+}
+
+#[test]
+fn a_dialog_is_hidden_before_it_is_asked_whether_glint_can_answer_it() {
+    let at = Folder::new("old-asked");
+    Old::default().answered(&at.0, |dialog| {
+        let window = dialog.window();
+        let ours = std::process::id() as usize;
+        // One that Glint can answer: the other Glint is started for it.
+        let mut started = false;
+        stand_in(window, "app.exe", Look::OldDialog, Duration::from_secs(20), |of| {
+            started = true;
+            assert_eq!((of, window.mark(MARK)), (window, Some(ours)));
+            runs(r#"echo {"said":"shown"}"#)
+        });
+        assert!(started);
+        assert_eq!(window.mark(MARK), Some(LEFT));
+        window.set_mark(MARK, None).unwrap();
+        // One whose program wrote its own words on the button. It says so at once, as nobody sees it meanwhile: one
+        // that isn't seen yet has 600 ms.
+        let button = window.dialog_item(1).expect("its first button");
+        button.set_text(OsStr::new("&Import"));
+        let since = Instant::now();
+        assert!(!old::is_told(window));
+        assert!(since.elapsed() < Duration::from_millis(500), "{:?}", since.elapsed());
+        // It is seen again and left to Windows, and the Glint that was started for it meanwhile is stopped.
+        let since = Instant::now();
+        started = false;
+        stand_in(window, "app.exe", Look::OldDialog, SHOWN_WITHIN, |_| {
+            started = true;
+            runs(&format!("{A_SECOND}& {A_SECOND}& {A_SECOND}"))
+        });
+        assert!(started, "it is started before the dialog says what it is");
+        assert!(since.elapsed() < Duration::from_secs(2), "{:?}", since.elapsed());
+        assert_eq!(window.mark(MARK), Some(LEFT));
+        assert!(window.is_visible());
+        assert_eq!(watching().stand_ins, [] as [u32; 0]);
+        dialog.cancel().unwrap();
+    });
+}
+
+#[test]
+fn many_files_go_to_an_old_dialog_by_their_names() {
+    let at = Folder::new("old-many");
+    let mut many: Vec<PathBuf> = (10..35).map(|n| at.0.join(format!("file {n}.txt"))).collect();
+    for file in &many {
+        std::fs::write(file, "").expect("a file of the test's");
+    }
+    let several = Old {
+        several: true,
+        ..Old::default()
+    };
+    // From a folder inside theirs.
+    let inside = at.0.join("in it");
+    let mut got = several.answered(&inside, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        assert_eq!(asked.wants, Wants::Open { several: true });
+        assert_eq!(
+            asked.dialog.give(&Answer::Files(many.clone())).unwrap(),
+            Outcome::Closed
+        );
+    });
+    got.files.sort();
+    many.sort();
+    assert_eq!(got.files, many);
+    several.answered(&inside, |dialog| {
+        assert!(old::goes_to(&dialog, &at.0).unwrap());
+        assert_eq!(Some(dialog.place().as_os_str()), at.0.file_name());
+        // What is no folder leaves it where it was, and it takes whole paths all the same.
+        assert!(!old::goes_to(&dialog, &at.0.join("gone")).unwrap());
+        assert_eq!(Some(dialog.place().as_os_str()), at.0.file_name());
+        Dialog::cancel(&dialog);
+        assert!(!dialog.window().is_visible());
+    });
+}
+
+#[test]
+fn an_old_dialog_asks_through_glint_before_a_file_is_replaced() {
+    let at = Folder::new("old-save");
+    let taken = at.0.join("one.txt");
+    let save = Old {
+        save: true,
+        name: "new.txt",
+        extension: Some("txt"),
+        ..Old::default()
+    };
+    let got = save.answered(&at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        let shown = shown_as(OsStr::new(&asked.name));
+        assert_eq!((asked.wants, &asked.name), (Wants::Save, &shown("new.txt")));
+        // Another kind gives the name its extension, where the program has the dialog add one.
+        assert_eq!(asked.dialog.choose_kind(1, "new.txt").unwrap(), shown("new.png"));
+        assert_eq!(asked.dialog.choose_kind(0, "new.png").unwrap(), shown("new.txt"));
+        // Over a file that is there, named without its extension: Windows asks, nobody sees its box, and No leaves the
+        // dialog as it was.
+        let over = save_at(at.0.join("one"), Some(taken.clone()));
+        assert_eq!(asked.dialog.give(&over).unwrap(), Outcome::Replaces);
+        assert_eq!(asked.dialog.replace(false).unwrap(), Outcome::Stays);
+        assert_eq!(
+            asked.dialog.stands().map(|stands| stands.folder),
+            Some(Some(at.0.clone()))
+        );
+        assert_eq!(asked.dialog.give(&over).unwrap(), Outcome::Replaces);
+        assert_eq!(asked.dialog.replace(true).unwrap(), Outcome::Closed);
+    });
+    assert_eq!(got.files, [taken]);
+}
+
+#[test]
+fn a_name_that_is_left_as_its_program_gave_it_is_not_typed_over() {
+    glint_win::com::mta();
+    let at = Folder::new("kept");
+    let kept = |name: &str| SaveAs {
+        path: at.0.join(name),
+        exactly: false,
+        taken: None,
+    };
+    // A program that has no extension added. The name it gives is saved with the one it has, which the dialog doesn't
+    // show where Windows hides extensions, as long as nothing is typed over it.
+    let pick = Pick::Save {
+        file_name: OsStr::new("report.txt"),
+        types: TYPES,
+        default_extension: None,
+    };
+    let saved = answered(pick, &at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        assert_eq!(asked.folder.as_deref(), Some(at.0.as_path()));
+        assert_eq!(
+            answer::save_as(&dialog, &kept(&asked.name), true).unwrap(),
+            Outcome::Closed
+        );
+    });
+    assert_eq!(saved, [at.0.join("report.txt")]);
+    // The same in a dialog of the older look, after one of its program's controls was used.
+    let old = Old {
+        save: true,
+        name: "new.txt",
+        with_controls: true,
+        ..Old::default()
+    };
+    let got = old.answered(&at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        let tick = Use::Press(asked.controls[0].controls[0].window);
+        assert_eq!(asked.dialog.uses(&tick, Some(&asked.name)).unwrap(), asked.name);
+        assert_eq!(
+            answer::save_as(&dialog, &kept(&asked.name), true).unwrap(),
+            Outcome::Closed
+        );
+    });
+    assert_eq!(got.files, [at.0.join("new.txt")]);
+    // For another folder the dialog is taken there first, and has the name back once it shows it. An extension that
+    // is none of the kinds it offers is kept so too.
+    let inner = at.0.join("in it");
+    let elsewhere = |name: &str, taken: Option<PathBuf>| SaveAs {
+        path: inner.join(name),
+        exactly: false,
+        taken,
+    };
+    let pick = Pick::Save {
+        file_name: OsStr::new("data.tar.gz"),
+        types: TYPES,
+        default_extension: None,
+    };
+    let saved = answered(pick, &at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        let save = elsewhere(&asked.name, None);
+        assert_eq!(answer::save_as(&dialog, &save, true).unwrap(), Outcome::Closed);
+    });
+    assert_eq!(saved, [inner.join("data.tar.gz")]);
+    let old = Old {
+        save: true,
+        name: "new.txt",
+        ..Old::default()
+    };
+    let got = old.answered(&at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        let save = elsewhere(&asked.name, None);
+        assert_eq!(answer::save_as(&dialog, &save, true).unwrap(), Outcome::Closed);
+    });
+    assert_eq!(got.files, [inner.join("new.txt")]);
+    // The dialog asks before it replaces a file of that name there, as it does for one that is typed.
+    let there = inner.join("one.txt");
+    std::fs::write(&there, "there").expect("a file of the test's");
+    let saved = answered(save("one.txt"), &at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        let save = elsewhere(&asked.name, Some(there.clone()));
+        assert_eq!(answer::save_as(&dialog, &save, true).unwrap(), Outcome::Replaces);
+        assert_eq!(dialog.replace(true).unwrap(), Outcome::Closed);
+    });
+    assert_eq!(saved, [there]);
+}
+
+#[test]
+fn what_a_program_put_in_an_old_dialog_is_used_from_glint() {
+    let at = Folder::new("old-controls");
+    let asked_for = Old {
+        with_controls: true,
+        read_only_box: true,
+        ..Old::default()
+    };
+    let got = asked_for.answered(&at.0, |dialog| {
+        let asked = Asked::read(dialog.window()).expect("the dialog is laid out");
+        let kinds = |groups: &[Group]| -> Vec<ControlKind> {
+            groups
+                .iter()
+                .flat_map(|group| &group.controls)
+                .map(|control| control.kind.clone())
+                .collect()
+        };
+        let at_first = kinds(&asked.controls);
+        assert_eq!(at_first.len(), 7, "{at_first:?}");
+        assert_eq!(at_first[2], ControlKind::Field { text: "typed".into() });
+        let window = |index: usize| asked.controls[index].controls[0].window;
+        assert_eq!(asked.dialog.uses(&Use::Press(window(0)), None).unwrap(), "");
+        asked.dialog.uses(&Use::Choose(window(1), 1), None).unwrap();
+        asked
+            .dialog
+            .uses(&Use::Write(window(2), "my own".into()), None)
+            .unwrap();
+        asked.dialog.uses(&Use::Press(window(6)), None).unwrap();
+        let ticked = |kind: &ControlKind| matches!(kind, ControlKind::Check { on: true, .. });
+        let now = wait("the boxes", || {
+            let now = kinds(&asked.dialog.controls());
+            (ticked(&now[0]) && ticked(&now[6])).then_some(now)
+        });
+        assert!(matches!(now[1], ControlKind::List { chosen: Some(1), .. }), "{now:?}");
+        assert_eq!(now[2], ControlKind::Field { text: "my own".into() });
+        let file = Answer::Files(vec![at.0.join("one.txt")]);
+        assert_eq!(asked.dialog.give(&file).unwrap(), Outcome::Closed);
+    });
+    assert_eq!((got.files, got.read_only), (vec![at.0.join("one.txt")], true));
 }

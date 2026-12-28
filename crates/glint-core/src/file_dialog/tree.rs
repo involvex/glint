@@ -25,13 +25,21 @@ pub(super) fn takes_paths(window: Hwnd) -> bool {
     let since = Instant::now();
     loop {
         // One that isn't seen yet can't be read, and its program can be too busy to answer the first time.
-        if TreeDialog::at(window).is_some_and(|dialog| dialog.root().ok().flatten().is_some()) {
-            return true;
+        let seen = TreeDialog::at(window);
+        if let Some(dialog) = seen {
+            if dialog.root().ok().flatten().is_some() {
+                return true;
+            }
+            // A tree that is seen to begin somewhere else is not waited for: nobody sees the dialog meanwhile.
+            if dialog.begins_elsewhere().unwrap_or(false) {
+                return false;
+            }
         }
         if !window.is_window() || since.elapsed() > TREE_WITHIN {
             return false;
         }
-        std::thread::sleep(TREE_EVERY);
+        // Whether it is seen yet costs next to nothing to ask, so that is asked often.
+        std::thread::sleep(if seen.is_some() { TREE_EVERY } else { LOOK_EVERY });
     }
 }
 

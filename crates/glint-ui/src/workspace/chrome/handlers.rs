@@ -5,6 +5,7 @@ use super::{
     Stateful, Tab, ViewMode, Window, WindowExt, Workspace, actions, dialogs, explorer, hop, palette, preview, state, t,
 };
 use crate::components::answer_bar::FocusName;
+use crate::components::keyed::keyed;
 use crate::components::menus;
 use crate::components::shown::{Shown, choose_view, shown_in};
 use crate::dialogs::plugin::market::{self, Place};
@@ -73,6 +74,14 @@ impl Workspace {
             }))
             .on_action(cx.listener(|_, _: &actions::DualPane, _, cx| Self::explorer(cx, Explorer::toggle_dual)))
             .on_action(cx.listener(|_, _: &actions::OtherPane, _, cx| Self::explorer(cx, Explorer::switch_pane)))
+            .on_action(cx.listener(|this, _: &actions::OtherPaneFromFiles, window, cx| {
+                if this.has_files_beside_others(window, cx) {
+                    Self::explorer(cx, Explorer::switch_pane);
+                } else {
+                    // Tab does what it does everywhere.
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|_, _: &actions::SwapPanes, _, cx| Self::explorer(cx, Explorer::swap_panes)))
             .on_action(cx.listener(|_, _: &actions::ArrangePanes, _, cx| Self::explorer(cx, Explorer::arrange_next)))
             .on_action(cx.listener(|_, _: &actions::ZoomPane, _, cx| {
@@ -121,6 +130,7 @@ impl Workspace {
             // The view.
             .on_action(cx.listener(|_, _: &actions::ListView, _, cx| choose_view(ViewMode::List, cx)))
             .on_action(cx.listener(|_, _: &actions::GridView, _, cx| choose_view(ViewMode::Grid, cx)))
+            .on_action(cx.listener(|_, _: &actions::PhotosView, _, cx| choose_view(ViewMode::Photos, cx)))
             .on_action(cx.listener(|_, _: &actions::ColumnsView, _, cx| choose_view(ViewMode::Columns, cx)))
             .on_action(cx.listener(|this, _: &actions::ChooseColumns, window, cx| {
                 let pane = explorer::explorer(cx).read(cx).active_pane();
@@ -275,8 +285,9 @@ impl Workspace {
         };
         if archived {
             window.push_notification(
-                Notification::info(t!(
-                    "For something inside an archive, the preview pane (Alt+P) shows its details."
+                Notification::info(keyed(
+                    "For something inside an archive, the preview pane ({0}) shows its details.",
+                    &[&actions::TogglePreview],
                 ))
                 .title(t!("Properties are for files on disk"))
                 .id::<ArchivePropertiesToast>(),

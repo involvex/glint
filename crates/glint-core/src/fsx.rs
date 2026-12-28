@@ -4,6 +4,7 @@
 mod clouds;
 mod create;
 mod drives;
+mod far;
 mod folders;
 mod listing;
 mod lossy;
@@ -21,7 +22,8 @@ use crate::{archive, said};
 pub use clouds::{CloudDrive, cloud_drives};
 pub use create::{NewItem, create_entry, create_numbered};
 pub(crate) use create::{before_extension, create_numbered_in, numbered};
-pub use drives::{Drive, DriveKind, are_awake, list_drives};
+pub use drives::{Drive, DriveKind, Late, are_awake, is_awake, list_drives};
+pub use far::look_far;
 pub use folders::{DirCounts, Subfolder, count_dir, folder_modified, folder_stamp, list_subfolders};
 use glint_model::english;
 pub(crate) use glint_model::natural::natural_key;
@@ -237,9 +239,6 @@ pub(crate) fn describe(e: &io::Error) -> String {
 /// Builds a search result from a path, with metadata when it can still be read.
 #[must_use]
 pub fn entry_for_path(path: &Path, dir_hint: bool) -> Entry {
-    if crate::phones::is_phone(&glint_model::paths::into_text(path)) {
-        return crate::phones::entry(path);
-    }
     let mut entry = stat(path).unwrap_or(Entry {
         name: OsString::new(),
         path: None,

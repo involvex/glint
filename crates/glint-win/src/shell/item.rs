@@ -1,18 +1,20 @@
 //! Items in the shell's namespace, their names and their pictures.
 
-use crate::com::CoTaskString;
+use crate::com::{CoTaskString, read_stream};
 use crate::error::{CallError, Named};
 use crate::gdi::Bitmap;
+use crate::shell::device;
 use crate::shell::id_list::IdList;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Read};
 use std::ops::BitOr;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::SIZE;
-use windows::Win32::System::Com::IBindCtx;
+use windows::Win32::System::Com::{IBindCtx, IStream};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, IEnumShellItems, IShellItem, IShellItemImageFactory, SHCreateItemFromIDList,
-    SHCreateItemFromParsingName, SHGetIDListFromObject, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
-    SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
+    BHID_EnumItems, BHID_Stream, IEnumShellItems, IShellItem, IShellItemImageFactory, SHCreateItemFromIDList,
+    SHCreateItemFromParsingName, SHCreateItemFromRelativeName, SIGDN, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIIGBF,
+    SIIGBF_ICONONLY, SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::{HSTRING, Interface as _};
 
@@ -21,16 +23,33 @@ use windows::core::{HSTRING, Interface as _};
 pub struct ShellItem(IShellItem);
 
 impl ShellItem {
-    /// The item at `path`.
+    /// The item at `path`, which may be on a phone or a camera ([`super::device`]).
     ///
     /// # Errors
     ///
     /// When Windows can't make an item of the path, as when nothing is there.
     pub fn from_path(path: &Path) -> Result<Self, CallError> {
+        if device::is_on_device(path) {
+            return device::item_at(path);
+        }
         // SAFETY: the path lives until the call returns, and no bind context is passed.
         unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None::<&IBindCtx>) }
             .map(Self)
             .named("SHCreateItemFromParsingName")
+    }
+
+    /// The item called `name` in this folder. Windows makes it from the folder's item without walking the folder's
+    /// path down from the desktop again: in a tenth of a millisecond, where [`ShellItem::from_path`] takes two or
+    /// three for a file ten folders deep.
+    ///
+    /// # Errors
+    ///
+    /// When Windows can't make an item of the name, as when nothing in the folder is called that.
+    pub fn child(&self, name: &OsStr) -> Result<Self, CallError> {
+        // SAFETY: the folder's item and the name live until the call returns, and no bind context is passed.
+        unsafe { SHCreateItemFromRelativeName(&self.0, &HSTRING::from(name), None::<&IBindCtx>) }
+            .map(Self)
+            .named("SHCreateItemFromRelativeName")
     }
 
     /// The item that `ids` name.
@@ -45,11 +64,29 @@ impl ShellItem {
             .named("SHCreateItemFromIDList")
     }
 
+    /// What is in the item, a file, from its start.
+    ///
+    /// # Errors
+    ///
+    /// When the item can't be read, as a folder can't.
+    pub fn contents(&self) -> Result<Contents, CallError> {
+        // SAFETY: a method of the item, with no bind context and the handler's ID by reference.
+        unsafe { self.0.BindToHandler(None::<&IBindCtx>, &BHID_Stream) }
+            .map(Contents)
+            .named("IShellItem::BindToHandler")
+    }
+
     /// The item's path in the file system, with each folder's long name even when the item was made from a path with
     /// 8.3 names. `None` for an item outside the file system.
     #[must_use]
     pub fn file_system_path(&self) -> Option<PathBuf> {
         path_of(&self.0)
+    }
+
+    /// The item's path in the file system, or on a phone or a camera, as [`super::copy_engine::Done`] has it.
+    #[must_use]
+    pub fn path(&self) -> Option<PathBuf> {
+        device::path_of(&self.0).or_else(|| self.file_system_path())
     }
 
     /// What File Explorer calls the item, in Windows' language, such as Documents.
@@ -58,10 +95,18 @@ impl ShellItem {
         display_name(&self.0, SIGDN_NORMALDISPLAY)
     }
 
-    /// The name the shell parses the item by, which a phone has even when it has no path on a disk.
-    #[must_use]
-    pub fn parsing_name(&self) -> Option<OsString> {
-        display_name(&self.0, SIGDN_DESKTOPABSOLUTEPARSING)
+    /// The item that this one is in. `None` for the desktop, which is in none.
+    pub(crate) fn parent(&self) -> Option<Self> {
+        // SAFETY: a method of a live item, which gives another.
+        unsafe { self.0.GetParent() }.ok().map(Self)
+    }
+
+    /// What the first `most` items in this one are called, as the shell lists them, each with its path in the file
+    /// system if it has one. None when the shell can't list it.
+    pub(crate) fn listed(&self, most: usize) -> Vec<(OsString, Option<PathBuf>)> {
+        let items = first_items_in(&self.0, most).unwrap_or_default();
+        let called = |item: &IShellItem| Some((display_name(item, SIGDN_NORMALDISPLAY)?, path_of(item)));
+        items.iter().filter_map(called).collect()
     }
 
     /// A picture of the item, at most `size` pixels on each side.
@@ -83,22 +128,15 @@ impl ShellItem {
     pub(crate) fn get(&self) -> &IShellItem {
         &self.0
     }
+}
 
-    /// An item the shell already made. The item stays alive for as long as this value does.
-    pub(crate) fn from_com(item: IShellItem) -> Self {
-        Self(item)
-    }
+/// What is in a file, read through the shell, which gives it for a file outside the file system too.
+#[derive(Debug)]
+pub struct Contents(IStream);
 
-    /// The item's ID list, which a drag or the clipboard hands to another program.
-    ///
-    /// # Errors
-    ///
-    /// When the shell cannot name the item by an ID list.
-    pub(crate) fn id_list(&self) -> Result<IdList, CallError> {
-        // SAFETY: a live item. The list is allocated for the caller to free.
-        let pidl = unsafe { SHGetIDListFromObject(&self.0) }.named("SHGetIDListFromObject")?;
-        // SAFETY: SHGetIDListFromObject allocated the list, and nothing else frees it.
-        unsafe { IdList::from_raw(pidl) }.ok_or_else(|| CallError::last("SHGetIDListFromObject"))
+impl Read for Contents {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        read_stream(&self.0, buf)
     }
 }
 
@@ -144,6 +182,15 @@ pub(crate) fn path_of(item: &IShellItem) -> Option<PathBuf> {
 ///
 /// When the shell can't list the folder.
 pub(crate) fn items_in(folder: &IShellItem) -> Result<Vec<IShellItem>, CallError> {
+    first_items_in(folder, usize::MAX)
+}
+
+/// The first `most` items in `folder`, or a few more, as the shell lists them.
+///
+/// # Errors
+///
+/// When the shell can't list the folder.
+fn first_items_in(folder: &IShellItem, most: usize) -> Result<Vec<IShellItem>, CallError> {
     // SAFETY: a method of the item, with no bind context and the handler's ID by reference.
     let listing: IEnumShellItems =
         unsafe { folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems) }.named("IShellItem::BindToHandler")?;
@@ -153,7 +200,7 @@ pub(crate) fn items_in(folder: &IShellItem) -> Result<Vec<IShellItem>, CallError
         let mut fetched = 0u32;
         // SAFETY: `batch` goes as a slice, so `Next` fills no more than it holds, and `fetched` is a local it writes.
         unsafe { listing.Next(&mut batch, Some(&raw mut fetched)) }.named("IEnumShellItems::Next")?;
-        if fetched == 0 {
+        if fetched == 0 || items.len() >= most {
             return Ok(items);
         }
         items.extend(batch.into_iter().take(fetched as usize).flatten());
@@ -227,6 +274,37 @@ mod tests {
         let mut found = found.expect("the folder is listed");
         found.sort();
         assert_eq!(found, names);
+    }
+
+    #[test]
+    fn a_folder_s_item_gives_the_item_of_a_file_in_it() {
+        let _apartment = Sta::enter().expect("the test thread enters an apartment");
+        let temp = std::fs::canonicalize(std::env::temp_dir()).expect("the temp folder exists");
+        let temp = temp.to_str().expect("the temp folder's path is Unicode");
+        let folder =
+            Path::new(temp.trim_start_matches(r"\\?\")).join(format!("glint-win a child {}", std::process::id()));
+        let file = folder.join("a photo.jpg");
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+        std::fs::write(&file, "").expect("the file is made");
+        let item = ShellItem::from_path(&folder).expect("an item for the folder");
+        let child = item
+            .child(OsStr::new("a photo.jpg"))
+            .map(|child| child.file_system_path());
+        let whole = ShellItem::from_path(&file).map(|whole| whole.file_system_path());
+        let missing = item.child(OsStr::new("no photo.jpg")).is_err();
+        // Neither item keeps the folder open: it goes by another name, and what was in it is not found by the old one.
+        let moved = folder.with_extension("moved");
+        let renamed = std::fs::rename(&folder, &moved);
+        let gone = item.child(OsStr::new("a photo.jpg")).is_err();
+        std::fs::remove_dir_all(&moved).expect("the folder is removed");
+        let child = child
+            .expect("an item for the file")
+            .expect("the file is in the file system");
+        assert!(child.as_os_str().eq_ignore_ascii_case(file.as_os_str()), "{child:?}");
+        assert_eq!(Some(child), whole.expect("an item for the file's path"));
+        assert!(missing, "nothing in the folder is called that");
+        renamed.expect("a folder whose item is held is renamed");
+        assert!(gone, "the folder has another name now");
     }
 
     #[test]

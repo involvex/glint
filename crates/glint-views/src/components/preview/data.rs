@@ -20,7 +20,7 @@ use crate::kit::prelude::*;
 use crate::{clipboard, t, theme};
 use glint_core::jq;
 use glint_model::cut::Cut;
-use glint_model::entries::{FileEntry, is_archived};
+use glint_model::entries::{FileEntry, is_off_disk};
 use glint_model::file_types::DataFormat;
 use glint_model::json_tree::{JsonValue, PAGE, initially_open, size_of};
 use glint_model::paths::into_text;
@@ -172,8 +172,18 @@ impl DataTree {
             jaq_missing: false,
             tools_watch: Keep::default(),
         };
+        cx.on_release(|this, cx| this.free_values(cx)).detach();
         this.query(window, cx);
         this
+    }
+
+    /// Has the values freed on a background thread. A big file has millions of them and each is freed on its own,
+    /// which held the window up when the tree was left or read again.
+    fn free_values(&mut self, cx: &App) {
+        if let Answer::Values { values, .. } = &mut self.answer {
+            let values = std::mem::take(values);
+            cx.background_spawn(async move { drop(values) }).detach();
+        }
     }
 
     /// The values the filter gave.
@@ -214,15 +224,16 @@ impl DataTree {
         let path = into_text(self.entry.path.clone());
         let (format, filter) = (self.format, self.filter.clone());
         let source = self.source.clone();
-        let archived = is_archived(&self.entry);
+        let off_disk = is_off_disk(&self.entry);
         self.task.hold(cx.spawn_in(window, async move |this, cx| {
             let result = on_core::try_run(async move {
-                let path = if archived { (source.copy)(path).await? } else { path };
+                let path = if off_disk { (source.copy)(path).await? } else { path };
                 (source.query)(path, format, filter).await
             })
             .await;
             this.update_in(cx, |this, window, cx| {
                 let wrong = result.as_ref().ok().and_then(|answer| answer.line);
+                this.free_values(cx);
                 match result {
                     Ok(answer) => {
                         // The same filter over the file as it is now leaves the tree as it was looked at. One saved

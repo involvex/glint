@@ -956,6 +956,12 @@ fn f5_reads_the_folder_again_and_measures_it_again(cx: &mut TestAppContext) {
     env.settle_until("measured again", |env| env.fake.asked().len() == 2);
     assert!(env.disk.listed().len() > listed, "the folder is read again too");
     assert_eq!(env.fake.asked()[1].folder, Location::parse("C:\\data"));
+    // So does the key that a person chose in its place.
+    env.visual
+        .update(|_, cx| testing::choose_keys(cx, r#"{"Refresh":["F9"]}"#));
+    env.press("f5");
+    env.press("f9");
+    env.settle_until("measured once more", |env| env.fake.asked().len() == 3);
 }
 
 #[gpui_kit::test]
@@ -1331,7 +1337,7 @@ fn a_tight_map_keeps_what_is_in_its_bar_whole_and_leaves_the_name_out(cx: &mut T
     }
 }
 
-/// A portable copy can't change the service it uses, so its map has no button for that.
+/// A portable copy can't change an installed Glint's service, so its map has no button for that.
 #[gpui_kit::test]
 fn a_portable_copys_map_has_no_button_for_instant_search(cx: &mut TestAppContext) {
     let _guard = testing::lock();

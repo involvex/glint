@@ -54,6 +54,44 @@ fn the_empty_text_is_this_pc_and_places_go_by_name_in_any_case() {
 }
 
 #[test]
+fn a_phone_is_a_root_of_its_own_below_this_pc() {
+    for (written, tidy) in [
+        ("SHELL:devices/Pixel 8/", Some(r"shell:Devices\Pixel 8")),
+        (
+            r"shell:Devices\Pixel 8\\DCIM/a.zip",
+            Some(r"shell:Devices\Pixel 8\DCIM\a.zip"),
+        ),
+        (r"shell:Devices\", None),
+        (r"C:\DCIM", None),
+    ] {
+        assert_eq!(paths::device_path(written).as_deref(), tidy, "{written}");
+    }
+    let folder = Location::parse(r"shell:Devices\Pixel 8\Internal shared storage\backup.zip\DCIM");
+    assert!(matches!(&folder, Location::Device(_)) && folder.is_on_device());
+    assert!(folder.is_folder_path() && !folder.in_archive_path() && !folder.is_root() && folder.keeper().is_none());
+    let trail = folder.crumbs();
+    assert_eq!(
+        names(&trail),
+        ["Pixel 8", "Internal shared storage", "backup.zip", "DCIM"]
+    );
+    assert!(trail.iter().all(|crumb| crumb.location.is_on_device()));
+    assert_eq!(trail[1].location, folder.parent().parent());
+    let phone = &trail[0].location;
+    assert_eq!(phone.text(), r"shell:Devices\Pixel 8");
+    assert!(phone.is_root() && phone.parent().is_this_pc());
+    assert_eq!(phone.join("DCIM").text(), r"shell:Devices\Pixel 8\DCIM");
+    assert_eq!(json!(phone), json!(r"shell:Devices\Pixel 8"));
+    for near in [
+        "shell:Devices",
+        r"shell:Devices\",
+        r"C:\shell:Devices\Pixel 8",
+        r"shell:Devices2\Pixel 8",
+    ] {
+        assert!(!Location::parse(near).is_on_device(), "{near}");
+    }
+}
+
+#[test]
 fn a_page_of_a_plugin_is_a_place_below_this_pc() {
     let projects = OfPlugin::new("projects", "My \u{e4} Projects/All.zip").expect("neither is empty");
     let there = Location::parse("PLUGIN:projects/My \u{e4} Projects/All.zip");
@@ -162,6 +200,18 @@ fn equal_locations_hold_the_same_units_and_same_ones_name_the_same_folder() {
     assert!(!Location::parse("C:/Users").same(&folder), "as `same_path` compares");
     let set: HashSet<Location> = [r"C:\Users", r"C:\Users", r"C:\Users\"].map(Location::parse).into();
     assert_eq!(set.len(), 2);
+}
+
+#[test]
+fn a_location_is_in_a_folder_by_whole_names_and_in_any_case() {
+    let inside = Location::parse(r"C:\Acme\Pack.zip\docs");
+    for folder in [r"C:\Acme\Pack.zip\docs", r"c:\acme\pack.ZIP\", r"C:\Acme", r"C:\"] {
+        assert!(inside.is_in(folder), "{folder}");
+    }
+    for folder in [r"C:\Acme\Pack.zip\docs\a", r"C:\Acm", r"C:\Acme\Pack", r"D:\", ""] {
+        assert!(!inside.is_in(folder), "{folder}");
+    }
+    assert!(!Location::parse(r"\\nas\share").is_in("") && !Location::Place(Place::ThisPc).is_in(""));
 }
 
 #[test]
@@ -324,20 +374,32 @@ fn the_folders_above_a_folder_end_at_this_pc() {
     assert!(above(paths::THIS_PC).is_empty(), "nothing is above This PC");
 }
 
-/// Only a server on its own is the list of what it shares: its shares and the folders in them are folders.
+/// Only a server on its own is the list of what it shares: its shares and the folders in them are folders. So is a phone
+/// of its storages.
 #[test]
 fn a_server_on_its_own_is_told_from_the_folders_it_shares() {
-    assert_eq!(Location::parse(r"\\nas").server(), Some("nas"));
-    assert_eq!(Location::parse(r"\\nas\media").parent().server(), Some("nas"));
+    let (nas, phone) = (Keeper::Server("nas"), Keeper::Device("Pixel 8"));
+    for (list, item) in [
+        (r"\\nas", r"\\nas\media"),
+        (r"shell:Devices\Pixel 8", r"shell:Devices\Pixel 8\SD card"),
+    ] {
+        let list_of_it = Location::parse(list);
+        let keeper = list_of_it.keeper();
+        assert_eq!(keeper, Some(if list.starts_with('\\') { nas } else { phone }));
+        assert_eq!(Location::parse(item).parent().keeper(), keeper);
+        assert_eq!(Keeper::of_item(item), keeper);
+    }
+    assert_eq!(Keeper::of_item(r"shell:Devices\Pixel 8"), Some(phone));
     for other in [
-        r"\\nas\media",
         r"\\nas\media\tv",
         r"\\nas\media\a.zip",
+        r"shell:Devices\Pixel 8\SD card\DCIM",
         r"C:\",
         "",
         "recycle-bin:",
     ] {
-        assert_eq!(Location::parse(other).server(), None, "{other}");
+        assert_eq!(Location::parse(other).keeper(), None, "{other}");
+        assert_eq!(Keeper::of_item(other), None, "{other}");
     }
 }
 
@@ -381,24 +443,6 @@ fn json_reads_a_place_in_any_case_and_writes_it_as_glint_spells_it() {
     let location: Location = serde_json::from_str(r#""SHELL:RECYCLEBINFOLDER""#).unwrap();
     assert_eq!(location, Location::Place(Place::RecycleBin));
     assert_eq!(serde_json::to_string(&location).unwrap(), r#""shell:RecycleBinFolder""#);
-}
-
-#[test]
-fn a_phone_path_is_a_shell_location_whose_parent_is_this_pc_or_the_folder_above() {
-    let device = shell_path::identity(
-        r"\\?\usb#vid_2717&pid_ff48#serial#{6ac27878-a6fa-4155-ba85-f98f491d4f33}",
-        &["POCO X8 Pro Max"],
-    );
-    let storage = shell_path::join(&device, "Interner gemeinsamer Speicher").expect("storage");
-    let location = Location::parse(&storage);
-    assert!(location.is_shell());
-    assert!(!location.is_root());
-    assert_eq!(location.base_name(), "Interner gemeinsamer Speicher");
-    assert_eq!(location.parent(), Location::parse(&device));
-    assert!(Location::parse(&device).is_root());
-    assert_eq!(Location::parse(&device).parent(), Location::Place(Place::ThisPc));
-    let names: Vec<_> = location.crumbs().into_iter().map(|crumb| crumb.name).collect();
-    assert_eq!(names, ["POCO X8 Pro Max", "Interner gemeinsamer Speicher"]);
 }
 
 #[test]

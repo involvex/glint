@@ -14,6 +14,7 @@ use glint_model::format::{format_count, format_date, format_duration, format_siz
 use glint_model::i18n::{Language, speaking};
 use glint_model::location::Location;
 use glint_model::paths::THIS_PC;
+use glint_model::store::ViewMode;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{AppContext as _, Bounds, ElementId, Entity, Pixels, Role, TestAppContext, VisualTestContext};
 use std::collections::HashSet;
@@ -298,7 +299,7 @@ fn go(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, path: &str) {
 
 /// Sweeps the window as it is, checking first that the sweep sees a window worth sweeping.
 #[track_caller]
-fn sweep(cx: &mut VisualTestContext, view: &str, at_least: usize) {
+pub(crate) fn sweep(cx: &mut VisualTestContext, view: &str, at_least: usize) {
     let seen = interactive_count(cx);
     assert!(seen >= at_least, "{view}: the sweep sees the controls, saw only {seen}");
     assert_all_named(cx, view);
@@ -352,6 +353,11 @@ fn the_grid_has_every_control_named(cx: &mut TestAppContext) {
     sweep(&mut visual, "the grid", 20);
     select(&mut visual, &workspace, &files, &["pic.bmp"]);
     sweep(&mut visual, "the grid with a picture selected", 20);
+    visual.dispatch_action(actions::PhotosView);
+    settle(&mut visual, &workspace, "the photos shown", |cx| {
+        cx.update(|_, cx| explorer::explorer(cx).read(cx).active_tab().map(|tab| tab.view)) == Some(ViewMode::Photos)
+    });
+    sweep(&mut visual, "the photos with a picture selected", 20);
     testing::set_rtl(false);
 }
 

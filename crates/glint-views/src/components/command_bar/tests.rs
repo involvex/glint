@@ -3,6 +3,7 @@
 //! behind the explorer.
 
 use super::*;
+use crate::components::keyed::{keyed, keyed_with, keys_of};
 use crate::components::menus::Entry;
 use crate::components::shown::{Shown, shown_in};
 use crate::components::time_machine::{self, Source};
@@ -10,9 +11,10 @@ use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::explorer::{NavOptions, TabId};
 use crate::testing;
 use facts::SEARCHES;
+use glint_model::entries::attr;
 use glint_model::location::Location;
 use glint_model::num::saturating_i32;
-use glint_model::paths::into_text;
+use glint_model::paths::{Keeper, into_text};
 use glint_model::style::BarFill;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -213,7 +215,7 @@ impl Rig {
         widths.push((Fold::Edits, 200.));
         let (more, sizes) = self.bar.read_with(&self.cx, |bar, _| {
             let more = menus::edits_menu(&bar.facts, Fold::More, bar.copied.path.is_some());
-            (!more.is_empty(), bar.facts.view == Some(ViewMode::Grid))
+            (!more.is_empty(), bar.facts.view.is_some_and(ViewMode::is_tiles))
         });
         let every = Fold::ALL
             .into_iter()
@@ -409,6 +411,7 @@ fn a_folder_with_nothing_selected_offers_new_and_paste_but_not_cut_copy_rename_o
         "Compare panes: highlight differences between both panes (Ctrl+Shift+M)",
         "List (Ctrl+Shift+6)",
         "Grid, with thumbnails (Ctrl+Shift+2)",
+        "Photos: pictures and videos side by side, each in its own shape (Ctrl+Shift+1)",
         "Disk usage",
         "Folder sizes",
         "Tools",
@@ -502,7 +505,7 @@ fn a_servers_list_of_shares_is_its_servers_to_change(cx: &mut TestAppContext) {
     rig.go("\\\\nas");
     let f = rig.facts();
     assert!(f.access.read_only && !f.access.closed && !f.access.bin);
-    assert_eq!(f.server.as_deref(), Some("nas"));
+    assert_eq!(f.keeper(), Some(Keeper::Server("nas")));
     assert!(rig.present("Shared by nas") && !rig.present("Tools"));
     assert!(!rig.enabled("New folder") && !rig.enabled("Paste (Ctrl+V)"));
     rig.select(&["\\\\nas\\photos"]);
@@ -513,9 +516,36 @@ fn a_servers_list_of_shares_is_its_servers_to_change(cx: &mut TestAppContext) {
     assert!(!rig.enabled("Delete (Del) · Shift+Del deletes permanently"));
 
     rig.go("\\\\nas\\photos");
-    assert!(!rig.facts().access.read_only && rig.facts().server.is_none());
+    assert!(!rig.facts().access.read_only && rig.facts().keeper().is_none());
     assert!(!rig.present("Shared by nas") && rig.enabled("New folder"));
     testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn a_phone_takes_files_and_folders_and_no_tool(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    let (phone, storage) = (r"shell:Devices\Pixel 8", r"shell:Devices\Pixel 8\Storage");
+    rig.disk.folder(phone, vec![folder(phone, "Storage")]);
+    rig.disk
+        .folder(storage, vec![folder(storage, "DCIM"), file(storage, "a.txt", 1, 1)]);
+    // Its storages are the phone's own.
+    rig.go(phone);
+    let f = rig.facts();
+    assert!(f.access.read_only && f.keeper() == Some(Keeper::Device("Pixel 8")));
+    assert!(rig.present("Storages of Pixel 8") && !rig.present("Tools"));
+    assert!(!rig.enabled("New folder") && !rig.enabled("Paste (Ctrl+V)"));
+    // What is in one is changed like any folder, by copying, and no tool reads it.
+    rig.go(storage);
+    let f = rig.facts();
+    assert!(!f.access.read_only && f.keeper().is_none() && f.can_make());
+    assert!(!f.can_map() && !f.can_size(false) && !f.folder.can_flat);
+    assert!(rig.enabled("New folder") && rig.enabled("Paste (Ctrl+V)"));
+    assert!(!rig.present("New: a folder, a text document, or a kind of file your apps make (a Word document, a zip…)"));
+    let mut chosen = [file(storage, "a.txt", 1, 1)];
+    chosen[0].attrs |= attr::ON_DEVICE;
+    let tools = labels(&menus::tools_menu(&f, &chosen, Fold::Open, false));
+    assert_eq!(tools, ["# Inspect", "Moved and deleted: where did a file go?"]);
 }
 
 #[gpui_kit::test]
@@ -827,7 +857,7 @@ fn the_tile_size_menu_sets_the_size_and_shows_the_grid(cx: &mut TestAppContext) 
     let mut rig = open(cx, false, WIDE);
     rig.go("C:\\Work");
     // The arrow is the grid's: the list has none.
-    assert!(!rig.present("Tile size: Medium (Ctrl+wheel, Ctrl+= and Ctrl+- in the grid)"));
+    assert!(!rig.present("Tile size: Medium (Ctrl+wheel, Ctrl+= and Ctrl+-)"));
     rig.click("view-grid");
     rig.click("tile-sizes");
     assert!(rig.bar.read_with(&rig.cx, |bar, _| bar.menu_open()));
@@ -861,6 +891,13 @@ fn the_tile_size_menu_sets_the_size_and_shows_the_grid(cx: &mut TestAppContext) 
     let f = rig.facts();
     assert_eq!(f.tile_size, TileSize::Large);
     assert_eq!(f.view, Some(ViewMode::Grid));
+    // Photos have sizes too, and stay photos.
+    rig.click("view-photos");
+    rig.click("tile-sizes");
+    rig.press("enter");
+    rig.settle();
+    let f = rig.facts();
+    assert_eq!((f.tile_size, f.view), (TileSize::XLarge, Some(ViewMode::Photos)));
     testing::set_rtl(false);
 }
 
@@ -879,6 +916,7 @@ fn a_size_that_would_look_the_same_is_no_larger_tiles(cx: &mut TestAppContext) {
             rem: 16.,
             scale: 1.,
             names: true,
+            photos: false,
         };
         e.set_grid_room(0, room);
         e.set_tile_size(TileSize::XLarge, None, cx);
@@ -1015,7 +1053,7 @@ fn the_tools_menu_speaks_of_the_selection_and_offers_its_tools_on_one_file() {
     assert_eq!(
         entry(&nodes, "Share the selection…").run,
         Run::Ask(MenuEvent::Share {
-            paths: vec![into_text(one.path.clone())]
+            paths: [into_text(one.path.clone())].into()
         })
     );
     // Two items: they are shared together (one path checks are for one thing).
@@ -1024,7 +1062,7 @@ fn the_tools_menu_speaks_of_the_selection_and_offers_its_tools_on_one_file() {
     assert_eq!(
         entry(&nodes, "Share the selection…").run,
         Run::Ask(MenuEvent::Share {
-            paths: vec![into_text(one.path), into_text(two[1].path.clone())]
+            paths: [into_text(one.path), into_text(two[1].path.clone())].into()
         })
     );
 }
@@ -1152,6 +1190,7 @@ fn the_view_menu_has_the_toggles_and_the_views_only_when_the_bar_is_that_narrow(
         [
             "List",
             "Grid, with thumbnails",
+            "Photos",
             "Columns",
             "-",
             "Show hidden items",
@@ -1379,7 +1418,7 @@ fn what_each_fold_hides(cx: &mut TestAppContext) {
     let toggles = ["hidden", "flat", "compare-panes"];
     let panes = ["preview", "dual", "palette"];
     let disk = ["disk-usage", "folder-sizes"];
-    let views = ["view-list", "view-grid", "view-columns"];
+    let views = ["view-list", "view-grid", "view-photos", "view-columns"];
     let edits = ["cut", "copy", "paste", "rename", "delete"];
     let (new, tools) = (rig.wide("new-folder"), rig.wide("tools"));
     for (fold, width) in rig.widths_of_the_folds() {
@@ -1413,8 +1452,8 @@ fn what_each_fold_hides(cx: &mut TestAppContext) {
         ["Command palette", "-", "Disk usage", "Folder sizes", "-"]
     );
     assert_eq!(
-        &rig.rows_of("view-menu")[..4],
-        ["List", "Grid, with thumbnails", "Columns", "-"]
+        &rig.rows_of("view-menu")[..5],
+        ["List", "Grid, with thumbnails", "Photos", "Columns", "-"]
     );
     assert!(rig.present("View: list or grid, hidden items, preview pane, dual pane, compare panes"));
     assert!(rig.present("Cut, copy, paste, rename, delete"));
@@ -1442,6 +1481,7 @@ fn only_the_pictures_everybody_knows_stand_without_a_word(cx: &mut TestAppContex
         "Delete (Del) · Shift+Del deletes permanently",
         "List (Ctrl+Shift+6)",
         "Grid, with thumbnails (Ctrl+Shift+2)",
+        "Photos: pictures and videos side by side, each in its own shape (Ctrl+Shift+1)",
         "More",
         "Cut, copy, paste, rename, delete",
     ];
@@ -1678,6 +1718,7 @@ fn the_tooltips_name_the_keys_the_bindings_table_gives_each_action() {
         &actions::ComparePanes,
         &actions::ListView,
         &actions::GridView,
+        &actions::PhotosView,
         &actions::GridLarger,
         &actions::GridSmaller,
         &actions::GridReset,
@@ -2504,11 +2545,11 @@ fn the_views_stay_where_there_is_room_for_them_whichever_is_chosen(cx: &mut Test
     let _guard = testing::lock();
     let mut rig = open(cx, false, WIDE);
     rig.go("C:\\Work");
-    let views = ["view-list", "view-grid", "view-columns"];
+    let views = ["view-list", "view-grid", "view-photos", "view-columns"];
     let widths = rig.widths_of_the_folds();
     let (_, least) = *widths.iter().find(|(fold, _)| *fold == Fold::Disk).expect("it folds");
     rig.width(least);
-    for id in ["view-grid", "view-columns", "view-list", "view-grid"] {
+    for id in ["view-grid", "view-columns", "view-list", "view-photos"] {
         rig.click(id);
         assert_eq!(shown(&mut rig, &views), views, "after {id}");
     }
@@ -2544,9 +2585,49 @@ fn the_island_eases_to_a_new_width_and_snaps_while_the_window_is_resized() {
     // A window being resized does not slide the island behind it.
     assert_eq!(ease.step(Some(300.), 900., false, at(1600)), None);
     assert_eq!(ease.step(Some(350.), 900., false, at(1700)), None);
+    assert_eq!(ease.snaps_for(at(1700)), Some(Duration::from_millis(150)));
+    assert_eq!(ease.snaps_for(at(1850)), None);
     // Content not painted yet: what was shown is held.
     let held = ease.step(None, 900., false, at(2500));
     assert_eq!(held, Some(350.));
+}
+
+#[gpui_kit::test]
+fn the_island_is_held_at_its_width_once_a_resize_is_over_with_no_frame_from_elsewhere(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = open(cx, false, WIDE);
+    rig.cx.update(|_, cx| cx.set_reduce_motion(false));
+    let draw = |rig: &mut Rig| {
+        rig.cx.update(TestWindowExt::render_frame);
+        rig.cx.run_until_parked();
+    };
+    let state = |rig: &Rig| {
+        rig.bar
+            .read_with(&rig.cx, |bar, _| (bar.was_pinned, bar.settling.is_some()))
+    };
+    // The dock's width changes (it is in the future, so that a slow test has not left it behind): the island is left to
+    // its content, and the bar waits for the resize to be over.
+    rig.bar.update(&mut rig.cx, |bar, cx| {
+        bar.ease.dock_moved = Some(Instant::now() + Duration::from_secs(3600));
+        cx.notify();
+    });
+    draw(&mut rig);
+    assert_eq!(state(&rig), (false, true));
+    // It is over. No pointer moves and nothing else draws: the bar asks for the frame that holds the island again.
+    let asked = Rc::new(Cell::new(0));
+    let _watch = rig.cx.update(|_, cx| {
+        let asked = asked.clone();
+        cx.observe(&rig.bar, move |_, _| asked.set(asked.get() + 1))
+    });
+    rig.bar.update(&mut rig.cx, |bar, _| {
+        bar.ease.dock_moved = Instant::now().checked_sub(RESIZING);
+    });
+    rig.cx.executor().advance_clock(RESIZING);
+    rig.cx.run_until_parked();
+    assert_eq!(asked.get(), 1);
+    draw(&mut rig);
+    assert_eq!(state(&rig), (true, false));
+    rig.cx.update(|_, cx| cx.set_reduce_motion(true));
 }
 
 #[gpui_kit::test]

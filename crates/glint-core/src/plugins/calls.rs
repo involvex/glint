@@ -15,6 +15,7 @@ use glint_model::plugins::ask::Item;
 use glint_model::plugins::value::Value;
 use glint_model::plugins::wire::Failure;
 use glint_model::plugins::{Agreed, Mark, Plugin};
+use glint_win::process::{is_admin, is_always_admin};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::fs;
@@ -76,8 +77,8 @@ pub async fn question(id: String, agreed: Option<Agreed>) -> Result<Option<Box<Q
 ///
 /// # Errors
 ///
-/// When Glint runs as administrator, the plugin or this part of it is gone, its files can't be read or are too many, or it
-/// can't be started.
+/// When Glint was started as administrator, the plugin or this part of it is gone, its files can't be read or are too
+/// many, or it can't be started.
 pub async fn open(
     id: String,
     (shows, label): (Shows, String),
@@ -355,7 +356,9 @@ pub(super) fn allowed<T>(
     find: impl FnOnce(&Plugin) -> Option<T>,
     is_code: impl FnOnce(&T) -> bool,
 ) -> Result<Result<Ready<T>, Box<Question>>, Error> {
-    if glint_win::process::is_admin() {
+    // Where all programs of the person are administrators, what a plugin starts gets less (`ordinary`). From a Glint that
+    // was started as one beside others that aren't, it could get those rights back.
+    if is_admin() && !is_always_admin() {
         return Err(Error::Administrator);
     }
     ready(&folder()?, id, agreed, find, |what| is_code(what) && !engine::is_here())
@@ -369,7 +372,8 @@ pub(super) fn allowed<T>(
 fn code_of<T>(id: String, ready: &Ready<T>) -> Result<(running::Engine, running::Code), Error> {
     let main = ready.plugin.main.as_deref().ok_or(Error::NotRead)?;
     let engine = engine::for_code(&id, &ready.folder, main)?;
-    let own = vec![PathResolver.app_data_dir()?, PathResolver.app_local_data_dir()?];
+    let mut own = vec![PathResolver.app_data_dir()?, PathResolver.app_local_data_dir()?];
+    own.extend(crate::data_folder::usual_folders());
     let agents = agents::About {
         name: ready.plugin.name.clone(),
         kept: offered_by(&id)?,

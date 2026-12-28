@@ -35,9 +35,9 @@ pub use error::{Error, WindowsError};
 pub(crate) use file_op::inner::same_volume;
 pub use file_op::{Back, Confirmation, Deleting, Done, FileOp, Mover, Performed, file_op};
 pub(crate) use file_op::{recycle, transfer};
-pub(crate) use imp::find_program;
 pub use imp::in_sta;
 pub use imp::pictures::{Decoded, decoded, decoded_size};
+pub(crate) use imp::{find_program, in_front, shell_item};
 pub use restore::Taken;
 
 pub(crate) fn owner(window: &Window) -> isize {
@@ -121,15 +121,14 @@ pub(crate) async fn reach(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, Error> {
 /// When Windows can't open the file, or the task fails.
 pub async fn open_item(window: Window, path: PathBuf) -> Result<Option<PathBuf>, Error> {
     let owner = owner(&window);
-    spawn_blocking(move || {
-        let path = if crate::phones::is_phone(&into_text(&path)) {
-            crate::phones::copy_to_temp(&path)?
-        } else {
-            path
-        };
-        imp::open_item(owner, path)
-    })
-    .await?
+    spawn_blocking(move || imp::open_item(owner, path)).await?
+}
+
+/// Brings the open window of the program at `file`, or of the one it is a shortcut to, to the front, as a click on the
+/// program's button on the taskbar does. False when there is none, or it can't come: the program is to be started then.
+pub async fn show_running(file: PathBuf) -> bool {
+    let shown = spawn_blocking(move || in_sta(move || imp::show_running(&file))).await;
+    matches!(shown, Ok(Ok(true)))
 }
 
 /// Windows' "Open with" app picker.
@@ -139,15 +138,7 @@ pub async fn open_item(window: Window, path: PathBuf) -> Result<Option<PathBuf>,
 /// When the picker can't be shown, or the task fails.
 pub async fn open_with(window: Window, path: PathBuf) -> Result<(), Error> {
     let owner = owner(&window);
-    spawn_blocking(move || {
-        let path = if crate::phones::is_phone(&into_text(&path)) {
-            crate::phones::copy_to_temp(&path)?
-        } else {
-            path
-        };
-        imp::open_with(owner, path)
-    })
-    .await?
+    spawn_blocking(move || imp::open_with(owner, path)).await?
 }
 
 /// Runs a program or script as administrator, as File Explorer's "Run as administrator" does: Windows

@@ -12,8 +12,6 @@ use glint_model::paths::KnownId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootKind {
     Drive(DriveKind),
-    /// A phone or camera Windows lists under This PC.
-    Portable,
     Known(KnownId),
     Recent,
     Gallery,
@@ -62,11 +60,6 @@ pub(crate) fn roots(explorer: &Explorer, cx: &App) -> Vec<Root> {
             RootKind::Drive(drive.kind),
         )
     });
-    let phones = explorer.phones().iter().map(|phone| {
-        let mut root = Root::new(phone.name.clone(), Location::parse(&phone.path), RootKind::Portable);
-        root.free = (phone.total > 0).then_some(phone.free);
-        root
-    });
     let known = explorer.known_folders().iter().map(|folder| {
         let name = i18n::translate(folder.name).to_string();
         Root::new(name, Location::from_path(&folder.path), RootKind::Known(folder.id))
@@ -85,5 +78,5 @@ pub(crate) fn roots(explorer: &Explorer, cx: &App) -> Vec<Root> {
         .iter()
         .map(|remote| Root::new(remote.name.clone(), Location::parse(&remote.endpoint), RootKind::Share));
     let places = places.into_iter().chain(pages).chain(shares);
-    drives.chain(phones).chain(known).chain(places).collect()
+    drives.chain(known).chain(places).collect()
 }

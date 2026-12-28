@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 pub use super::errors::FindError;
 /// Why a search inside files couldn't start ([`InsideFailure::Start`]).
 pub use super::errors::InsideError;
-pub use glint_core::phones::Phone;
 pub use glint_model::paths::KnownId;
 pub use glint_model::store::ViewMode;
 
@@ -88,13 +87,15 @@ pub struct KnownFolder {
 }
 
 /// A drive (or WSL distribution) and what kind of volume it is, as core's `list_drives` reports them.
-pub use glint_core::fsx::{Drive, DriveKind};
+pub use glint_core::fsx::{Drive, DriveKind, Late};
 
-/// "Local Disk (C:)", like Explorer, or "Ubuntu (WSL)" for WSL2 distributions. What a drive with no label is called is
-/// in the interface's language.
+/// "Local Disk (C:)", like Explorer, "Ubuntu (WSL)" for WSL2 distributions, or a phone's name alone. What a drive with no
+/// label is called is in the interface's language.
 #[must_use]
 pub fn drive_name(drive: &Drive) -> String {
     let label = match drive.kind {
+        // It has no letter, and its path says no more than its name.
+        DriveKind::Device => return drive.label.clone(),
         _ if !drive.label.is_empty() => drive.label.clone().into(),
         DriveKind::Fixed => crate::t!("Local Disk"),
         DriveKind::Removable => crate::t!("USB Drive"),
@@ -129,11 +130,8 @@ pub fn tab_name(location: &Location, drives: &[Drive]) -> String {
         Location::Place(Place::Recent) => return crate::t!("Recent").to_string(),
         Location::Place(Place::Gallery) => return crate::t!("Gallery").to_string(),
         Location::Place(Place::Plugin(place)) => return place.label().to_string(),
-        Location::Disk(_) | Location::Archive { .. } | Location::Shell(_) => {}
-    }
-    // A phone and the folders on it are named as File Explorer names them.
-    if location.is_shell() {
-        return location.base_name().into_owned();
+        Location::Device(_) => return location.base_name().into_owned(),
+        Location::Disk(_) | Location::Archive { .. } => {}
     }
     // The rules for shadow copies are text, and a root no drive has is named by its path.
     let path = location.text();
@@ -176,12 +174,10 @@ impl Listed {
             Engine::Archive(archive.format)
         } else if self.from_index {
             Engine::Index
-        } else if self.path.is_shell()
-            || matches!(
-                self.path,
-                Location::Place(Place::RecycleBin | Place::Recent | Place::Gallery)
-            )
-        {
+        } else if matches!(
+            self.path,
+            Location::Place(Place::RecycleBin | Place::Recent | Place::Gallery)
+        ) {
             Engine::Place
         } else {
             Engine::Disk
@@ -511,6 +507,16 @@ pub enum Notice {
         /// The server, as its address names it.
         server: String,
     },
+    /// Only what is in the storages of a phone can be changed.
+    StoragesOf {
+        /// The phone, camera or player, by its name.
+        device: String,
+    },
+    /// `Not possible on {device}`: what a disk takes and a phone doesn't, such as a link or an archive.
+    NotOnDevice {
+        /// The phone, camera or player, by its name.
+        device: String,
+    },
     /// `Couldn't open “{name}”` for a file that wouldn't open.
     CouldNotOpenFile {
         /// The file that wouldn't open.
@@ -591,6 +597,9 @@ pub enum ExplorerEvent {
     /// Views that list folders by themselves are to list them again: Glint did something to files, or F5 was pressed.
     /// Windows tells of what changed too, but later, and on a USB stick not at all.
     ListAgain,
+    /// Glint forgot the passwords of these archives. What a view made of one of them, or of something in it, was made with
+    /// its password, and is to be made again.
+    Locked(Vec<String>),
     /// A tab's rows (sorted, filtered, grouped) were rebuilt: a new listing, a new sort, a setting.
     RowsChanged(TabId),
     /// A tab's selection, focus or anchor changed.

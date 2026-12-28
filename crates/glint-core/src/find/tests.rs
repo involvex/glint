@@ -20,7 +20,7 @@ fn options() -> FindOptions {
 }
 
 #[test]
-fn builds_fixed_string_and_glob_queries() {
+fn builds_fixed_string_and_wildcard_queries() {
     let roots = vec![r"C:\Users".to_string()];
     let args = fd_args("budget 2026", &roots, &options()).unwrap().unwrap();
     assert!(args.contains(&"--fixed-strings".into()));
@@ -30,21 +30,21 @@ fn builds_fixed_string_and_glob_queries() {
     assert!(args.ends_with(&["--and=2026".into(), "--".into(), "budget".into(), r"C:\Users".into()]));
 
     let args = fd_args("*.pdf -draft", &roots, &options()).unwrap().unwrap();
-    assert!(args.contains(&"--glob".into()));
-    assert!(args.ends_with(&["--and=*-draft*".into(), "--".into(), "*.pdf".into(), r"C:\Users".into()]));
+    assert!(!args.contains(&"--glob".into()) && !args.contains(&"--fixed-strings".into()));
+    assert!(args.ends_with(&[
+        r"--and=(?:\-draft)".into(),
+        "--".into(),
+        r"^.*\.pdf$".into(),
+        r"C:\Users".into()
+    ]));
     assert!(matches!(fd_args("  ", &roots, &options()), Err(Error::NoQuery)));
 
     let args = fd_args("ext:pdf size:>1kb dm:7d", &roots, &options()).unwrap().unwrap();
-    for flag in [
-        "--glob",
-        "--extension=pdf",
-        "--size=+1025b",
-        "--changed-within=604800s",
-        "--type=file",
-    ] {
+    for flag in ["--size=+1025b", "--changed-within=604800s", "--type=file"] {
         assert!(args.contains(&flag.into()), "{flag}");
     }
-    assert!(args.ends_with(&["--".into(), "*".into(), r"C:\Users".into()]));
+    assert!(!args.contains(&"--glob".into()) && !args.contains(&"--fixed-strings".into()));
+    assert!(args.ends_with(&["--".into(), r"\.(?:pdf)$".into(), r"C:\Users".into()]));
     assert!(
         fd_args("report folder: dm:>1y", &roots, &options())
             .unwrap()
@@ -68,10 +68,10 @@ fn builds_fixed_string_and_glob_queries() {
             && !args.contains(&"--fixed-strings".into())
     );
     assert!(args.ends_with(&[
-        r"--and=util[^\\/]*$".into(),
+        r"--and=ut[iıİ]\x{307}*l[^\\/]*$".into(),
         r"--and=(?:^|[\\/])[^\\/]*\.ts$".into(),
         "--".into(),
-        r"src\\lib".into(),
+        r"src\\l[iıİ]\x{307}*b".into(),
         r"C:\Users".into()
     ]));
     assert!(
@@ -750,6 +750,18 @@ fn the_ledgers_lines_under_a_searched_folder_that_pass_are_added_once_and_one_ou
     );
     let mut nowhere = LedgerReach::new(&[r"Z:\nowhere".to_string()], true, &[]);
     assert!(marked.ledger_adds(&mut nowhere, &[], &seen).is_empty());
+}
+
+/// An i in the ledger's names and folders is found with or without its dot, as the index finds one.
+#[test]
+fn the_ledgers_lines_are_found_by_an_i_with_or_without_its_dot() {
+    let (wanted, _) = Wanted::parse(&["label:red".to_string()]);
+    let marked = MarkedBy::with(wanted, vec![line(r"Z:\İzmir.zip\IŞIK.txt", "Red")]);
+    for query in ["ışık", "IŞIK", r"izmir.zip\ışık", r"İZMİR.zip\", "path:ızmir"] {
+        let mut reach = LedgerReach::new(&[r"Z:\".to_string()], true, &[]);
+        let found = marked.ledger_adds(&mut reach, &[query.to_string()], &HashSet::new());
+        assert_eq!(found.len(), 1, "{query}");
+    }
 }
 
 /// A search adds the ledger's items as fd and the index find theirs: one in a hidden or excluded folder stays out

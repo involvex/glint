@@ -5,9 +5,10 @@ use super::files::{
     custom_commands, goes_elsewhere, inspect_and_clean, keywords, marks, marks_files, share_and_files,
     to_the_other_pane, tools,
 };
-use super::{Change, Closed, Command, Inputs, Kind, Listing, Preview, Run, SEND_TO_FOLDER, WorkspaceDo, shortcut_of};
+use super::{Change, Closed, Command, Inputs, Kind, Listing, Preview, Run, SEND_TO_FOLDER, WorkspaceDo};
 use crate::actions;
-use crate::components::menus::kinds::{can_rotate, on_a_drive, shared_by};
+use crate::components::keyed::keys_of;
+use crate::components::menus::kinds::{can_rotate, kept_by, on_a_drive};
 use crate::components::menus::{MenuEvent, reselect_label};
 use crate::components::plugin_pages::ways;
 use crate::components::style::is_studio_in;
@@ -15,7 +16,7 @@ use crate::explorer::{QuarterTurn, is_disk_image};
 use crate::kit::prelude::*;
 use crate::{i18n, notices, t};
 use glint_model::aware::Algo;
-use glint_model::entries::{SortKey, is_closed};
+use glint_model::entries::{FoldersAt, SortKey, is_closed};
 use glint_model::format::format_date_shared;
 use glint_model::grid::{TILE_SIZES, TileSize};
 use glint_model::groups::{GROUP_BYS, GroupBy};
@@ -24,6 +25,7 @@ use glint_model::num::nearest_f64;
 use glint_model::paths::into_text;
 use glint_model::store::{PreviewPlace, Theme};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Shape {
@@ -33,18 +35,20 @@ pub(super) enum Shape {
     List,
     /// As the grid.
     Grid,
+    /// As photos, each in its own shape.
+    Photos,
     /// In columns.
     Columns,
     /// The disk usage map or Time Machine stands in the files' place: each view leads back to them.
     Covered,
 }
 
-/// Get access, Find, the Recycle Bin's selection, folder sizes, the list or grid, disk usage and Time Machine.
+/// Get access, Find, the Recycle Bin's selection, folder sizes, the views, disk usage and Time Machine.
 pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: &mut impl FnMut(bool, Command)) {
     use IconName as I;
     let bin = place.bin;
-    // What is measured or gone through is a folder on a disk, not a server's list of shares.
-    let on_disk = place.in_folder && !inputs.listing.finding && !place.shares.listed;
+    // What is measured or gone through is a folder on a disk, not a server's list of shares, nor a phone's.
+    let on_disk = place.in_folder && !inputs.listing.finding && !place.shares.listed && !inputs.path.is_on_device();
     if let Some(tab) = inputs.tab {
         push(
             inputs.closed.can_get_access,
@@ -76,7 +80,7 @@ pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: 
             t!("Restore the selection where it was deleted from"),
             I::RotateCcw,
             MenuEvent::Restore {
-                paths: inputs.selected.clone(),
+                paths: inputs.selected.as_slice().into(),
             },
         ),
     );
@@ -95,21 +99,7 @@ pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: 
             MenuEvent::FolderSizes,
         ),
     );
-    push(
-        matches!(shape, Shape::Grid | Shape::Columns | Shape::Covered),
-        Command::action("view-list", t!("Show as a list"), I::List, || {
-            Box::new(actions::ListView)
-        }),
-    );
-    push(
-        matches!(shape, Shape::List | Shape::Columns | Shape::Covered),
-        Command::action(
-            "view-grid",
-            t!("Show as a grid, with thumbnails"),
-            I::LayoutGrid,
-            || Box::new(actions::GridView),
-        ),
-    );
+    view_rows(shape, push);
     push(
         // The columns of a search and of the Recycle Bin are always the same.
         shape == Shape::List && !inputs.listing.finding && !bin,
@@ -120,7 +110,7 @@ pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: 
             || Box::new(actions::ChooseColumns),
         ),
     );
-    sort_rows(shape, push);
+    sort_rows(inputs, shape, push);
     push(
         on_disk && !inputs.listing.in_archive,
         Command::action(
@@ -142,11 +132,40 @@ pub(super) fn find_and_view(inputs: &Inputs, place: &Place, shape: Shape, push: 
     );
 }
 
-/// The columns view, the sort keys and the order, where a tab lists something.
-fn sort_rows(shape: Shape, push: &mut impl FnMut(bool, Command)) {
+/// The list, the grid and the photos, where a tab lists something: the ones that it isn't shown as.
+fn view_rows(shape: Shape, push: &mut impl FnMut(bool, Command)) {
     use IconName as I;
     push(
-        matches!(shape, Shape::List | Shape::Grid | Shape::Covered),
+        !matches!(shape, Shape::ListOnly | Shape::List),
+        Command::action("view-list", t!("Show as a list"), I::List, || {
+            Box::new(actions::ListView)
+        }),
+    );
+    push(
+        !matches!(shape, Shape::ListOnly | Shape::Grid),
+        Command::action(
+            "view-grid",
+            t!("Show as a grid, with thumbnails"),
+            I::LayoutGrid,
+            || Box::new(actions::GridView),
+        ),
+    );
+    push(
+        !matches!(shape, Shape::ListOnly | Shape::Photos),
+        Command::action(
+            "view-photos",
+            t!("Show as photos, each picture and video in its own shape"),
+            I::LayoutTemplate,
+            || Box::new(actions::PhotosView),
+        ),
+    );
+}
+
+/// The columns view, the sort keys, the order and the place of the folders, where a tab lists something.
+fn sort_rows(inputs: &Inputs, shape: Shape, push: &mut impl FnMut(bool, Command)) {
+    use IconName as I;
+    push(
+        !matches!(shape, Shape::ListOnly | Shape::Columns),
         Command::action("view-columns", t!("Show in columns"), I::Columns3, || {
             Box::new(actions::ColumnsView)
         }),
@@ -177,6 +196,16 @@ fn sort_rows(shape: Shape, push: &mut impl FnMut(bool, Command)) {
             Command::change(id, label, icon, Change::SortOrder(desc)),
         );
     }
+    let Some(now) = inputs.view.folders_at else { return };
+    for (id, label, at) in [
+        ("folders-first", t!("Sort folders first"), FoldersAt::First),
+        ("files-first", t!("Sort files first"), FoldersAt::Last),
+        ("folders-among", t!("Sort folders and files together"), FoldersAt::Among),
+    ] {
+        let mut command = Command::change(id, label, I::ArrowUpDown, Change::FoldersAt(at));
+        command.search_only = true;
+        push(shape != Shape::ListOnly && at != now, command);
+    }
 }
 
 /// Zoom, and each tile size (found once something is typed).
@@ -206,7 +235,7 @@ pub(super) fn tile_commands(inputs: &Inputs, can_grid: bool, grid: bool, push: &
             );
             command.search_only = true;
             if grid && spec.size == TileSize::Medium {
-                command.shortcut = Some("Ctrl+0".into());
+                command.shortcut = keys_of(&actions::GridReset);
             }
             push(true, command);
         }
@@ -313,7 +342,7 @@ pub(super) fn places_and_windows(inputs: &Inputs, bin: bool, push: &mut impl FnM
             run,
         );
         command.detail = Some(path.clone().into());
-        command.shortcut = shortcut_of(|| Box::new(actions::GoToCopied));
+        command.shortcut = keys_of(&actions::GoToCopied);
         push(true, command);
     }
     push(
@@ -375,7 +404,7 @@ pub(super) fn places_and_windows(inputs: &Inputs, bin: bool, push: &mut impl FnM
                 folder: inputs.path.clone(),
             },
         );
-        command.shortcut = shortcut_of(|| Box::new(actions::NewWindow));
+        command.shortcut = keys_of(&actions::NewWindow);
         command
     });
 }
@@ -623,7 +652,7 @@ fn item_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Com
     if place.bin {
         return;
     }
-    let turnable: Vec<PathBuf> = inputs
+    let turnable: Arc<[PathBuf]> = inputs
         .chosen_entries
         .iter()
         .filter(|e| can_rotate(e))
@@ -658,7 +687,7 @@ fn item_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Com
     }
     if let [one] = inputs.chosen_entries.as_slice() {
         push(
-            is_disk_image(one) && !inputs.listing.in_archive && !place.closed_items,
+            is_disk_image(one) && inputs.is_on_disk() && !place.closed_items,
             menu(
                 "mount",
                 t!("Mount"),
@@ -667,7 +696,7 @@ fn item_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Com
             ),
         );
         push(
-            !one.dir && !inputs.listing.in_archive && !place.closed_items && Algo::of_sums_file(&one.name).is_some(),
+            !one.dir && inputs.is_on_disk() && !place.closed_items && Algo::of_sums_file(&one.name).is_some(),
             menu(
                 "check-sums",
                 t!("Check files in this folder"),
@@ -746,8 +775,9 @@ fn selection_commands(inputs: &Inputs, place: &Place, makes: bool, push: &mut im
         Command::action("rename", t!("Rename"), I::PenLine, || Box::new(actions::Rename)),
     );
     push(
-        // Several items are renamed wherever they are listed, and a folder's own items in the folder.
-        makes || change && several,
+        // Several items are renamed wherever they are listed, and a folder's own items in the folder. On a phone each is
+        // by itself.
+        (makes || change && several) && !inputs.path.is_on_device(),
         Command::action(
             "batch-rename",
             // What `Explorer::batch_rename` opens with: the selection when it is several items, else the folder's.
@@ -779,6 +809,8 @@ pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMu
     use IconName as I;
     // Things can be made in the folder shown.
     let makes = place.writable() && !inputs.listing.finding && !place.shut();
+    // Windows' templates and the copy queue write to a disk.
+    let writes = makes && !inputs.path.is_on_device();
     let mut pins = inputs.pinned.iter().chain(&inputs.pinned_files);
     let pinned = pins.any(|pin| *pin == inputs.path);
     push(
@@ -803,7 +835,7 @@ pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMu
         }),
     );
     push(
-        makes,
+        writes,
         menu(
             "new-file",
             t!("New text document"),
@@ -813,7 +845,7 @@ pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMu
     );
     for (ext, name) in &inputs.new_kinds {
         push(
-            makes,
+            writes,
             menu(
                 &format!("new-{ext}"),
                 t!("New {kind}", kind = name),
@@ -827,7 +859,7 @@ pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMu
         Command::action("paste", t!("Paste"), I::ClipboardPaste, || Box::new(actions::Paste)),
     );
     push(
-        makes,
+        writes,
         Command::new(
             "paste-queued",
             t!("Paste with the copy queue: pause, resume, and each copy checked"),
@@ -862,7 +894,7 @@ fn basket_rows(inputs: &Inputs, writable: bool, place: &Place, push: &mut impl F
             paths: inputs.selected.iter().map(into_text).collect(),
         }),
     );
-    add.shortcut = shortcut_of(|| Box::new(actions::AddToBasket));
+    add.shortcut = keys_of(&actions::AddToBasket);
     push(inputs.selection.chosen && !inputs.listing.in_archive, add);
     // Its drawer calls these "Zip" or "Move here". Here they stand among the selection's own commands, so each says that
     // it is the basket's.
@@ -925,7 +957,11 @@ pub(super) fn basket_and_properties(
     use IconName as I;
     basket_rows(inputs, writable, place, push);
     push(
-        writable && !inputs.listing.finding && !inputs.closed.shut && inputs.files_on_clipboard,
+        writable
+            && !inputs.listing.finding
+            && !inputs.closed.shut
+            && inputs.files_on_clipboard
+            && !inputs.path.is_on_device(),
         Command::new(
             "paste-as-link",
             t!("Paste as link: a junction, hardlink or shortcut to what was copied"),
@@ -1168,7 +1204,7 @@ pub(super) struct Place {
     pub(super) in_folder: bool,
     /// Something in the selection is in a closed folder.
     pub(super) closed_items: bool,
-    /// Whether the folder, or the selection, is a server's to change.
+    /// Whether the folder, or the selection, is a server's to change, or a phone's.
     pub(super) shares: Shares,
     /// What the tab lists.
     pub(super) listing: Listing,
@@ -1190,8 +1226,8 @@ impl Place {
             in_folder: inputs.path.is_folder_path(),
             closed_items: inputs.chosen_entries.iter().any(is_closed),
             shares: Shares {
-                listed: inputs.path.server().is_some(),
-                chosen: inputs.chosen_entries.iter().any(|e| shared_by(e).is_some()),
+                listed: inputs.path.keeper().is_some(),
+                chosen: inputs.chosen_entries.iter().any(|e| kept_by(e).is_some()),
             },
             listing: inputs.listing,
             closed: inputs.closed,
@@ -1199,7 +1235,8 @@ impl Place {
         }
     }
 
-    /// A folder where things can be made and changed: on disk, not inside an archive, nor a server's list of shares.
+    /// A folder where things can be made and changed: not inside an archive, nor a server's list of shares or a phone's of
+    /// its storages.
     pub(super) fn writable(&self) -> bool {
         self.in_folder && !self.listing.in_archive && !self.shares.listed
     }

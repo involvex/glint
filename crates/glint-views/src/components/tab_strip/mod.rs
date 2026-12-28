@@ -14,11 +14,12 @@
 //! `drop_taken`.
 
 use crate::components::cursor::{asks_for_menu, menu_under};
-use crate::components::file_grid::{SmallFolders, labeled_folder};
+use crate::components::file_grid::{SmallFolders, folder_at, given_icon};
 use crate::components::held_files::SPRING_DELAY;
+use crate::components::keyed::keys_of;
 use crate::components::menus::{Entry, Node};
-use crate::components::mosaic::Carried;
 use crate::components::mosaic::miniature::as_icon;
+use crate::components::mosaic::{Carried, MosaicHand};
 use crate::components::pane_head::SheetTop;
 use crate::components::peek_card::PeekHost;
 use crate::components::places::KnownPlace;
@@ -141,10 +142,16 @@ pub(crate) enum Glyph {
 }
 
 impl Glyph {
-    /// The tab's picture: a folder, or the place's sculpted emblem (waking into its place's color when `active`).
-    pub(crate) fn picture(self, across: Pixels, active: bool, cx: &App) -> Div {
+    /// The picture of a tab on `place`: a folder, or the place's sculpted emblem (waking into its place's color when
+    /// `active`). A folder that was given an icon in Windows has that.
+    pub(crate) fn picture(self, place: Option<&Location>, across: Pixels, active: bool, cx: &App) -> Div {
         use crate::art::{Emblem, emblem, is_system_drive};
         use theme::Place;
+        if matches!(self, Glyph::Folder | Glyph::Known(_))
+            && let Some(icon) = place.and_then(|place| given_icon(place, across, cx))
+        {
+            return icon;
+        }
         let (mark, tone, lit) = match self {
             Glyph::Folder => return crate::art::folder(across, theme::folder_tone(cx), None, cx),
             Glyph::Archive => return crate::art::kind(kind_of_name("a.zip"), across, cx),
@@ -172,6 +179,7 @@ impl Glyph {
                         nearly_full,
                     },
                     DriveKind::Removable => Emblem::Removable { nearly_full },
+                    DriveKind::Device => Emblem::Phone { nearly_full },
                     DriveKind::Network => Emblem::Network,
                     DriveKind::Cdrom => Emblem::Disc,
                     DriveKind::Wsl => Emblem::Wsl,
@@ -199,12 +207,27 @@ struct Group {
     active: TabId,
 }
 
-/// A tab's picture: its folders in small when it has several, else what `glyph` is.
-fn picture_of(glyph: Glyph, label: Option<Hsla>, group: Option<&Group>, across: Pixels, active: bool, cx: &App) -> Div {
-    match group {
-        Some(group) => as_icon(&group.laid, Some(group.active), across, active, cx),
-        None if label.is_some() => labeled_folder(label, &[], across, cx),
-        None => glyph.picture(across, active, cx),
+/// What a tab's picture is drawn from.
+#[derive(Clone, Debug)]
+struct Pictured {
+    glyph: Glyph,
+    /// Its folder, when it is on one: not for a search or a place that is no folder (This PC, the Recycle Bin, Recent, the
+    /// Gallery). The tab has a peek card about it.
+    folder: Option<Location>,
+    /// The color of its folder's label.
+    label: Option<Hsla>,
+    /// Its folders, when it has several.
+    group: Option<Group>,
+}
+
+impl Pictured {
+    /// The tab's picture: its folders in small when it has several, else its folder or what its glyph is.
+    fn drawn(&self, across: Pixels, active: bool, cx: &App) -> Div {
+        match (&self.group, &self.folder, self.label) {
+            (Some(group), ..) => as_icon(&group.laid, Some(group.active), across, active, cx),
+            (None, Some(folder), Some(_)) => folder_at(folder, self.label, across, cx),
+            (None, folder, _) => self.glyph.picture(folder.as_ref(), across, active, cx),
+        }
     }
 }
 
@@ -217,19 +240,12 @@ struct TabData {
     shown: SharedString,
     /// The tooltip: the path, or what the special place is.
     tooltip: SharedString,
-    glyph: Glyph,
-    /// The color of its folder's label.
-    label: Option<Hsla>,
-    /// Its folders, when it has several.
-    group: Option<Group>,
+    picture: Pictured,
     /// A loading folder or a running search: the icon pulses.
     busy: bool,
     /// The folder files dropped on the tab go into: not a search, an archive, a closed folder, This PC, Recent or the
     /// Gallery.
     drop_into: Option<PathBuf>,
-    /// The folder the tab's peek card is about, when it has one: a tab on a folder, not a search or a place that
-    /// is no folder (This PC, the Recycle Bin, Recent, the Gallery).
-    peek: Option<Location>,
 }
 
 /// A list of tabs as drawn.
@@ -295,6 +311,13 @@ pub(crate) fn glyph_at(explorer: &Explorer, location: &Location) -> Glyph {
                 Glyph::Folder
             }
         }
+        Location::Device(_) if !location.is_root() => Glyph::Folder,
+        // One that was unplugged is no drive any more.
+        Location::Device(_) => Glyph::Drive {
+            kind: DriveKind::Device,
+            letter: None,
+            nearly_full: false,
+        },
         Location::Disk(_) => {
             if let Some(known) = explorer
                 .known_folders()
@@ -316,7 +339,6 @@ pub(crate) fn glyph_at(explorer: &Explorer, location: &Location) -> Glyph {
                 }
             }
         }
-        Location::Shell(_) => Glyph::Folder,
     }
 }
 
@@ -364,15 +386,17 @@ fn group_data(explorer: &Explorer, lead: TabId, set: &TabSet, cx: &App) -> TabDa
         shown,
         name: name.into(),
         tooltip: paths.join("\n").into(),
-        glyph: Glyph::Folder,
-        label: None,
-        group: Some(Group {
-            laid: Rc::new(set.laid.clone()),
-            active: set.active,
-        }),
+        picture: Pictured {
+            glyph: Glyph::Folder,
+            folder: None,
+            label: None,
+            group: Some(Group {
+                laid: Rc::new(set.laid.clone()),
+                active: set.active,
+            }),
+        },
         busy: tabs.iter().any(|&tab| explorer.tab(tab).is_some_and(is_busy)),
         drop_into: None,
-        peek: None,
     }
 }
 
@@ -407,15 +431,24 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
         Some(query) => t!("Search results for “{query}” in {place}", query = query, place = place).to_string(),
         None => place,
     };
-    let glyph = glyph_of(explorer, tab);
+    let folder = tab.filter(|t| {
+        t.find.is_none()
+            && !t.location.is_page()
+            && !t.is_recycle_bin()
+            && !t.location.is_recent()
+            && !t.location.is_gallery()
+    });
     TabData {
         id,
         shown: isolate(name.clone()),
         name: name.into(),
         tooltip: tooltip.into(),
-        glyph,
-        label: None,
-        group: None,
+        picture: Pictured {
+            glyph: glyph_of(explorer, tab),
+            folder: folder.map(|t| t.location.clone()),
+            label: None,
+            group: None,
+        },
         busy: tab.is_some_and(is_busy),
         drop_into: tab
             .filter(|t| {
@@ -428,15 +461,6 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
                     && !t.location.is_gallery()
             })
             .map(|t| t.location.to_path_buf()),
-        peek: tab
-            .filter(|t| {
-                t.find.is_none()
-                    && !t.location.is_page()
-                    && !t.is_recycle_bin()
-                    && !t.location.is_recent()
-                    && !t.location.is_gallery()
-            })
-            .map(|t| t.location.clone()),
     }
 }
 
@@ -446,17 +470,13 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
 pub struct DraggedTab {
     pub id: TabId,
     name: SharedString,
-    glyph: Glyph,
-    label: Option<Hsla>,
-    group: Option<Group>,
+    picture: Pictured,
 }
 
 /// What follows the pointer while a tab is dragged: the tab's chip.
 struct DragChip {
     name: SharedString,
-    glyph: Glyph,
-    label: Option<Hsla>,
-    group: Option<Group>,
+    picture: Pictured,
 }
 
 /// The chip of the tab dragged last, which GPUI holds until that drag is over.
@@ -480,14 +500,7 @@ impl Render for DragChip {
             .rounded(theme::size::RADIUS_LG)
             .text_size(theme::size::SM)
             .floats(cx)
-            .child(picture_of(
-                self.glyph,
-                self.label,
-                self.group.as_ref(),
-                theme::rem_size(cx) * 1.125,
-                true,
-                cx,
-            ))
+            .child(self.picture.drawn(theme::rem_size(cx) * 1.125, true, cx))
             .child(div().min_w_0().truncate().child(isolate(self.name.clone())))
     }
 }
@@ -590,6 +603,8 @@ pub struct TabStrip {
     /// The places the shown folders are in.
     places: [KnownPlace; 2],
     slim: SlimCell,
+    /// The panes that two lists in a row stand over.
+    panes: MosaicHand,
     /// The labels of the folders its tabs are on.
     folders: SmallFolders,
     _subscriptions: Vec<Subscription>,
@@ -634,6 +649,7 @@ impl TabStrip {
             under: Vec::new(),
             places: Default::default(),
             slim: SlimCell::default(),
+            panes: MosaicHand::default(),
             folders: SmallFolders::default(),
             _subscriptions: subscriptions,
         }
@@ -643,6 +659,11 @@ impl TabStrip {
     #[must_use]
     pub fn slim(&self) -> &SlimCell {
         &self.slim
+    }
+
+    /// Has two lists in a row stand over the panes that `hand` draws, each over its own.
+    pub fn stand_over(&mut self, hand: &MosaicHand) {
+        self.panes = hand.follow();
     }
 
     /// What to draw, from the explorer; also makes the scroll handles and focus handles it needs.
@@ -666,10 +687,11 @@ impl TabStrip {
         };
         self.folders.begin();
         for tab in lists.iter_mut().flat_map(|list| &mut list.tabs) {
-            if tab.glyph == Glyph::Folder
-                && let Some(place) = &tab.peek
+            let picture = &mut tab.picture;
+            if picture.glyph == Glyph::Folder
+                && let Some(folder) = &picture.folder
             {
-                tab.label = self.folders.label_of(place, cx);
+                picture.label = self.folders.label_of(folder, cx);
             }
         }
         while self.scrolls.len() < lists.len() {
@@ -1110,9 +1132,15 @@ impl TabStrip {
     }
 
     /// The tabs in a row: each list with its buttons after its last tab, and two lists beside each other as their panes
-    /// are.
-    fn row_of_lists(&mut self, lists: &[ListData], slot: Option<Slot>, t: &Tokens, cx: &mut Context<Self>) -> Div {
-        let mut row = row_start().w_full().gap(space(2.));
+    /// are, each from where its pane begins ([#125](https://github.com/shadijhade/glint/issues/125)).
+    fn row_of_lists(
+        &mut self,
+        lists: &[ListData],
+        slot: Option<Slot>,
+        t: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = Vec::with_capacity(lists.len());
         for data in lists {
             let index = data.index;
             if self.scrolled_to[index] != Some(data.active) {
@@ -1121,9 +1149,36 @@ impl TabStrip {
                     self.scrolls[index].scroll_to_item(child_of(true, at, data.tabs.len()));
                 }
             }
-            row = row.child(self.tab_row(data, lists.len() > 1, slot, t, cx));
+            rows.push(self.tab_row(data, lists.len() > 1, slot, t, cx));
         }
-        row
+        match <[_; 2]>::try_from(rows) {
+            Ok([one, other]) => {
+                let (edge, is_swapped) = self.edge_of_lists(lists, cx);
+                let (first, second) = if is_swapped { (other, one) } else { (one, other) };
+                beside::beside(first, second, edge).into_any_element()
+            }
+            Err(rows) => row_start().w_full().children(rows).into_any_element(),
+        }
+    }
+
+    /// Where the panes of the list begin that is second in the row, where they are beside those of the other, and whether
+    /// that is the first of the two `lists`.
+    fn edge_of_lists(&self, lists: &[ListData], cx: &App) -> (Option<Pixels>, bool) {
+        let e = self.explorer.read(cx);
+        let mosaic = e.mosaic();
+        let panes_of = |list: usize| {
+            let lead = lists.get(list).map(|list| list.pane);
+            let panes = mosaic.panes().into_iter();
+            panes.filter(|&pane| Some(e.list_of(pane)) == lead).collect::<Vec<_>>()
+        };
+        let (one, other) = (panes_of(0), panes_of(1));
+        if let Some(edge) = self.panes.edge_between(mosaic, &one, &other) {
+            return (Some(edge), false);
+        }
+        if let Some(edge) = self.panes.edge_between(mosaic, &other, &one) {
+            return (Some(edge), true);
+        }
+        (None, false)
     }
 }
 
@@ -1158,7 +1213,7 @@ impl Render for TabStrip {
         let more = settling("tab-strips", lists.len(), !across, window, cx);
         let mut strips = Vec::with_capacity(lists.len());
         if across {
-            strips.push(self.row_of_lists(&lists, slot, &t, cx).into_any_element());
+            strips.push(self.row_of_lists(&lists, slot, &t, cx));
         }
         for data in lists.iter().filter(|_| !across) {
             let index = data.index;
@@ -1224,14 +1279,6 @@ impl Render for TabStrip {
     }
 }
 
-/// The key an action has, as menus word it ("Ctrl+W"), for a row that does the same.
-fn key_of(action: &dyn Action) -> Option<SharedString> {
-    crate::actions::BINDINGS
-        .iter()
-        .find(|binding| action.partial_eq(&*(binding.action)()))
-        .map(|binding| crate::components::menus::key_text(binding.keys).into())
-}
-
 /// The tab's menu: duplicate, show beside, move, close, close the others, reopen; and for a group, give its folders tabs
 /// of their own and keep it in the sidebar. Built when it opens, so what can't apply is left out, and what can't now (the
 /// last tab's close) is grey.
@@ -1255,10 +1302,10 @@ fn tab_menu(e: &Explorer, id: TabId) -> Vec<Node> {
     };
     let mut close = Entry::pick(close, IconName::X, TabAction::Close(id)).disabled(tabs < 2 && !dual);
     // Ctrl+W closes one folder of a group.
-    close.hint = key_of(&crate::actions::CloseTab).filter(|_| group.is_none());
+    close.hint = keys_of(&crate::actions::CloseTab).filter(|_| group.is_none());
     let mut reopen =
         Entry::pick(t!("Reopen closed tab"), IconName::RotateCcw, TabAction::Reopen).disabled(!e.can_reopen_tab());
-    reopen.hint = key_of(&crate::actions::ReopenClosedTab);
+    reopen.hint = keys_of(&crate::actions::ReopenClosedTab);
     let pin = group.map(|group| {
         if group.pin.is_some() {
             Entry::pick(t!("Unpin group"), IconName::PinOff, TabAction::Unpin(id))
@@ -1342,6 +1389,7 @@ fn pane_menu(e: &Explorer, pane: usize) -> Vec<Node> {
     .collect()
 }
 
+mod beside;
 mod draw;
 pub mod menu;
 

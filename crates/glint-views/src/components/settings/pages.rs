@@ -8,8 +8,9 @@
 //! typed having to match the start of one of them. The entries name rows by the label they are drawn with
 //! (`settings-row-<label>`), and a test checks every entry against its page.
 
+use crate::components::keyed::keyed;
 use crate::kit::prelude::*;
-use crate::t;
+use crate::{actions, t};
 
 /// A page of Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +26,7 @@ pub enum Page {
     Copying,
     Labels,
     Menu,
+    Shortcuts,
     History,
     Cleanup,
     Instant,
@@ -61,7 +63,7 @@ impl Group {
 
 impl Page {
     /// Every page, in the list's order.
-    pub const ALL: [Page; 19] = [
+    pub const ALL: [Page; 20] = [
         Page::Overview,
         Page::Themes,
         Page::Appearance,
@@ -73,6 +75,7 @@ impl Page {
         Page::Copying,
         Page::Labels,
         Page::Menu,
+        Page::Shortcuts,
         Page::History,
         Page::Cleanup,
         Page::Instant,
@@ -98,6 +101,7 @@ impl Page {
             Page::Copying => "copying",
             Page::Labels => "labels",
             Page::Menu => "context-menu",
+            Page::Shortcuts => "shortcuts",
             Page::History => "history",
             Page::Cleanup => "cleanup",
             Page::Instant => "instant-search",
@@ -124,6 +128,7 @@ impl Page {
             Page::Copying => t!("Copying and deleting"),
             Page::Labels => t!("Labels"),
             Page::Menu => t!("Right-click menu"),
+            Page::Shortcuts => t!("Keyboard shortcuts"),
             Page::History => t!("History"),
             Page::Cleanup => t!("Clean up"),
             Page::Instant => t!("Instant search"),
@@ -150,6 +155,7 @@ impl Page {
             Page::Copying => IconName::Copy,
             Page::Labels => IconName::Tag,
             Page::Menu => IconName::MousePointerClick,
+            Page::Shortcuts => IconName::Keyboard,
             Page::History => IconName::ClockArrowLeft,
             Page::Cleanup => IconName::BrushCleaning,
             Page::Instant => IconName::Zap,
@@ -172,10 +178,12 @@ impl Page {
             Page::Scenery => t!("What is behind the window: a scene, a pattern, weather and light"),
             Page::Wallpaper => t!("Pictures behind Glint's window, when they change and the effects over them"),
             Page::Files => t!("What folders show, how they open, and the sidebar beside them"),
-            Page::Preview => t!("The preview pane, and Quick Look on Space"),
+            Page::Preview => keyed("The preview pane, and Quick Look ({0})", &[&actions::QuickLook]),
             Page::Copying => t!("Who copies and moves, how it is checked, and what is asked first"),
             Page::Labels => t!("Colors, tags and comments on your files, and where they are kept"),
             Page::Menu => t!("Commands of your own, plugins, and names given in one press"),
+            // For translators: under "Keyboard shortcuts", the title of a page of Settings.
+            Page::Shortcuts => t!("The keys of every command, and your own in their place"),
             Page::History => t!("Where you've been, and what Glint remembers of it"),
             Page::Cleanup => t!("What Clean up asks, looks ahead at and leaves out"),
             Page::Instant => t!("Every drive's files found as you type, kept up to date as they change"),
@@ -192,9 +200,14 @@ impl Page {
         match self {
             Page::Overview => Group::Start,
             Page::Themes | Page::Appearance | Page::Layout | Page::Scenery | Page::Wallpaper => Group::Look,
-            Page::Files | Page::Preview | Page::Copying | Page::Labels | Page::Menu | Page::History | Page::Cleanup => {
-                Group::Browse
-            }
+            Page::Files
+            | Page::Preview
+            | Page::Copying
+            | Page::Labels
+            | Page::Menu
+            | Page::Shortcuts
+            | Page::History
+            | Page::Cleanup => Group::Browse,
             Page::Instant | Page::Quick | Page::Find => Group::Search,
             Page::Tools | Page::Windows | Page::About => Group::Glint,
         }
@@ -233,6 +246,7 @@ impl Page {
             Page::Copying => &["copying", "deleting"],
             Page::Labels => &["labels", "marks"],
             Page::Menu => &["context-menu", "plugins", "quick-names"],
+            Page::Shortcuts => &["shortcuts"],
             Page::History => &["history"],
             Page::Cleanup => &["cleanup"],
             Page::Instant => &["instant-search"],
@@ -267,7 +281,9 @@ const fn entry(page: Page, label: &'static str, words: &'static str) -> Entry {
 }
 
 /// The row of About that says where Glint keeps its settings.
-const SETTINGS_FOLDER: &str = glint_model::english!("Settings folder");
+const DATA_FOLDER: &str = glint_model::english!("Data folder");
+/// A portable copy's own row beside it.
+const KEEP_PASSWORDS: &str = glint_model::english!("Keep passwords on this PC");
 
 /// Every setting search finds. The labels are the rows' own (English is the key of the words drawn), so a
 /// row renamed in its page must be renamed here too, and a new switch needs an entry:
@@ -310,6 +326,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Appearance,
         glint_model::english!("Theme"),
         "dark mode light mode colors night",
+    ),
+    entry(
+        Page::Appearance,
+        glint_model::english!("Theme switch in the title bar"),
+        "dark mode light mode toggle button header maker creator studio",
     ),
     entry(
         Page::Appearance,
@@ -430,6 +451,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Appearance,
         glint_model::english!("Line color"),
         "borders dividers custom palette hex",
+    ),
+    entry(
+        Page::Appearance,
+        glint_model::english!("Drive bar color"),
+        "progress bars drives disk storage capacity used free space custom palette hex",
     ),
     entry(
         Page::Appearance,
@@ -852,13 +878,18 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
-        glint_model::english!("Folders first"),
-        "sort order folders on top",
+        glint_model::english!("Folders and files"),
+        "folders first files first mixed together sort order on top bottom",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Folders open as"),
+        "default view layout list grid tiles thumbnails gallery photos masonry justified columns",
     ),
     entry(
         Page::Files,
         glint_model::english!("Each folder keeps its own view"),
-        "per folder view sort columns group by",
+        "per folder view sort columns group by layout remember same sync synced all folders",
     ),
     entry(
         Page::Files,
@@ -922,6 +953,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Open the tree's folders with a click"),
+        "sidebar tree single click navigate go to folder expand navigation pane",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Open the sidebar to the folder shown"),
         "tree follows expand",
     ),
@@ -937,13 +973,18 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Compact sidebar footer"),
+        "sidebar footer foot plugins themes settings icons compact row",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Cloud drives in the sidebar"),
         "icloud google drive onedrive dropbox cloud places navigation pane",
     ),
     entry(
         Page::Files,
         glint_model::english!("What the sidebar shows"),
-        "hide show remove order reorder move edit customize sections quick access places recent gallery home desktop documents downloads pictures music videos drives network linux wsl recycle bin labels tags searches navigation pane",
+        "hide show remove order reorder move edit customize sections quick access places recent gallery home desktop documents downloads pictures music videos drives network linux wsl recycle bin labels tags searches navigation pane workspaces connections plugins themes settings footer",
     ),
     entry(
         Page::Files,
@@ -974,6 +1015,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Files,
         glint_model::english!("Pictures on folders"),
         "covers thumbnails grid tiles contents inside album",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Larger folders in the grid"),
+        "bigger wide size icons tiles thumbnails",
     ),
     entry(
         Page::Files,
@@ -1143,6 +1189,11 @@ pub const SEARCH: &[Entry] = &[
         "index indexing everything drives ntfs mft service fast search",
     ),
     entry(
+        Page::Shortcuts,
+        glint_model::english!("Keyboard shortcuts"),
+        "keys hotkeys keybindings bindings custom own change remap rebind assign commands",
+    ),
+    entry(
         Page::Tools,
         glint_model::english!("Tools"),
         "ffmpeg 7-zip difftastic jaq stet eps install update programs",
@@ -1159,8 +1210,13 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::About,
-        SETTINGS_FOLDER,
-        "portable data configuration config backup back up state.json appdata location path move another pc",
+        DATA_FOLDER,
+        "settings folder portable configuration config backup back up state.json appdata location path move change another pc drive",
+    ),
+    entry(
+        Page::About,
+        KEEP_PASSWORDS,
+        "portable password credential manager remember forget sign in out network share nas plugin",
     ),
     entry(
         Page::About,
@@ -1168,6 +1224,16 @@ pub const SEARCH: &[Entry] = &[
         "defaults restore factory original",
     ),
 ];
+
+/// The entries of [`SEARCH`] whose rows this copy of Glint has.
+pub fn searched() -> impl Iterator<Item = &'static Entry> {
+    SEARCH.iter().filter(|entry| match entry.label {
+        // The Microsoft Store's copy can't show its folder, so it has no such row.
+        DATA_FOLDER => !glint_core::packaged(),
+        KEEP_PASSWORDS => glint_core::portable::is_portable(),
+        _ => true,
+    })
+}
 
 /// What search found: each entry whose name or words have every word typed at the start of one of theirs, the
 /// ones named by the words first. In another language than English an entry is found by the name it has on screen as
@@ -1178,10 +1244,7 @@ pub fn find(query: &str) -> Vec<&'static Entry> {
     if wanted.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<(bool, &'static Entry)> = SEARCH
-        .iter()
-        // The Microsoft Store's copy can't show its folder, so it has no such row.
-        .filter(|entry| entry.label != SETTINGS_FOLDER || !glint_core::packaged())
+    let mut found: Vec<(bool, &'static Entry)> = searched()
         .filter_map(|entry| {
             // The name on screen, when it isn't the English one. A word is looked for anywhere in it: Chinese puts no
             // spaces between words, German joins them, and Arabic puts the article on them.
@@ -1235,15 +1298,16 @@ mod tests {
     fn search_matches_the_start_of_words_and_puts_names_first() {
         let labels = |q: &str| find(q).iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels("tray"), ["Keep running in the tray", "Hide the tray icon"]);
-        assert_eq!(labels("dark"), ["Theme"]);
+        assert_eq!(labels("dark"), ["Theme", "Theme switch in the title bar"]);
         assert_eq!(labels("startup"), ["Reopen my tabs", "Start with Windows"]);
         assert!(labels("hid").contains(&"Show hidden items"));
         assert!(labels("index drives").contains(&"Instant search"));
         assert!(labels("").is_empty() && labels("   ").is_empty());
         assert_eq!(labels("zzzz"), Vec::<&str>::new());
         // A word that names an entry outranks one that's only among its other words.
-        let shortcut = labels("shortcut");
-        assert_eq!(shortcut.first(), Some(&"Keyboard shortcut"));
+        let shortcuts = ["Keyboard shortcuts", "Keyboard shortcut"];
+        assert_eq!(labels("shortcut").first_chunk(), Some(&shortcuts));
+        assert_eq!(labels("custom shortcut"), shortcuts);
         // The lists and the buttons without an entry are found at the one beside them.
         for (typed, row) in [
             ("start folder", "Reopen my tabs"),
@@ -1254,7 +1318,7 @@ mod tests {
             ("node_modules", "Skip what .gitignore lists"),
             ("clear history", "Save search history"),
             ("delete history", "Save search history"),
-            ("custom shortcut", "Keyboard shortcut"),
+            ("progress bar", "Drive bar color"),
         ] {
             assert_eq!(labels(typed), [row], "{typed}");
         }
@@ -1265,6 +1329,11 @@ mod tests {
     fn a_setting_is_found_by_the_name_it_has_on_screen() {
         use glint_model::i18n::{Language, speaking};
 
+        let has_row = |label| find(label).iter().any(|entry| entry.label == label);
+        assert!(!has_row(KEEP_PASSWORDS), "only a portable copy has it");
+        // Which has all the others too.
+        let _pretended = glint_core::portable::testing::as_portable(r"E:\Glint");
+        assert!(has_row(KEEP_PASSWORDS));
         for language in [Language::De, Language::ZhHans, Language::Ar, Language::Ru] {
             speaking(language, || {
                 for entry in SEARCH {

@@ -2,7 +2,7 @@
 
 use super::Error;
 use crate::host::async_runtime::spawn_blocking;
-use glint_model::paths::{into_text, server_alone};
+use glint_model::paths::{into_text, is_device_path, server_alone};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -34,12 +34,6 @@ pub async fn create_entry(parent: String, name: String, item: NewItem) -> Result
 /// When `name` isn't a valid name ([`Error::BadName`]), `parent` is a read-only archive or a server's list of shares, no
 /// free name is left, or Windows can't create it.
 pub fn create_numbered(parent: &str, name: &str, item: NewItem) -> Result<String, Error> {
-    if crate::phones::is_phone(parent) {
-        if !matches!(item, NewItem::Folder) {
-            return Err(Error::BadName);
-        }
-        return crate::phones::new_folder(parent, name);
-    }
     // Made of text, so the text loses nothing.
     create_numbered_in(Path::new(parent), OsStr::new(name), item).map(into_text)
 }
@@ -61,6 +55,9 @@ pub(crate) fn create_numbered_in(parent: &Path, name: &OsStr, item: NewItem) -> 
     }
     if let Some(server) = server_alone(&text) {
         return Err(Error::OnlyOnServer(server.to_owned()));
+    }
+    if is_device_path(&text) {
+        return crate::device::create_numbered(parent, name, item, Vec::new());
     }
     for n in 1..10_000 {
         let path = parent.join(numbered(name, item, n));

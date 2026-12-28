@@ -1,5 +1,6 @@
-//! Glint's dialog in place of Windows' Open, Save As and folder dialogs, for every program on the PC, and of the Browse For
-//! Folder dialog that Windows had before those, which older programs and installers still ask for.
+//! Glint's dialog in place of Windows' Open, Save As and folder dialogs, for every program on the PC, and of the ones
+//! that Windows had before those and still shows: the Open and Save As dialogs of a program that listens in on its
+//! dialog or has controls of its own in it, and the Browse For Folder dialog of older programs and installers.
 //!
 //! Nothing is loaded into the other program and nothing is changed in Windows. The dialog the program asked for stays the
 //! real one: the main Glint hears it come to the front (`noticed`), makes it invisible where it is and starts another
@@ -27,11 +28,13 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 
 mod answer;
 mod asked;
 mod follow;
+mod old;
 mod said;
 #[cfg(test)]
 mod tests;
@@ -53,6 +56,9 @@ const TOLD_WITHIN: Duration = Duration::from_millis(1500);
 const LOOK_EVERY: Duration = Duration::from_millis(4);
 /// How long the other Glint has to show its window before Windows' dialog is shown again.
 const SHOWN_WITHIN: Duration = Duration::from_secs(4);
+/// How long the other Glint waits to hear that the dialog is its own ([`is_handed_over`]). The dialog's program can
+/// take a while to let the dialog be hidden and to say what it is.
+const HANDED_OVER_WITHIN: Duration = Duration::from_secs(5);
 
 /// The command line, without the program, of a Glint that stands in for this dialog.
 pub type CommandLine = fn(Hwnd) -> Vec<OsString>;
@@ -105,8 +111,10 @@ pub(crate) fn noticed(front: Hwnd) {
     }
     let Some(turn) = InHand::take(front) else { return };
     crate::spawn_or_note("file-dialog", move || {
-        if let Some((program, command_line)) = wanted(turn.0) {
-            stand_in(turn.0, &program, SHOWN_WITHIN, |dialog| start(command_line(dialog)));
+        if let Some((program, command_line, told)) = wanted(turn.0) {
+            stand_in(turn.0, &program, told, SHOWN_WITHIN, |dialog| {
+                start(command_line(dialog))
+            });
         }
     });
 }
@@ -131,16 +139,16 @@ impl Drop for InHand {
     }
 }
 
-/// Whether Glint stands in for `window`: the program that asks, and how the other Glint is started. It waits for a dialog
-/// box to show what it is, which takes one a moment after it came to the front.
-fn wanted(window: Hwnd) -> Option<(String, CommandLine)> {
+/// Whether Glint is to stand in for `window`: the program that asks, how the other Glint is started, and what the
+/// dialog box looks to be. It waits for a dialog box to show what it is, which takes one a moment after it came to the
+/// front.
+fn wanted(window: Hwnd) -> Option<(String, CommandLine, Look)> {
     let since = Instant::now();
-    let has_tree = loop {
+    let told = loop {
         match look(window) {
-            Look::FileDialog => break false,
-            Look::TreeDialog => break true,
             Look::Untold if since.elapsed() < TOLD_WITHIN => std::thread::sleep(LOOK_EVERY),
             Look::Other | Look::Untold => return None,
+            told => break told,
         }
     };
     let program = program_name(&asking_program(window)?);
@@ -150,8 +158,18 @@ fn wanted(window: Hwnd) -> Option<(String, CommandLine)> {
         let ours = watch.stand_ins.contains(&window.process_id());
         (watch.settings.opens_for(&program) && !ours).then_some(*command_line)?
     };
-    // Asked last, and of none that is left to Windows anyway: it takes the longest.
-    (!has_tree || tree::takes_paths(window)).then_some((program, command_line))
+    Some((program, command_line, told))
+}
+
+/// Whether the dialog at `window`, which looks to be `told`, is one that Glint can answer. One of the looks from before
+/// Vista says so only once Windows shows it.
+fn answers(window: Hwnd, told: Look) -> bool {
+    match told {
+        Look::TreeDialog => tree::takes_paths(window),
+        Look::OldDialog => old::is_told(window),
+        Look::FileDialog => true,
+        Look::Other | Look::Untold => false,
+    }
 }
 
 /// The program that asks with `dialog`: the one whose window the dialog belongs to. A browser and a Store app have a
@@ -194,18 +212,46 @@ fn start(arguments: Vec<OsString>) -> io::Result<Child> {
         .spawn()
 }
 
-/// Hides `dialog`, has `start` start the Glint whose window takes its place, and stays until that one has ended. One
-/// that doesn't say within `shown_within` that its window is up is stopped.
-fn stand_in(dialog: Hwnd, program: &str, shown_within: Duration, start: impl FnOnce(Hwnd) -> io::Result<Child>) {
+/// Has `start` start the Glint whose window takes the place of `dialog`, which looks to be `told`, hides the dialog, and
+/// stays until that Glint has ended. One that doesn't say within `shown_within` that its window is up is stopped. A
+/// dialog that Glint can't answer after all is seen again and left to Windows, and the Glint that was started for it is
+/// stopped: it shows nothing before the dialog is its own ([`is_handed_over`]).
+///
+/// The other Glint is started at once, on a thread of its own. The dialog's program is still laying the dialog out
+/// and answers nothing meanwhile, so hiding the dialog and asking it wait for that, for 40 to 150 ms here, which
+/// the other Glint needs to start as well.
+fn stand_in(
+    dialog: Hwnd,
+    program: &str,
+    told: Look,
+    shown_within: Duration,
+    start: impl FnOnce(Hwnd) -> io::Result<Child> + Send,
+) {
     let Some(mut hidden) = Hidden::take(dialog) else { return };
-    let mut child = match start(dialog) {
-        Ok(child) => child,
-        Err(error) => {
+    let (ours, started) = std::thread::scope(|scope| {
+        let starting = std::thread::Builder::new()
+            .name("file-dialog-start".to_owned())
+            .spawn_scoped(scope, || start(dialog));
+        // Asked of a dialog that shows nothing any more. Windows tells that it comes to the front a moment before it
+        // shows it, and one that is asked first is seen until it has answered, before Glint's window is.
+        let ours = hidden.fade() && answers(dialog, told);
+        (ours, starting.map(ScopedJoinHandle::join))
+    });
+    let mut child = match started {
+        Ok(Ok(Ok(child))) => child,
+        Ok(Ok(Err(error))) | Err(error) => {
             crash::note(format_args!("couldn't start Glint for a file dialog: {error}"));
             return;
         }
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
     };
     let process = StandIn::of(&child);
+    if !ours {
+        // Both fail only for one that has ended.
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
     hidden.is_for(process.0);
     let said = child.stdout.take().map_or_else(|| channel().1, heard);
     match said.recv_timeout(shown_within) {
@@ -267,8 +313,8 @@ impl Drop for StandIn {
     }
 }
 
-/// A dialog that shows nothing while a window of Glint's is in its place. When this is dropped it is shown again, unless
-/// it has gone by then or was left to Windows before.
+/// A dialog that this Glint has taken, and that shows nothing while a window of Glint's is in its place. When this is
+/// dropped it is shown again, unless it has gone by then or was left to Windows before.
 struct Hidden {
     dialog: Hwnd,
     /// The process it is hidden for, as it is marked.
@@ -278,8 +324,8 @@ struct Hidden {
 }
 
 impl Hidden {
-    /// Hides `dialog`. `None` when another Glint has it, as a portable one beside the installed one may, and when Windows
-    /// doesn't let this Glint do that, as with a program that runs with more rights.
+    /// Marks `dialog` as this Glint's. `None` when another Glint has it, as a portable one beside the installed one may,
+    /// and when Windows doesn't let this Glint mark it.
     fn take(dialog: Hwnd) -> Option<Self> {
         // The mark alone isn't enough: both Glints hear of the dialog at the same moment.
         let taken = NamedMutex::create(&taken_name(dialog)).ok()?;
@@ -289,15 +335,16 @@ impl Hidden {
         let by = std::process::id() as usize;
         // Marked first: a dialog that is hidden and not marked would never be found again.
         dialog.set_mark(MARK, Some(by)).ok()?;
-        let hidden = Self {
+        Some(Self {
             dialog,
             by,
             _taken: taken,
-        };
-        if dialog.set_faded(true).is_err() {
-            return None;
-        }
-        Some(hidden)
+        })
+    }
+
+    /// Hides it. `false` when Windows doesn't let this Glint do that, as with a program that runs with more rights.
+    fn fade(&self) -> bool {
+        self.dialog.set_faded(true).is_ok()
     }
 
     /// It is hidden for process `process` from now on.
@@ -313,6 +360,25 @@ impl Drop for Hidden {
     fn drop(&mut self) {
         if self.dialog.mark(MARK) == Some(self.by) {
             leave(self.dialog);
+        }
+    }
+}
+
+/// Whether this process is to stand in for `dialog`, for which the main Glint, process `main`, started it. That one
+/// starts it before it knows that Glint can answer the dialog (`stand_in`), and marks the dialog as this process's
+/// own once it does: this waits for that. `false` when the main Glint leaves the dialog to Windows instead, when it
+/// says nothing for too long, and when the dialog has gone. A dialog that no Glint has marked was named to this
+/// process by hand, and is taken as it is.
+#[must_use]
+pub fn is_handed_over(dialog: Hwnd, main: u32) -> bool {
+    let (ours, main) = (std::process::id() as usize, main as usize);
+    let since = Instant::now();
+    loop {
+        match dialog.mark(MARK) {
+            Some(by) if by == ours => return true,
+            Some(by) if by == main && since.elapsed() < HANDED_OVER_WITHIN => std::thread::sleep(LOOK_EVERY),
+            Some(_) => return false,
+            None => return dialog.is_window(),
         }
     }
 }

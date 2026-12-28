@@ -48,7 +48,7 @@ pub(super) fn badge(label: &str, tone: Tone, run: Run) -> Badge {
 pub(super) fn head(badges: Vec<Badge>) -> Head {
     Head {
         title: "setup.exe".into(),
-        picture: HeadPicture::Folder(None),
+        picture: HeadPicture::FOLDER,
         facts: vec!["Program".into(), "84.6 MB".into()],
         badges,
         changed: Some("Changed yesterday".into()),
@@ -538,7 +538,7 @@ fn dotted(names: &[&str]) -> Vec<Node> {
                 (*name).into(),
                 IconName::Circle,
                 MenuEvent::SetLabel {
-                    paths: vec!["C:\\x\\a.txt".into()],
+                    paths: ["C:\\x\\a.txt".to_string()].into(),
                     label: Some((*name).into()),
                 },
             )
@@ -550,7 +550,7 @@ fn dotted(names: &[&str]) -> Vec<Node> {
         "No label".into(),
         IconName::Circle,
         MenuEvent::SetLabel {
-            paths: vec!["C:\\x\\a.txt".into()],
+            paths: ["C:\\x\\a.txt".to_string()].into(),
             label: None,
         },
     ));

@@ -14,6 +14,8 @@ use glint_model::style::{SheetShape, StickOn, TabsAt};
 const GAP: f32 = 8.;
 /// How large a place's picture is.
 const PICTURE: f32 = 16.;
+/// And that of a button at the foot, without its name.
+const PICTURE_ALONE: f32 = 21.;
 /// How wide it is at the least with its places in two columns, and a tab with what closes it.
 pub(super) const ROOMY: f32 = 180.;
 
@@ -113,7 +115,7 @@ pub(super) fn rail(brush: &mut Brush<'_>, plan: &Plan, look: &Look) {
             rail.places(brush);
             rail.drives(brush);
             rail.tags(brush, seen.bottom);
-            rail.settings(brush, seen.bottom);
+            rail.foot(brush, seen.bottom);
         });
     });
 }
@@ -233,7 +235,7 @@ impl Rail {
         let color = if full {
             t.destructive
         } else {
-            t.muted_foreground.opacity(0.7)
+            CapacityTone::Quiet.fill(t)
         };
         brush.fill(bar, px(2.), t.foreground.opacity(0.12));
         brush.fill(taken, px(2.), color);
@@ -273,21 +275,24 @@ impl Rail {
         self.y += 24.;
     }
 
-    /// Settings, which are at its foot: where the rest leaves room for them.
-    fn settings(&self, brush: &mut Brush<'_>, bottom: f32) {
+    /// Plugins, Themes and Settings at its foot, side by side. None where there is no room for them.
+    fn foot(&self, brush: &mut Brush<'_>, bottom: f32) {
         let high = row_of(2.);
         let top = bottom - GAP - high;
-        if self.y > top {
+        if self.y + 6. > top {
             return;
         }
-        let middle = top + high / 2.;
-        let picture = art::emblem(art::Emblem::Settings, px(PICTURE), self.t.primary, false, brush.cx);
-        put_picture(brush, self.x + 18., middle, picture);
-        brush.say(
-            t!("Settings"),
-            (self.x + 42., middle),
-            &Words::of(self.t.muted_foreground),
-        );
+        let wide = self.right - self.x - 16.;
+        brush.rule((self.x + 8., top - 4.), wide, self.t.border);
+        let emblems = [art::Emblem::Plugins, art::Emblem::Themes, art::Emblem::Settings];
+        for (ix, emblem) in emblems.into_iter().enumerate() {
+            let center = self.x + 8. + wide / 3. * (glint_model::num::nearest_f32(ix) + 0.5);
+            let picture = art::emblem(emblem, px(PICTURE_ALONE), theme::page_tone(brush.cx), false, brush.cx);
+            brush.put(
+                Area::round((center, top + high / 2.), PICTURE_ALONE, PICTURE_ALONE),
+                picture,
+            );
+        }
     }
 }
 

@@ -28,7 +28,7 @@ use self::select::Shown;
 use crate::aware::{self, Aware};
 use crate::components::command_bar::Facts;
 use crate::components::menus::{can_reselect, custom};
-use crate::components::shown::{choose_view, cover};
+use crate::components::shown::{choose_tiles, cover};
 use crate::components::tab_strip::{glyph_at, glyph_of, name_of};
 use crate::components::{disk_usage, preview, read_as};
 use crate::explorer::{Destination, Explorer, JobKind, NavOptions, explorer};
@@ -36,7 +36,7 @@ use crate::keep::Keep;
 use crate::kit::DialogView;
 use crate::kit::prelude::*;
 use crate::notices::report;
-use crate::{dialogs, persistence, state, t, theme};
+use crate::{actions, dialogs, persistence, state, t, theme};
 use glint_model::format::plural_sentence;
 use glint_model::keyboard::readings;
 use glint_model::location::Location;
@@ -528,9 +528,9 @@ impl Palette {
 /// A line's picture: a place has the one it has in the sidebar, and a command its sign.
 fn picture(command: &Command, t: &theme::Tokens, cx: &App) -> AnyElement {
     let e = explorer(cx).read(cx);
-    let glyph = match &command.run {
-        Run::Navigate(place) | Run::Reopen { place, .. } => glyph_at(e, place),
-        Run::Tab(id) => glyph_of(e, e.tab(*id)),
+    let (glyph, place) = match &command.run {
+        Run::Navigate(place) | Run::Reopen { place, .. } => (glyph_at(e, place), Some(place)),
+        Run::Tab(id) => (glyph_of(e, e.tab(*id)), e.tab(*id).map(|tab| &tab.location)),
         _ => {
             return icon(command.icon)
                 .size_4()
@@ -538,7 +538,8 @@ fn picture(command: &Command, t: &theme::Tokens, cx: &App) -> AnyElement {
                 .into_any_element();
         }
     };
-    glyph.picture(theme::rem_size(cx) * 1.125, true, cx).into_any_element()
+    let across = theme::rem_size(cx) * 1.125;
+    glyph.picture(place, across, true, cx).into_any_element()
 }
 
 /// A line's second text, dimmed after the name and the first to be cut short: the English name that found a
@@ -741,6 +742,7 @@ impl Render for Palette {
                 this.choose(at, true, window, cx);
             }))
             .on_action(cx.listener(|_, _: &PaletteCancel, window, cx| window.close_dialog(cx)))
+            .on_action(cx.listener(|_, _: &actions::CommandPalette, window, cx| window.close_dialog(cx)))
             // The box keeps the keyboard; the arrows move through the list.
             .on_action(cx.listener(|_, _: &PaletteKeep, _, _| {}))
             .child(self.input_band(&t))
@@ -897,10 +899,8 @@ fn apply(change: commands::Change, window: &mut Window, cx: &mut App) {
                 }
             });
         }
-        C::Tiles(size) => {
-            explorer(cx).update(cx, |e, cx| e.set_tile_size(size, None, cx));
-            choose_view(glint_model::store::ViewMode::Grid, cx);
-        }
+        C::FoldersAt(at) => explorer(cx).update(cx, |e, cx| e.set_folders_at(at, cx)),
+        C::Tiles(size) => choose_tiles(size, cx),
         C::Theme(theme) => crate::components::style::keep::choose_mode(theme, cx),
         // Settings opens once the palette's layer is gone.
         C::ChooseWallpaper => window.defer(cx, |window, cx| {
@@ -1062,6 +1062,7 @@ fn with_tab(inputs: Inputs, e: &Explorer, tab: &crate::explorer::Tab, cx: &App) 
         view: View {
             can_flat: e.can_flatten(tab.id),
             mode: tab.view,
+            folders_at: tab.place_of_folders(),
             mapped: disk_usage::shows(cx, tab.id),
             covered: cover(tab.id, cx).is_some(),
         },

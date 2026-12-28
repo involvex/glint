@@ -171,6 +171,8 @@ fn a_folder_that_is_taken_is_another_for_the_new_one(cx: &mut TestAppContext) {
 fn the_icon_goes_with_what_the_plugin_begins_with(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut w = new_one(cx);
+    // All of the page is in sight.
+    w.visual.simulate_resize(size(px(1280.), px(1400.)));
     let is_on = |w: &mut World, id: &'static str| by_id(&mut w.visual, id).checked() == Some(true);
     assert!(is_on(&mut w, "make-kind-command") && is_on(&mut w, "make-sign-wand-sparkles"));
     w.click("make-kind-preview");
@@ -316,8 +318,8 @@ fn a_plugin_without_a_fault_goes_into_the_form(cx: &mut TestAppContext) {
     );
     assert_eq!(by_id(&mut w.visual, "submit-step-types").description(), Some("Not yet"));
     // One without tests has none to run.
-    for step in &Step::ALL[..6] {
-        w.maker.finds(*step, Vec::new(), &mut w.visual);
+    for step in Step::ALL.into_iter().filter(|step| *step != Step::Tests) {
+        w.maker.finds(step, Vec::new(), &mut w.visual);
     }
     w.maker.ends(Ok(()), &mut w.visual);
     assert_eq!(

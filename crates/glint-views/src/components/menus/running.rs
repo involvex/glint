@@ -208,7 +208,7 @@ impl MenuHost {
                     explorer.update(cx, |e, cx| e.get_access(tab, cx).detach());
                 }
             }
-            Task::WindowsMenu { paths } => self.show_windows_menu(paths, at, window, cx),
+            Task::WindowsMenu { paths } => self.show_windows_menu(paths.to_vec(), at, window, cx),
             Task::OpenTerminal(folder) => {
                 let work = glint_core::shell::open_terminal(folder.to_path_buf());
                 report(t!("Couldn't open a terminal"), work, window, cx);
@@ -232,15 +232,19 @@ impl MenuHost {
             }
             Task::SortBy(key) => Self::sort_by(explorer, key, cx),
             Task::SortOrder { desc } => Self::sort_order(explorer, desc, cx),
+            Task::FoldersAt(at) => {
+                if let Some(explorer) = explorer {
+                    explorer.update(cx, |e, cx| e.set_folders_at(at, cx));
+                }
+            }
             Task::GroupBy(by) => {
                 if let Some(explorer) = explorer {
                     explorer.update(cx, |e, cx| e.set_group(by, cx));
                 }
             }
             Task::TileSize(size) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.set_tile_size(size, None, cx));
-                    crate::components::shown::choose_view(glint_model::store::ViewMode::Grid, cx);
+                if explorer.is_some() {
+                    crate::components::shown::choose_tiles(size, cx);
                 }
             }
             Task::OpenInFileExplorer(folder) => {

@@ -56,6 +56,8 @@ pub(crate) struct Fake {
     pub ignores_ahead: std::cell::Cell<bool>,
     /// The lanes whose prefetches were dropped.
     pub cancelled_ahead: RefCell<Vec<String>>,
+    /// How many times it was told to let go of what nobody asked for.
+    pub let_go: std::cell::Cell<usize>,
 }
 
 impl ThumbSource for Rc<Fake> {
@@ -82,6 +84,10 @@ impl ThumbSource for Rc<Fake> {
 
     fn cancel_ahead(&self, lane: &str) {
         self.cancelled_ahead.borrow_mut().push(lane.to_string());
+    }
+
+    fn let_go_unused(&self) {
+        self.let_go.set(self.let_go.get() + 1);
     }
 }
 
@@ -296,8 +302,9 @@ fn a_file_has_windows_icon_where_its_type_was_chosen(cx: &mut TestAppContext) {
     assert!(by_its_name("Another one.Zip") && !by_its_name("a.docx") && !by_its_name("zip"));
 }
 
+/// Issue #60, and #139 for `wide_folders`.
 #[gpui_kit::test]
-fn a_folder_in_a_large_tile_is_as_wide_as_a_photo(cx: &mut TestAppContext) {
+fn a_folder_is_as_wide_as_a_photo_in_a_large_tile_or_in_every_one(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     cx.update(testing::init);
     cx.update(|cx| {
@@ -309,20 +316,73 @@ fn a_folder_in_a_large_tile_is_as_wide_as_a_photo(cx: &mut TestAppContext) {
                 "{rems} rem: {share} of it is empty at either side"
             );
         }
-        for rems in [16., 24., 32.] {
+        let is_as_wide = |rems: f32, cx: &App| {
             let (beside, under, _) = room(true, rem * rems, cx);
             assert!(
                 (0.0..=rem * rems * 0.01).contains(&beside),
                 "{rems} rem: {beside} at either side"
             );
             assert!((0.0..=rem + 1.).contains(&under), "{rems} rem: {under} under it");
+        };
+        for rems in [16., 24., 32.] {
+            is_as_wide(rems, cx);
         }
         let widths: Vec<f32> = (16_u16..=140)
             .map(|quarters| icon_across(true, rem * f32::from(quarters) / 4., cx))
             .collect();
         assert!(widths.is_sorted(), "it grows with its tile: {widths:?}");
+        crate::state::update(cx, |s| s.grid.wide_folders = true);
+        for rems in [3., 4., 6., 8., 12., 16., 24., 32.] {
+            is_as_wide(rems, cx);
+        }
         assert_eq!(icon_across(false, 200., cx), 168.);
     });
+}
+
+/// It can be as high as it is wide, unlike Glint's own folder.
+#[gpui_kit::test]
+fn an_icon_that_a_folder_was_given_stays_in_its_tiles_square(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    let disk = FakeDisk::new();
+    testing::give_icon(&disk, "C:\\x\\trip");
+    cx.update(|cx| explorer::init_with(cx, disk.source()));
+    let folder = testing::folder_with_icon("C:\\x", "trip");
+    let squares = (48_u16..=512).step_by(8).map(f32::from);
+    for (square, wide_folders) in squares.flat_map(|square| [(square, false), (square, true)]) {
+        cx.update(|cx| crate::state::update(cx, |s| s.grid.wide_folders = wide_folders));
+        let across = cx.read(|cx| icon_across(true, square, cx));
+        let face = |cx: &App| Face::in_tile(&folder, square, across, cx);
+        // It is looked for when the folder is drawn for the first time, and read at each size.
+        for _ in 0..2 {
+            cx.read(|cx| face(cx).is_of_windows());
+            cx.run_until_parked();
+        }
+        cx.read(|cx| {
+            let face = face(cx);
+            let size = face.windows.as_ref().expect("its icon was read").size;
+            let foot =
+                |lowered: Pixels| (square - across) / 2. + across * crate::art::under(true, cx) - f32::from(lowered);
+            let glints = foot(lowered(true, square, across, cx));
+            let foot = foot(face.lowered(square, across, cx));
+            let (wide, high) = (f32::from(size.width), f32::from(size.height));
+            // The nearest size icons are drawn for is within an eighth of that.
+            let folders = across * (1. - 2. * crate::art::beside(true, cx));
+            assert!(
+                wide <= square && (wide - folders).abs() <= folders / 8. + 1.,
+                "{square}: {wide} wide, a folder is {folders}"
+            );
+            assert!(
+                foot >= -0.01 && foot + high <= square + 0.01,
+                "{square}: {high} high, {foot} over its foot"
+            );
+            // Beside Glint's folders it stands on one line with them, unless it is too high for that.
+            assert!(
+                (foot - glints).abs() < 0.01 || (foot + high - square).abs() < 0.01,
+                "{square}: {foot} over its foot, a folder is {glints}"
+            );
+        });
+    }
 }
 
 #[gpui_kit::test]
@@ -331,16 +391,21 @@ fn marks_stand_on_the_picture_however_round_its_corners_are(cx: &mut TestAppCont
     cx.update(testing::init);
     cx.update(|cx| {
         let rem = f32::from(theme::rem_size(cx));
-        for (folder, rems) in [true, false]
+        for (wide_folders, folder, rems) in [(false, true), (true, true), (false, false)]
             .into_iter()
-            .flat_map(|folder| [4., 8., 16., 24., 32.].map(|rems| (folder, rems)))
+            .flat_map(|(wide, folder)| [4., 8., 16., 24., 32.].map(|rems| (wide, folder, rems)))
         {
+            crate::state::update(cx, |s| s.grid.wide_folders = wide_folders);
             let square = rem * rems;
             let (beside, under, across) = room(folder, square, cx);
             let corners = corners(&Look::Icon, folder, square, across, cx);
             let further = corners.side - beside;
             assert!((corners.foot - under - further).abs() < 0.01, "as far up as it is in");
-            assert!(further >= 0. && (rems > 8. || further == 0.), "{rems} rem: {further}");
+            let small = if wide_folders { 4. } else { 8. };
+            assert!(
+                further >= 0. && (rems > small || further == 0.),
+                "{rems} rem: {further}"
+            );
             // The corner of a mark, which leaves a quarter of a rem beside it, is no further from the middle of the round
             // corner than the corner's edge.
             let round = across * look::ROUND;
@@ -406,6 +471,16 @@ fn the_lru_evicts_the_oldest_that_is_not_kept() {
     assert_eq!(lru.pop_oldest(|_, _| true), None, "everything left is kept");
     assert_eq!(lru.insert(0, 1), Some(0));
     assert_eq!(lru.get(&0), Some(&1));
+    // What was last used up to a moment is told oldest first: 3 was put in before that moment, and 0 after it.
+    let mut lru = Lru::new();
+    for n in 0..4 {
+        lru.insert(n, n);
+    }
+    lru.touch(&1);
+    let then = lru.now();
+    lru.touch(&0);
+    assert_eq!(lru.used_until(then).copied().collect::<Vec<_>>(), [2, 3, 1]);
+    assert_eq!(lru.used_until(0).count(), 0);
 }
 
 #[gpui_kit::test]
@@ -642,6 +717,45 @@ fn a_file_without_a_thumbnail_keeps_its_icon_and_is_only_asked_again_when_it_com
     assert_eq!(fake.asked.borrow()[2].path, "C:\\x\\a.txt");
 }
 
+/// While something is copied from a phone, it gives no thumbnails. Those in sight are asked for again once that is over.
+#[gpui_kit::test]
+fn a_phone_is_asked_again_for_what_it_had_none_of_once_an_operation_is_over(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Rc::new(Fake::default());
+    let (mut cx, service) = service(cx, &fake);
+    let on_phone = [
+        r"shell:Devices\Phone\Storage\a.jpg",
+        r"shell:Devices\Phone\Storage\b.jpg",
+    ];
+    let on_disk = r"C:\x\c.jpg";
+    let picture = || answer(8, 4, [1, 2, 3, 255], true, Origin::Made);
+    fake.answers.borrow_mut().extend([
+        (on_phone[0].to_owned(), none(false)),
+        (on_phone[1].to_owned(), picture()),
+        (on_disk.to_owned(), none(false)),
+    ]);
+    let wants = [on_phone[0], on_phone[1], on_disk].map(want).to_vec();
+    service.update(&mut cx, |thumbs, cx| thumbs.show(EntityId::from(3u64), "1", wants, cx));
+    let settled = |cx: &mut VisualTestContext| {
+        settle(cx, |cx| service.read_with(cx, |thumbs, _| thumbs.pending_count() == 0));
+        std::mem::take(&mut *fake.asked.borrow_mut())
+            .into_iter()
+            .map(|ask| ask.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(settled(&mut cx).len(), 3);
+
+    fake.answers.borrow_mut().insert(on_phone[0].to_owned(), picture());
+    let ends = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| explorer::explorer(cx).update(cx, |_, cx| cx.emit(ExplorerEvent::ListAgain)));
+        cx.run_until_parked();
+    };
+    ends(&mut cx);
+    assert_eq!(settled(&mut cx), [on_phone[0]]);
+    ends(&mut cx);
+    assert_eq!(settled(&mut cx), [""; 0], "it has them all");
+}
+
 /// Without stet such a file has no picture for good, and is not asked about again and again. Once stet is installed it
 /// is, and at once where it shows.
 #[gpui_kit::test]
@@ -802,6 +916,128 @@ fn pictures_over_the_budget_go_oldest_first_and_the_ones_shown_stay(cx: &mut Tes
     // What went is handed over to be freed from the GPU's atlas.
     let evicted = service.update(&mut visual, |t, _| t.take_evicted());
     assert_eq!(evicted.len(), 1);
+}
+
+/// A folder of photos left behind kept its pictures, here, in glint-core and in the GPU's atlas, for as long as Glint
+/// ran.
+#[gpui_kit::test]
+fn a_picture_that_no_view_shows_is_let_go_of_after_a_while(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Rc::new(Fake::default());
+    for name in ["a", "b"] {
+        fake.answers.borrow_mut().insert(
+            format!("C:\\x\\{name}.jpg"),
+            answer(16, 16, [1, 2, 3, 255], true, Origin::Cache),
+        );
+    }
+    let (mut visual, service) = service(cx, &fake);
+    let viewer = EntityId::from(9u64);
+    let show = |visual: &mut VisualTestContext, names: &[&str]| {
+        let wants = names.iter().map(|name| want(&format!("C:\\x\\{name}.jpg")));
+        service.update(visual, |t, cx| t.show(viewer, "tab1", wants.collect(), cx));
+        settle(visual, |cx| service.read_with(cx, |t, _| t.pending_count() == 0));
+    };
+    let rest = |visual: &mut VisualTestContext| {
+        visual.background_executor.advance_clock(REST);
+        visual.run_until_parked();
+    };
+    let held = |visual: &mut VisualTestContext| service.read_with(visual, |t, _| (t.held_count(), t.held_bytes()));
+    let has = |visual: &mut VisualTestContext, name: &str| {
+        let look = service.read_with(visual, |t, _| t.look(&file("C:\\x", name, 2, 1), 96.0, 1.0));
+        matches!(look, Look::Picture(_))
+    };
+
+    show(&mut visual, &["a", "b"]);
+    // What is shown stays, however long: the source lets go of its own copies meanwhile.
+    for _ in 0..3 {
+        rest(&mut visual);
+    }
+    assert_eq!(held(&mut visual), (2, 2 * 1024));
+    assert_eq!(fake.let_go.get(), 3);
+
+    // b scrolls away: it stays for the rest of this round and for the next one, as it was shown since the last.
+    show(&mut visual, &["a"]);
+    rest(&mut visual);
+    assert!(has(&mut visual, "b.jpg"), "shown one round ago at the most");
+    // Shown again in time, it stays, and nothing is asked for.
+    show(&mut visual, &["a", "b"]);
+    show(&mut visual, &["a"]);
+    rest(&mut visual);
+    assert!(has(&mut visual, "b.jpg"));
+    assert_eq!(fake.asked.borrow().len(), 2);
+    // Not shown for a whole round: it goes, with what it cost. a is on screen and stays.
+    rest(&mut visual);
+    assert!(!has(&mut visual, "b.jpg") && has(&mut visual, "a.jpg"));
+    assert_eq!(held(&mut visual), (1, 1024));
+    // It is not left for a view to free, as none may draw for a long time.
+    assert_eq!(service.update(&mut visual, |t, _| t.take_evicted()).len(), 0);
+    // The view that comes back to it asks for it again.
+    show(&mut visual, &["a", "b"]);
+    assert_eq!(fake.asked.borrow().len(), 3);
+    assert!(has(&mut visual, "b.jpg"));
+
+    // The folder is left: both go, and the rounds end two after that, when the source has let go of the last.
+    show(&mut visual, &[]);
+    rest(&mut visual);
+    assert_eq!(held(&mut visual).0, 2);
+    rest(&mut visual);
+    assert_eq!(held(&mut visual), (0, 0));
+    let told = fake.let_go.get();
+    for _ in 0..4 {
+        rest(&mut visual);
+    }
+    assert_eq!(fake.let_go.get(), told + 1, "one more round, and then none");
+    // A picture that comes later starts them again.
+    show(&mut visual, &["a"]);
+    rest(&mut visual);
+    assert_eq!(fake.let_go.get(), told + 2);
+    assert!(has(&mut visual, "a.jpg"));
+}
+
+/// A file whose picture at the size asked for is not there yet (it is online only, or its handler took too long) is
+/// drawn with the one of another size for as long as it is in sight.
+#[gpui_kit::test]
+fn the_picture_that_stands_in_for_one_that_never_comes_stays_while_its_file_is_in_sight(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Rc::new(Fake::default());
+    let path = "C:\\x\\a.jpg";
+    let picture = answer(96, 96, [1, 2, 3, 255], true, Origin::Cache);
+    fake.answers.borrow_mut().insert(path.into(), picture);
+    let (mut visual, service) = service(cx, &fake);
+    let viewer = EntityId::from(9u64);
+    let show = |visual: &mut VisualTestContext, step: Option<u16>| {
+        let wants = step.map(|step| Want {
+            step: step.into(),
+            square: step.into(),
+            ..want(path)
+        });
+        service.update(visual, |t, cx| t.show(viewer, "tab1", wants.into_iter().collect(), cx));
+        settle(visual, |cx| service.read_with(cx, |t, _| t.pending_count() == 0));
+    };
+    let rest = |visual: &mut VisualTestContext| {
+        visual.background_executor.advance_clock(REST);
+        visual.run_until_parked();
+    };
+    let look = |visual: &mut VisualTestContext| {
+        service.read_with(visual, |t, _| t.look(&file("C:\\x", "a.jpg", 2, 1), 128.0, 1.0))
+    };
+    show(&mut visual, Some(96));
+    // Zoomed, and the bigger one does not come: nothing is held for that size.
+    fake.answers.borrow_mut().insert(path.into(), none(false));
+    show(&mut visual, Some(128));
+    assert!(matches!(look(&mut visual), Look::StandIn(_)));
+    for _ in 0..4 {
+        rest(&mut visual);
+    }
+    assert!(
+        matches!(look(&mut visual), Look::StandIn(_)),
+        "no view shows that size, and it is all there is"
+    );
+    // The file is out of sight: it goes like any other.
+    show(&mut visual, None);
+    rest(&mut visual);
+    rest(&mut visual);
+    assert_eq!(service.read_with(&visual, |t, _| t.held_count()), 0);
 }
 
 /// At the biggest sizes a screenful is over the budget by itself, and a zoom must not turn its pictures into icons.

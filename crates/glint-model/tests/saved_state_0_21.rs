@@ -6,19 +6,20 @@
 #![cfg_attr(test, allow(clippy::missing_panics_doc, reason = "a test panics when it fails"))]
 
 use glint_model::columns::ColumnId;
-use glint_model::entries::{Sort, SortKey};
+use glint_model::entries::{FoldersAt, Sort, SortKey};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
 use glint_model::marks::Label;
 use glint_model::rank::Visit;
+use glint_model::shortcuts::Shortcuts;
 use glint_model::store::{
     Accent, AppSettings, AppState, Backdrop, CleanupSettings, CloudSettings, ColumnWidths, CompareSettings,
     FileOpSettings, FolderSettings, FolderView, FontSize, ForGoodSettings, GridSettings, HiddenSettings, HistoryItem,
     InterfaceSize, ListSettings, MatchOptions, Mode, OrderedMap, PanesSettings, PinnedSettings, PreviewPlace,
     PreviewSettings, QuickLookSettings, RailSettings, RemoteConnection, SavedSearch, SearchOptions, Session,
     SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings, StripSettings, TabScroll, TextSearchSettings,
-    TextWeight, Theme, ThisPcSettings, TransferSettings, TraySettings, ViewMode, WindowsIcons, Workspace,
-    parse_persisted, persisted_json,
+    TextWeight, Theme, ThisPcSettings, TitleBarSettings, TransferSettings, TraySettings, TreeSettings, ViewMode,
+    WindowsIcons, Workspace, parse_persisted, persisted_json,
 };
 use glint_model::{Location, Place};
 use serde::{Deserialize, Serialize};
@@ -135,10 +136,12 @@ fn expected() -> AppState {
             max_history_items: 200,
             start_folder: StartFolder::Last,
             show_hidden: true,
-            folders_first: false,
+            folders_at: FoldersAt::Among,
             group_by: GroupBy::Kind,
             list_columns: vec![ColumnId::Size, ColumnId::Modified, ColumnId::Label],
             gallery_folders: vec![PathBuf::from(r"D:\Camera"), PathBuf::from(r"\\nas\photos")],
+            // Newer than the file.
+            view: ViewMode::default(),
             tile_size: TileSize::Large,
             sort: Sort {
                 key: SortKey::Modified,
@@ -148,6 +151,8 @@ fn expected() -> AppState {
             find_max_results: Some(1000),
             find_exclusions: strings(&[".git"]),
             quick_shortcut: Some("Ctrl+Shift+Space".to_string()),
+            // Newer than the file.
+            shortcuts: Shortcuts::default(),
             columns: ColumnWidths {
                 date: Some(140.0),
                 size: Some(90.5),
@@ -174,6 +179,7 @@ fn expected() -> AppState {
             sidebar_folded: strings(&["Tags"]),
             sidebar_hidden: Vec::new(),
             sidebar_order: Vec::new(),
+            sidebar_foot_order: Vec::new(),
             quick_renames: strings(&["{name}_old"]),
             quick_folders: strings(&["{now:yyyy}"]),
             // 0.21.0 had none, and they aren't written while there are none.
@@ -196,6 +202,7 @@ fn expected() -> AppState {
             grid: GridSettings {
                 folder_pictures: true,
                 names: true,
+                wide_folders: false,
             },
             list: ListSettings::default(),
             quick_look: QuickLookSettings { plays: true },
@@ -220,9 +227,11 @@ fn expected() -> AppState {
                 sidebar_tiles: false,
             },
             // Newer than the file.
+            tree: TreeSettings::default(),
             clouds: CloudSettings::default(),
             rail: RailSettings::default(),
             hides: HiddenSettings::default(),
+            title_bar: TitleBarSettings::default(),
             windows_icons: WindowsIcons::default(),
             pinned: PinnedSettings::default(),
             transfers: TransferSettings { fast: true },
@@ -379,6 +388,7 @@ fn expected() -> AppState {
                         key: SortKey::Size,
                         desc: true,
                     }),
+                    folders_at: None,
                     group_by: None,
                     view: Some(ViewMode::List),
                     at: 1_765_100_000_000,
@@ -389,6 +399,7 @@ fn expected() -> AppState {
                 FolderView {
                     columns: None,
                     sort: None,
+                    folders_at: None,
                     group_by: None,
                     view: Some(ViewMode::Grid),
                     at: 1_765_050_000_000,
@@ -402,6 +413,7 @@ fn expected() -> AppState {
                         key: SortKey::Modified,
                         desc: true,
                     }),
+                    folders_at: None,
                     group_by: None,
                     view: None,
                     at: 1_764_990_000_000,

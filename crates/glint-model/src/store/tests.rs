@@ -1,6 +1,6 @@
 use super::*;
 use crate::custom::CustomCommand;
-use crate::entries::SortKey;
+use crate::entries::{FoldersAt, SortKey};
 use crate::grid::TileSize;
 use crate::groups::GroupBy;
 use crate::paths::KnownId;
@@ -219,6 +219,28 @@ fn pictures_on_folders_stay_out_of_the_file_until_they_are_switched_off() {
 }
 
 #[test]
+fn folders_as_wide_as_photos_are_off_and_kept_once_they_were_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.grid.wide_folders);
+    assert!(!persisted_json(&state).unwrap().contains("wideFolders"));
+    state.settings.grid.wide_folders = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""wideFolders":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn a_switch_for_light_and_dark_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.title_bar.mode_switch);
+    assert!(!persisted_json(&state).unwrap().contains("modeSwitch"));
+    state.settings.title_bar.mode_switch = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""modeSwitch":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn fast_moves_stay_out_of_the_file_until_they_are_switched_off() {
     let mut state = AppState::default();
     assert!(state.settings.transfers.fast);
@@ -297,6 +319,17 @@ fn the_sidebars_cloud_drives_are_off_and_kept_once_they_were_chosen() {
 }
 
 #[test]
+fn a_click_that_opens_the_trees_folders_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.tree.click_opens);
+    assert!(!persisted_json(&state).unwrap().contains("treeClickOpens"));
+    state.settings.tree.click_opens = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""treeClickOpens":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn a_sidebar_that_opens_on_hover_is_off_and_kept_once_it_was_chosen() {
     let mut state = AppState::default();
     assert!(!state.settings.rail.opens_on_hover);
@@ -304,6 +337,17 @@ fn a_sidebar_that_opens_on_hover_is_off_and_kept_once_it_was_chosen() {
     state.settings.rail.opens_on_hover = true;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""sidebarOpensOnHover":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn the_sidebars_foot_is_a_row_of_icons_and_the_file_says_so_once_it_is_not() {
+    let mut state = AppState::default();
+    assert!(state.settings.rail.compact_footer);
+    assert!(!persisted_json(&state).unwrap().contains("compactFooter"));
+    state.settings.rail.compact_footer = false;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""compactFooter":false"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -882,6 +926,92 @@ fn a_folders_grouping_is_kept_beside_its_sort_and_nothing_is_one_too() {
     assert_eq!(read(r#"{"view":"grid","at":5}"#).group_by, None);
     let newer = read(r#"{"view":"grid","groupBy":"project","at":5}"#);
     assert_eq!((newer.group_by, newer.view), (None, Some(ViewMode::Grid)));
+}
+
+#[test]
+fn how_folders_open_is_said_only_when_it_is_no_list() {
+    let text = |view| {
+        let settings = Settings {
+            view,
+            ..Settings::default()
+        };
+        serde_json::to_string(&settings).expect("JSON")
+    };
+    assert!(!text(ViewMode::List).contains(r#""view""#));
+    let photos = text(ViewMode::Photos);
+    assert!(photos.contains(r#""view":"photos""#), "{photos}");
+    let read: Settings = serde_json::from_str(&photos).expect("settings");
+    assert_eq!(read.view, ViewMode::Photos);
+    let newer: Settings = serde_json::from_str(r#"{"view":"globe","tileSize":"large"}"#).expect("settings");
+    assert_eq!((newer.view, newer.tile_size), (ViewMode::List, TileSize::Large));
+}
+
+#[test]
+fn only_changed_shortcuts_are_saved() {
+    let text = |settings: &Settings| serde_json::to_string(settings).expect("JSON");
+    assert!(!text(&Settings::default()).contains("shortcuts"));
+    let read = |saved: &str| -> Settings { serde_json::from_str(saved).expect("settings") };
+    let changed = read(r#"{"shortcuts":{"Up":[],"Back":["Alt+A","Backspace"]}}"#);
+    let saved = text(&changed);
+    assert!(
+        saved.contains(r#""quickShortcut":"Ctrl+Alt+F","shortcuts":{"Back":["Alt+A","Backspace"],"Up":[]},"#),
+        "{saved}"
+    );
+    assert_eq!(read(&saved), changed);
+    // Other settings don't suffer from what isn't a list of them.
+    let unread = read(r#"{"shortcuts":"Alt+A","tileSize":"large"}"#);
+    assert!(unread.shortcuts.is_empty() && unread.tile_size == TileSize::Large);
+}
+
+/// Up to version 1.0 it was a switch, on for folders first and off for folders among the files.
+#[test]
+fn the_place_of_folders_is_saved_as_the_switch_it_was_and_files_first_beside_that() {
+    let read = |saved: &str| {
+        let mut settings = Settings {
+            folders_at: FoldersAt::Among,
+            ..Settings::default()
+        };
+        let map = serde_json::from_str(&format!(r#"{{"foldersFirst":{saved}}}"#)).expect("an object");
+        let unread = settings.read_fields(map);
+        (settings.folders_at, unread)
+    };
+    for (at, saved) in [
+        (FoldersAt::First, "true"),
+        (FoldersAt::Among, "false"),
+        (FoldersAt::Last, r#""last""#),
+    ] {
+        assert_eq!(serde_json::to_string(&at).expect("JSON"), saved);
+        assert_eq!(read(saved), (at, vec![]));
+    }
+    // What a later version may have, or an edited file, changes nothing.
+    for unknown in [r#""middle""#, "1", "null", "{}"] {
+        assert_eq!(read(unknown), (FoldersAt::Among, vec!["foldersFirst"]), "{unknown}");
+    }
+    // A folder keeps its own beside its sort, and one that has none says nothing of it.
+    let mut s = AppState::default();
+    let set = |s: &mut AppState, change: FolderViewPatch| s.set_folder_view(&place("C:\\Downloads"), Some(change), 10);
+    let grid = Some(ViewMode::Grid);
+    set(
+        &mut s,
+        FolderViewPatch {
+            view: grid,
+            ..Default::default()
+        },
+    );
+    let text = |s: &AppState| serde_json::to_string(s.folder_view(&place("C:\\Downloads")).expect("a view"));
+    assert_eq!(text(&s).expect("JSON"), r#"{"view":"grid","at":10}"#);
+    let folders_at = Some(FoldersAt::Last);
+    set(
+        &mut s,
+        FolderViewPatch {
+            folders_at,
+            ..Default::default()
+        },
+    );
+    let text = text(&s).expect("JSON");
+    assert_eq!(text, r#"{"foldersFirst":"last","view":"grid","at":10}"#);
+    let kept: FolderView = serde_json::from_str(&text).expect("a view");
+    assert_eq!((kept.folders_at, kept.view), (folders_at, grid));
 }
 
 #[test]

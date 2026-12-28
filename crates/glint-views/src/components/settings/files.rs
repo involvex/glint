@@ -3,13 +3,16 @@
 
 use super::SettingsView;
 use super::widgets::{self, named, setting_row};
+use crate::components::keyed::{keyed, keys_of};
 use crate::components::tab_strip::Glyph;
 use crate::explorer::same_item;
 use crate::kit::prelude::*;
 use crate::platform::pickers;
-use crate::{actions, core_bridge, state, t, theme};
+use crate::{actions, core_bridge, i18n, state, t, theme};
+use glint_model::entries::FoldersAt;
 use glint_model::grid::{TILE_SIZES, TileSize};
-use glint_model::store::{PreviewPlace, Settings, StartFolder};
+use glint_model::location::Location;
+use glint_model::store::{PreviewPlace, Settings, StartFolder, ViewMode};
 
 impl SettingsView {
     /// What Glint opens on.
@@ -49,29 +52,60 @@ impl SettingsView {
     }
 
     /// What a folder lists, and how.
-    pub(super) fn listing(s: &Settings, t: &theme::Tokens) -> AnyElement {
+    pub(super) fn listing(s: &Settings, t: &theme::Tokens, cx: &App) -> AnyElement {
         let rows = vec![
             Self::flag(
                 "show-hidden",
                 t!("Show hidden items"),
-                Some(t!("Files and folders Windows marks as hidden · Ctrl+H")),
+                Some(keyed(
+                    "Files and folders Windows marks as hidden · {0}",
+                    &[&actions::ToggleHidden],
+                )),
                 s.show_hidden,
                 |s, v| s.show_hidden = v,
                 t,
             ),
-            Self::flag(
-                "folders-first",
-                t!("Folders first"),
-                None,
-                s.folders_first,
-                |s, v| s.folders_first = v,
+            Self::choice(
+                named(
+                    "folders-at",
+                    t!("Folders and files"),
+                    s.folder.per_folder_views.then(|| {
+                        t!("In every folder. Sort by, in a folder's right-click menu, changes it for that folder alone")
+                    }),
+                ),
+                &s.folders_at,
+                FoldersAt::ALL.map(|at| (at, i18n::translate(at.label()))).to_vec(),
+                |s, v| s.folders_at = v,
                 t,
+                cx,
+            ),
+            Self::choice(
+                named(
+                    "folder-view",
+                    t!("Folders open as"),
+                    Some(if s.folder.per_folder_views {
+                        t!("Another view you choose in a folder is for that folder alone")
+                    } else {
+                        t!("Another view you choose in a tab is for every folder in that tab")
+                    }),
+                ),
+                &s.view,
+                vec![
+                    (ViewMode::List, t!("List")),
+                    (ViewMode::Grid, t!("Grid")),
+                    // For translators: a way to show a folder: its pictures and videos side by side, each in its own shape.
+                    (ViewMode::Photos, t!("Photos")),
+                    (ViewMode::Columns, t!("Columns")),
+                ],
+                |s, v| s.view = v,
+                t,
+                cx,
             ),
             Self::flag(
                 "per-folder-views",
                 t!("Each folder keeps its own view"),
                 Some(t!(
-                    "Its columns, sort, grouping and list or grid, as you last set them there; until then, its kind's (a folder of pictures shows dimensions and when each was taken). Right-click the list's header for the columns"
+                    "Its columns, sort, grouping and view, as you last set them there; until then, its kind's (a folder of pictures shows dimensions and when each was taken). Off, all folders are sorted alike, and a tab shows them all in the view you choose in it. Right-click the list's header for the columns"
                 )),
                 s.folder.per_folder_views,
                 |s, v| s.folder.per_folder_views = v,
@@ -80,7 +114,10 @@ impl SettingsView {
             Self::flag(
                 "double-click-up",
                 t!("Double-click an empty part to go up"),
-                Some(t!("Beside the files, in the list and the grid. Alt+Up does the same")),
+                Some(keyed(
+                    "Beside the files, in the list and the grid. {0} does the same",
+                    &[&actions::Up],
+                )),
                 s.list.double_click_up,
                 |s, v| s.list.double_click_up = v,
                 t,
@@ -88,8 +125,9 @@ impl SettingsView {
             Self::flag(
                 "list-thumbnails",
                 t!("Thumbnails in the list"),
-                Some(t!(
-                    "Pictures and videos show a small one in place of their type's icon. Programs and shortcuts show their own icon. The grid view (Ctrl+Shift+2) shows thumbnails for every file Windows has one of."
+                Some(keyed(
+                    "Pictures and videos show a small one in place of their type's icon. Programs and shortcuts show their own icon. The grid view ({0}) shows thumbnails for every file Windows has one of.",
+                    &[&actions::GridView],
                 )),
                 s.preview.list_thumbnails,
                 |s, v| s.preview.list_thumbnails = v,
@@ -122,8 +160,9 @@ impl SettingsView {
                 named(
                     "tile-size",
                     t!("Tile size in the grid"),
-                    Some(t!(
-                        "In every tab. Ctrl+wheel, Ctrl+= and Ctrl+- in the grid change it for one tab."
+                    Some(keyed(
+                        "In every tab, and for Photos too. Ctrl+wheel, {0} and {1} there change it for one tab.",
+                        &[&actions::GridLarger, &actions::GridSmaller],
                     )),
                 ),
                 &s.tile_size,
@@ -149,10 +188,20 @@ impl SettingsView {
                 "folder-pictures",
                 t!("Pictures on folders"),
                 Some(t!(
-                    "In the grid, the first pictures in a folder stand in its pocket, or its album's cover does. The folders of a network drive stay plain."
+                    "In the grid, the first pictures in a folder stand in its pocket, or its album's cover does."
                 )),
                 s.grid.folder_pictures,
                 |s, v| s.grid.folder_pictures = v,
+                t,
+            ),
+            Self::flag(
+                "wide-folders",
+                t!("Larger folders in the grid"),
+                Some(t!(
+                    "As wide as photos at every tile size, so the pictures on them are larger too. Off, they leave some room at their sides in smaller tiles."
+                )),
+                s.grid.wide_folders,
+                |s, v| s.grid.wide_folders = v,
                 t,
             ),
         ];
@@ -213,6 +262,18 @@ impl SettingsView {
                 t,
             ),
             widgets::switch_row(
+                "tree-click-opens",
+                t!("Open the tree's folders with a click"),
+                Some(t!(
+                    "A click on a folder under a drive or a place in the sidebar goes to it. Off, a click shows the folders in it"
+                )),
+                s.tree.click_opens,
+                !s.sidebar.folder_tree,
+                |on, _, cx| state::update(cx, |s| s.tree.click_opens = on),
+                t,
+            )
+            .into_any_element(),
+            widgets::switch_row(
                 "tree-follows",
                 t!("Open the sidebar to the folder shown"),
                 Some(t!(
@@ -246,6 +307,18 @@ impl SettingsView {
                 t,
             )
             .into_any_element(),
+            widgets::switch_row(
+                "sidebar-compact-footer",
+                t!("Compact sidebar footer"),
+                Some(t!(
+                    "Show Plugins, Themes and Settings as icons side by side instead of labeled rows"
+                )),
+                s.rail.compact_footer,
+                s.rail.opens_on_hover,
+                |on, _, cx| state::update(cx, |s| s.rail.compact_footer = on),
+                t,
+            )
+            .into_any_element(),
             Self::flag(
                 "sidebar-clouds",
                 t!("Cloud drives in the sidebar"),
@@ -269,7 +342,9 @@ impl SettingsView {
         );
         setting_row(
             t!("What the sidebar shows"),
-            Some(t!("Hide sections and places, or put them in another order")),
+            Some(t!(
+                "Hide sections, places, or footer buttons, and put them in another order"
+            )),
             vec![edit.into_any_element()],
             t,
         )
@@ -364,7 +439,7 @@ impl SettingsView {
                     .px(space(4.))
                     .py(space(1.5))
                     .text_size(theme::size::SM)
-                    .child(Glyph::Folder.picture(across, false, cx))
+                    .child(Glyph::Folder.picture(Some(&Location::from_path(path)), across, false, cx))
                     .child(widgets::path_line(folder.clone().into()))
                     .child(
                         Button::new(widgets::id(&["settings-gallery-remove", &i.to_string()]))
@@ -414,7 +489,7 @@ impl SettingsView {
             Self::flag(
                 "preview-pane",
                 t!("Preview pane"),
-                Some(t!("Alt+P")),
+                keys_of(&actions::TogglePreview),
                 s.preview.show_preview_pane,
                 |s, v| s.preview.show_preview_pane = v,
                 t,
@@ -514,8 +589,9 @@ impl SettingsView {
             Self::flag(
                 "confirm-delete-for-good",
                 t!("Ask before deleting for good"),
-                Some(t!(
-                    "Without it, Shift+Del deletes at once, and nothing brings it back. Glint still asks in the Recycle Bin, and about what is too big for it"
+                Some(keyed(
+                    "Without it, {0} deletes at once, and nothing brings it back. Glint still asks in the Recycle Bin, and about what is too big for it",
+                    &[&actions::DeletePermanently],
                 )),
                 s.for_good.confirm,
                 |s, v| s.for_good.confirm = v,

@@ -19,25 +19,30 @@ use crate::explorer::errors::{
     VersionError,
 };
 use crate::explorer::find_types::{FindOptions, Found, SearchIndex};
+use crate::explorer::folder_icons::Reach;
 use crate::explorer::nav::same_item;
 use crate::explorer::ops_types::{ClipboardFiles, ClipboardMode, FileOp, JobKind, NewItem, NewKind, Performed};
 use crate::explorer::source::{CompressRequest, DriveList, Effect, Fut, Resolved, Source};
 use crate::explorer::types::{Drive, DriveKind, KnownFolder, ListError, ListKind, Listed};
 use glint_core::access::Access;
+use glint_core::archive::Forgotten;
 use glint_core::fsx::Fingerprint;
 use glint_core::host::async_runtime::JoinError;
 use glint_core::host::ipc::Channel;
 use glint_core::index::Elsewhere;
 use glint_core::plugins::{Carried, Step};
 use glint_core::shell::{Done, Mover, WindowsError};
+use glint_core::thumbs::FolderIcon;
 use glint_model::better_names::Told;
 use glint_model::covers::{Covers, covers};
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::paths::{RECYCLE_BIN, into_text, parent_path};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use windows::Win32::Foundation::E_FAIL;
 
 impl Source for FakeDisk {
@@ -114,11 +119,6 @@ impl Source for FakeDisk {
         })
     }
 
-    fn phones(&self) -> Fut<Vec<glint_core::phones::Phone>> {
-        let phones = self.state.borrow().phones.clone();
-        Box::pin(async move { phones })
-    }
-
     fn known_folders(&self) -> Fut<Vec<KnownFolder>> {
         let known = self.state.borrow().known.clone();
         Box::pin(async move { known })
@@ -131,8 +131,7 @@ impl Source for FakeDisk {
             .resolves
             .get(text)
             .or_else(|| state.resolves.get(text.trim()))
-            .cloned()
-            .or_else(|| phone_on_disk(&state, text.trim()));
+            .cloned();
         let text = text.to_string();
         Box::pin(async move { found.ok_or_else(|| glint_core::fsx::Error::NotFound(text).into()) })
     }
@@ -437,6 +436,16 @@ impl Source for FakeDisk {
         })
     }
 
+    fn forget_passwords(&self, shown: &[String], unused: Duration) -> Forgotten {
+        let passwords = &mut self.state.borrow_mut().arch.passwords;
+        passwords.asked.push((shown.to_vec(), unused));
+        std::mem::take(&mut passwords.next)
+    }
+
+    fn idle(&self) -> Duration {
+        self.state.borrow().arch.passwords.idle
+    }
+
     fn clipboard_promises(&self) -> bool {
         !self.state.borrow().promised.is_empty()
     }
@@ -692,7 +701,7 @@ impl Source for FakeDisk {
             let failure = state.arch.fail_open.take().map(|message| match &how {
                 OpenHow::Default => OpenWithError::Open(OpenError::Shell(core_error(message))),
                 OpenHow::Picker => OpenWithError::Shell(core_error(message)),
-                OpenHow::Editor(_) | OpenHow::EditorAt { .. } => OpenWithError::Editor(std::io::Error::other(message)),
+                OpenHow::Editor(_) | OpenHow::EditorAt { .. } => OpenWithError::Editor(io::Error::other(message)),
             });
             state.arch.opened.push((path, how));
             failure.map_or(Ok(()), Err)
@@ -863,6 +872,23 @@ impl Source for FakeDisk {
         })
     }
 
+    fn folder_icon(&self, folder: &Path, reach: Reach) -> Fut<io::Result<Option<FolderIcon>>> {
+        let state = self.state.clone();
+        let folder = folder.to_path_buf();
+        let gate = state.borrow().gates.get(&key(&folder)).cloned();
+        state.borrow_mut().icons_asked.push((folder.clone(), reach));
+        let icon = state.borrow().folder_icons.get(&folder).cloned();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
+            if is_away(&state.borrow(), &folder) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(icon)
+        })
+    }
+
     fn told(&self, path: &Path) -> Fut<Told> {
         let told = self.state.borrow().told.get(path).cloned();
         Box::pin(async move { told.unwrap_or_default() })
@@ -989,44 +1015,6 @@ impl Source for FakeDisk {
 /// Whether something is at `path`. No folder lists a drive, which is there.
 fn is_there(state: &State, path: &Path) -> bool {
     path.parent().is_none() || entry_of(state, path).is_some()
-}
-
-/// A stored phone path, or a This PC display path, that the fake disk has.
-fn phone_on_disk(state: &State, text: &str) -> Option<Resolved> {
-    let stored = if glint_model::shell_path::is_shell_path(text) {
-        text.to_string()
-    } else {
-        display_on_disk(state, text)?
-    };
-    if state.folders.contains_key(&key(&stored)) {
-        return Some(Resolved::Folder(Location::parse(&stored)));
-    }
-    let parent = glint_model::shell_path::parent(&stored)?;
-    state.folders.get(&key(&parent)).and_then(|folder| {
-        folder
-            .entries
-            .iter()
-            .any(|entry| into_text(&entry.path) == stored)
-            .then(|| Resolved::File(PathBuf::from(stored)))
-    })
-}
-
-fn display_on_disk(state: &State, text: &str) -> Option<String> {
-    let (first, rest) = text.split_once(['\\', '/'])?;
-    if !glint_model::aware::path::this_pc_name(first) || rest.is_empty() {
-        return None;
-    }
-    let mut names = rest.split(['\\', '/']).filter(|name| !name.is_empty());
-    let device = names.next()?;
-    let phone = state
-        .phones
-        .iter()
-        .find(|phone| phone.name.eq_ignore_ascii_case(device))?;
-    let mut path = phone.path.clone();
-    for name in names {
-        path = glint_model::shell_path::join(&path, name)?;
-    }
-    Some(path)
 }
 
 /// A fake operation's failure as core gives it: one that stopped partway keeps what it did.
