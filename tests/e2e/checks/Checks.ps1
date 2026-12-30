@@ -22,7 +22,8 @@ function Complete-Rename {
 
 Add-Check 'launch' 'the app starts on the folder it was given, with a named window, tab, address bar and listing' {
     $main = Get-MainWindow
-    Assert-True $main 'the main window exists and is called Glint'
+    Assert-True $main 'the main window exists'
+    Assert-Equal $main.Title $script:ArenaLeaf 'the window is named after the folder'
     Assert-True (($main.Right - $main.Left) -gt 600) 'the window has a usable size'
     Assert-True (Find-El -Type Group -Name 'Address bar') "the address bar is named 'Address bar'"
     Assert-True (Find-El -Type ToolBar -Name 'Commands') "the command bar is named 'Commands'"
@@ -55,9 +56,11 @@ Add-Check 'keyboard-list' 'arrows, Home, End, type-ahead, Enter on a folder, Bac
     Assert-Eventually { Test-SelectedIs 'inbox' } 'back on inbox'
     Send-Key 'enter'
     Assert-Eventually { (Get-TabTitle) -eq 'inbox' } 'Enter opens the folder (the tab is called inbox)'
+    Assert-Eventually { (Get-MainWindow).Title -eq 'inbox' } 'the window is named inbox too'
     Assert-Eventually { Test-RowNamesAre 'inner.txt' } 'the folder lists its file'
     Send-Key 'backspace'
     Assert-Eventually { (Get-TabTitle) -eq $script:ArenaLeaf } 'Backspace goes back to the arena'
+    Assert-Eventually { (Get-MainWindow).Title -eq $script:ArenaLeaf } 'and the window is named after the arena again'
     Assert-Eventually { Test-RowsShown (Get-ArenaNames) } 'the arena lists everything again'
 
     Select-Row 'inbox'

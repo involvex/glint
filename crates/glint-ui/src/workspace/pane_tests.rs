@@ -3,13 +3,13 @@
 use super::Workspace;
 use crate::actions;
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{self, Explorer};
+use crate::explorer::{self, Explorer, NavOptions, Wider};
 use crate::kit::prelude::*;
 use crate::testing;
 use glint_model::location::Location;
 use glint_model::mosaic::{Arrangement, Side, Spot};
 use glint_model::style::TabsAt;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::TestWindowExt;
 
 /// A window on one folder of a fake disk.
 pub(super) fn open_workspace(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Workspace>) {
@@ -228,7 +228,7 @@ fn the_tabs_of_the_second_pane_go_along_with_it(cx: &mut TestAppContext) {
 fn act(visual: &mut VisualTestContext, f: impl FnOnce(&mut Explorer, &mut Context<Explorer>)) {
     visual.update(|_, cx| explorer::explorer(cx).update(cx, f));
     visual.run_until_parked();
-    visual.update(test::TestWindowExt::render_frame);
+    visual.update(TestWindowExt::render_frame);
 }
 
 /// The panes that have views, by their numbers.
@@ -263,7 +263,7 @@ fn a_tab_with_several_folders_has_a_pane_for_each_while_it_is_in_front(cx: &mut 
     }
     // This PC has no head of its own: there is a line to carry the pane by, and to close it with.
     act(&mut visual, |e, cx| {
-        e.navigate(Location::default(), explorer::NavOptions::default(), cx);
+        e.navigate(Location::default(), NavOptions::default(), cx);
     });
     let line = pane_at(&mut visual, "pane-line", 2);
     assert!(pane_at(&mut visual, "pane", 2).contains(&line.center()));
@@ -400,6 +400,87 @@ fn a_key_shows_the_folder_in_the_other_pane(cx: &mut TestAppContext) {
     visual.dispatch_action(actions::OtherPaneHere);
     visual.run_until_parked();
     assert_eq!(after(&mut visual, "f6"), (1, disk.clone(), disk));
+}
+
+/// The taskbar and Alt+Tab read the window title. It names the folder in front, follows a tab, the other pane and a
+/// search, and goes back to the folder when the search ends.
+#[gpui_kit::test]
+fn the_window_title_names_the_folder_in_front(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = FakeDisk::new();
+    disk.folder("C:\\", vec![folder("C:\\", "Work"), folder("C:\\", "Other")]);
+    disk.folder("C:\\Work", vec![file("C:\\Work", "notes.txt", 120, 0)]);
+    disk.folder("C:\\Other", vec![file("C:\\Other", "other.txt", 1, 0)]);
+    cx.update(|cx| {
+        testing::init(cx);
+        explorer::init_with(cx, disk.source());
+    });
+    let (mut visual, workspace) = testing::open_window(cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)));
+    visual.update(|_, cx| {
+        explorer::explorer(cx).update(cx, |e, cx| {
+            e.init_explorer(
+                vec![explorer::LaunchTarget {
+                    path: Location::from_path("C:\\Work"),
+                    select: None,
+                }],
+                cx,
+            )
+            .detach();
+        });
+    });
+    visual.run_until_parked();
+    let title = |visual: &mut VisualTestContext| {
+        visual.update(TestWindowExt::render_frame);
+        workspace.read_with(visual, |workspace, _| workspace.window_title().unwrap_or("").to_owned())
+    };
+    assert_eq!(title(&mut visual), "Work");
+
+    visual.update(|_, cx| {
+        explorer::explorer(cx).update(cx, |e, cx| e.new_tab(Some(Location::from_path("C:\\Other")), cx));
+    });
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "Other");
+
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, |e, cx| e.select_tab(1, cx)));
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "Work");
+
+    visual.update(|_, cx| {
+        explorer::explorer(cx).update(cx, |e, cx| {
+            e.navigate(Location::default(), NavOptions::default(), cx);
+        });
+    });
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "This PC");
+
+    visual.update(|_, cx| {
+        explorer::explorer(cx).update(cx, |e, cx| {
+            e.navigate(Location::from_path("C:\\Work"), NavOptions::default(), cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        explorer::explorer(cx).update(cx, |e, cx| e.run_find("notes", &Wider::default(), cx).detach());
+    });
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "notes");
+
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, Explorer::clear_find));
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "Work");
+
+    visual.update(|_, cx| {
+        explorer::explorer(cx).update(cx, |e, cx| {
+            e.toggle_dual(cx);
+            e.focus_pane(1, cx);
+            e.navigate(Location::from_path("C:\\Other"), NavOptions::default(), cx);
+        });
+    });
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "Other");
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, |e, cx| e.focus_pane(0, cx)));
+    visual.run_until_parked();
+    assert_eq!(title(&mut visual), "Work");
 }
 
 #[gpui_kit::test]

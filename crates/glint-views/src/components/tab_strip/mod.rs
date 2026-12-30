@@ -282,6 +282,13 @@ pub(crate) fn name_of(explorer: &Explorer, tab: Option<&Tab>) -> String {
     }
 }
 
+/// What the active pane's tab is called, as the window names itself: a search by its query, a folder by its name.
+/// Several folders tiled in one tab still name the folder that has the keyboard, not the row of the group.
+#[must_use]
+pub fn active_name(explorer: &Explorer) -> String {
+    name_of(explorer, explorer.active_tab())
+}
+
 /// The picture for what a tab shows: a search, a special place, a known folder, a drive, an archive, else a folder.
 pub(crate) fn glyph_of(explorer: &Explorer, tab: Option<&Tab>) -> Glyph {
     match tab {

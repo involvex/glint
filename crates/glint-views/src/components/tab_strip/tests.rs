@@ -7,12 +7,12 @@ use crate::components::menus::MenuViewEvent;
 use crate::components::mosaic::{MosaicEvent, MosaicHand, TileIsland, TileZone, mosaic};
 use crate::components::row_facts::fake::{MarksBackend, Media};
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{NavOptions, tags};
+use crate::explorer::{NavOptions, Wider, tags};
 use crate::platform::dragdrop::Answer;
 use crate::testing::{self, bounds_of as bounds, card};
 use glint_model::location::Location;
 use glint_model::marks::Marks;
-use glint_model::mosaic::Spot;
+use glint_model::mosaic::{Side, Spot};
 use glint_model::paths::into_text;
 use gpui_kit::test::{ClickOptions, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -1404,6 +1404,33 @@ fn a_tabs_card_goes_when_the_wheel_moves_another_tab_under_the_pointer(cx: &mut 
     rest(&mut cx, 450);
     let (_, label) = card(&mut cx).expect("the card of the tab now under the pointer");
     assert!(label.starts_with("a, "), "{label}");
+}
+
+/// The name the window takes from the tab in front: a place, a folder, a search, and the folder of a tiled group.
+#[gpui_kit::test]
+fn the_name_in_front_is_the_folder_a_place_or_the_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _) = open(cx, false);
+    let shown = |cx: &mut VisualTestContext| {
+        let explorer = ex(cx);
+        cx.update(|_, cx| active_name(explorer.read(cx)))
+    };
+    assert_eq!(shown(&mut cx), "This PC");
+    act(&mut cx, |e, cx| {
+        e.navigate(Location::parse("C:\\a"), NavOptions::default(), cx);
+    });
+    assert_eq!(shown(&mut cx), "a");
+    act(&mut cx, |e, cx| {
+        e.run_find("notes", &Wider::default(), cx).detach();
+    });
+    assert_eq!(shown(&mut cx), "notes");
+    act(&mut cx, Explorer::clear_find);
+    assert_eq!(shown(&mut cx), "a");
+    act(&mut cx, |e, cx| {
+        e.tile_folder(Location::parse("C:\\b"), &Spot::Edge(Side::End), cx);
+    });
+    // The new pane takes the keyboard, so the name is that folder and not the group's row.
+    assert_eq!(shown(&mut cx), "b");
 }
 
 #[gpui_kit::test]

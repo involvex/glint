@@ -282,6 +282,7 @@ impl Render for Workspace {
         let _span = crate::perf::span("workspace");
         parts::begin(window);
         self.cue_stages(window, cx);
+        self.follow_window_title(window, cx);
         self.follow_active_pane(cx);
         self.follow_slim(window, cx);
         // Its room changes with the window's width and with what else is in it.

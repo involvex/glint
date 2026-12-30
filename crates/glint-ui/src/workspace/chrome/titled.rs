@@ -6,6 +6,7 @@ use super::layout::FLAT_BAR_HEIGHT;
 use super::sheet::CARD_GAP;
 use crate::components::pane_head;
 use crate::components::tab_strip::{self, TabStrip};
+use crate::explorer;
 use crate::kit::joined::rows_fill;
 use crate::kit::parts::{Part, probe};
 use crate::kit::prelude::*;
@@ -25,6 +26,20 @@ impl Workspace {
     /// Whether this window has its tabs in the title bar. One that answers a dialog has none.
     pub(super) fn has_tabs_in_title(&self, cx: &App) -> bool {
         self.dialog.is_none() && state::settings(cx).style.tabs == TabsAt::Title
+    }
+
+    /// Names the window after the folder in front, so the taskbar and Alt+Tab do too. A window that answers a
+    /// dialog keeps the title the program gave it. The title is set again only when that name changes.
+    pub(super) fn follow_window_title(&mut self, window: &mut Window, cx: &App) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let name = tab_strip::active_name(explorer::explorer(cx).read(cx));
+        if self.window_title.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        window.set_window_title(&name);
+        self.window_title = Some(name);
     }
 
     /// Whether the rows under the title bar are a part of the window, which the tab that is shown goes on into. In one of
