@@ -178,6 +178,11 @@ pub static COMMANDS: &[Command] = &[
         || Box::new(actions::BatchRename),
         english!("Rename several, with find and replace"),
     ),
+    command(
+        Group::Files,
+        || Box::new(actions::DoTheRest),
+        english!("Rename the rest the same way"),
+    ),
     command(Group::Files, || Box::new(actions::Delete), english!("Delete")),
     command(
         Group::Files,
@@ -429,6 +434,16 @@ pub static COMMANDS: &[Command] = &[
         english!("The pane below"),
     ),
     command(Group::Panes, || Box::new(actions::SwapPanes), english!("Swap panes")),
+    command(
+        Group::Panes,
+        || Box::new(actions::ShowInOtherPane),
+        english!("Show this folder in the other pane"),
+    ),
+    command(
+        Group::Panes,
+        || Box::new(actions::OtherPaneHere),
+        english!("Open the other pane's folder here"),
+    ),
     command(
         Group::Panes,
         || Box::new(actions::MovePane { side: Side::Start }),

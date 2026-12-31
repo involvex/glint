@@ -16,7 +16,9 @@ use glint_model::location::Location;
 use glint_model::paths::THIS_PC;
 use glint_model::store::ViewMode;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt};
-use gpui_kit::{AppContext as _, Bounds, ElementId, Entity, Pixels, Role, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AccessibleAction, AppContext as _, Bounds, ElementId, Entity, Pixels, Role, TestAppContext, VisualTestContext,
+};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -90,6 +92,39 @@ fn assert_all_named(cx: &mut VisualTestContext, view: &str) {
     );
 }
 
+/// Opens each list to choose from that is on screen, as a screen reader does, and closes it again: it is named as its box
+/// is, and each of its lines has a name. Gives how many there were.
+#[track_caller]
+fn assert_lists_named(cx: &mut VisualTestContext, view: &str) -> usize {
+    let elements = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.elements()
+        })
+    };
+    let mut boxes = elements(cx);
+    boxes.retain(|one| one.role() == Some(Role::ComboBox) && one.visible() && one.disabled() != Some(true));
+    for one in &boxes {
+        cx.simulate_a11y_action(one.path(), AccessibleAction::Click);
+        let open = elements(cx);
+        let list = open
+            .iter()
+            .find(|list| list.role() == Some(Role::List) && list.label() == one.label());
+        let list = list.unwrap_or_else(|| panic!("{view}: no list is named as {one:?}"));
+        let names: Vec<_> = open
+            .iter()
+            .filter(|line| line.role() == Some(Role::ListItem) && line.path().starts_with(list.path()))
+            .map(|line| line.label().unwrap_or_default().trim())
+            .collect();
+        assert!(
+            !names.is_empty() && !names.contains(&""),
+            "{view}: {names:?} in {list:?}"
+        );
+        cx.simulate_a11y_action(one.path(), AccessibleAction::Click);
+    }
+    boxes.len()
+}
+
 /// A 24-bit BMP of one color, the simplest picture to make by hand.
 fn bmp(width: u32, height: u32) -> Vec<u8> {
     let row = (width * 3).div_ceil(4) * 4;
@@ -116,23 +151,23 @@ fn bmp(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// A temp folder with a text file and a picture in it, so the preview has something real to read.
-struct Files {
+pub(crate) struct Files {
     dir: Scratch,
 }
 
 impl Files {
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         let dir = Scratch::new(&format!("a11y-{tag}"));
         let _ = std::fs::write(dir.join("notes.txt"), "Some notes\nA second line\n");
         let _ = std::fs::write(dir.join("pic.bmp"), bmp(8, 8));
         Files { dir }
     }
 
-    fn path(&self) -> String {
+    pub(crate) fn path(&self) -> String {
         self.dir.to_string_lossy().into_owned()
     }
 
-    fn join(&self, name: &str) -> String {
+    pub(crate) fn join(&self, name: &str) -> String {
         self.dir.join(name).to_string_lossy().into_owned()
     }
 }
@@ -145,7 +180,7 @@ fn open_workspace(cx: &mut TestAppContext, files: &Files, rtl: bool) -> (VisualT
 }
 
 /// [`open_workspace`], with the fake disk too (to say what a search inside files finds).
-fn open_workspace_on(
+pub(crate) fn open_workspace_on(
     cx: &mut TestAppContext,
     files: &Files,
     rtl: bool,
@@ -210,7 +245,7 @@ fn open_workspace_on(
 /// Lets the window come to rest with `done` holding: rounds of the test clock moving on (the preview waits a
 /// moment before it reads the selection) and of what is ready running, until what core's threads read for the
 /// window is in: the preview's file and the rows' facts.
-fn settle(
+pub(crate) fn settle(
     cx: &mut VisualTestContext,
     workspace: &Entity<Workspace>,
     what: &str,
@@ -238,7 +273,7 @@ fn at_rest(cx: &mut VisualTestContext, workspace: &Entity<Workspace>) -> bool {
 }
 
 /// The first pane shows `view`.
-fn shows(view: Shown) -> impl FnMut(&mut VisualTestContext) -> bool {
+pub(crate) fn shows(view: Shown) -> impl FnMut(&mut VisualTestContext) -> bool {
     move |cx| cx.update(|_, cx| shown_in(0, cx) == Some(view))
 }
 
@@ -263,7 +298,7 @@ fn bounds_of(cx: &mut VisualTestContext, id: &'static str) -> Option<Bounds<Pixe
 
 /// Selects `names` in the folder and waits for the preview to show them, with what it reads: one item's own
 /// preview, or the deck of several.
-fn select(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, files: &Files, names: &[&str]) {
+pub(crate) fn select(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, files: &Files, names: &[&str]) {
     let paths: Vec<String> = names.iter().map(|name| files.join(name)).collect();
     let one = match paths.as_slice() {
         [path] => Some(PathBuf::from(path)),
@@ -283,7 +318,7 @@ fn select(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, files: &Fil
     });
 }
 
-fn go(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, path: &str) {
+pub(crate) fn go(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, path: &str) {
     let location = Location::parse(path);
     let wanted = location.clone();
     cx.update(|_, cx| explorer::explorer(cx).update(cx, |e, cx| e.navigate(location, NavOptions::default(), cx)));
@@ -303,6 +338,7 @@ pub(crate) fn sweep(cx: &mut VisualTestContext, view: &str, at_least: usize) {
     let seen = interactive_count(cx);
     assert!(seen >= at_least, "{view}: the sweep sees the controls, saw only {seen}");
     assert_all_named(cx, view);
+    assert_lists_named(cx, view);
 }
 
 #[gpui_kit::test]
@@ -551,18 +587,18 @@ fn every_section_of_settings_has_every_control_named(cx: &mut TestAppContext) {
         testing::set_rtl(rtl);
         let sections: Vec<&'static str> = crate::components::settings::SettingsView::all_sections();
         assert!(sections.len() >= 8, "Settings has its sections, saw {sections:?}");
-        let mut seen = 0;
+        let (mut seen, mut lists) = (0, 0);
         for section in sections {
             view.update(&mut visual, |v, cx| v.scroll_to(section, cx));
             settle_settings(&mut visual, |_| true);
             visual.run_until_parked();
             seen += interactive_count(&mut visual);
-            assert_all_named(
-                &mut visual,
-                &format!("Settings, {section}{}", if rtl { " (Arabic)" } else { "" }),
-            );
+            let name = format!("Settings, {section}{}", if rtl { " (Arabic)" } else { "" });
+            assert_all_named(&mut visual, &name);
+            lists += assert_lists_named(&mut visual, &name);
         }
         assert!(seen > 30, "the sweep sees Settings' controls, saw {seen}");
+        assert!(lists >= 5, "of the fonts and of the languages, saw {lists}");
         testing::set_rtl(false);
     }
 }

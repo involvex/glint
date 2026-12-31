@@ -2,29 +2,39 @@
 //!
 //! Letting go of the view lets go of the engine, which pauses and shuts down.
 //!
+//! A video can begin with its cover (`PlayerView::covered`): the picture Windows has of it, as File Explorer shows it.
+//! The file is opened once that is pressed, and the cover stays until the first frame is there.
+//!
 //! A codec Windows lacks (HEVC, AV1, VP9 without their Store extension…), or a kind of file it doesn't read (FLV, AIFF,
 //! APE…), makes the engine say [`Event::Failed`]. `media_tools::cant_play`'s card is shown then, which has FFmpeg make a
 //! copy that plays, and the player plays the copy. The engine's own error decides, not ffprobe's guess (`media_probe`'s
 //! `playable` goes by a list of codecs of its own, not by what Windows has).
+//!
+//! A video's sound that Windows lacks a codec for (AC-3 on a new Windows 11, DTS…) needs no copy: FFmpeg decodes it while
+//! the video plays (`mf`), and where there is no FFmpeg the player offers to install it (`silent`).
 
+mod cover;
 mod draw;
 pub mod engine;
 #[cfg(test)]
 pub(super) mod fake;
 pub mod mf;
 pub mod scrub;
+mod silent;
 pub mod sources;
 #[cfg(test)]
 mod tests;
 pub mod wave;
 
-pub use engine::{Command, Engine, Event, Facts, Frame, Kind, Opened, PlayError};
+pub use cover::Cover;
+pub use engine::{Command, Engine, Event, Facts, Frame, Kind, Opened, PlayError, Sound};
 pub use scrub::{Scrub, ShowingChanged};
 pub use sources::{PlayerSources, player_sources};
 
 use super::Place;
 use super::picture::retire;
 use super::room::Room;
+use super::sources::Fut;
 use super::states::{Waiting, copied_first};
 use super::trouble::Trouble;
 use crate::dialogs::media_tools::{self, CantPlay, CantPlayEvent};
@@ -37,7 +47,8 @@ use glint_model::entries::{FileEntry, is_archived, is_off_disk};
 use glint_model::errors::WithSources;
 use glint_model::paths::into_text;
 use glint_win::media::engine::{EngineError, MediaError};
-use gpui_kit::{KeyBinding, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Task, actions};
+use gpui_kit::{KeyBinding, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Task, actions};
+use silent::Offer;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -110,6 +121,8 @@ pub fn bind_keys(cx: &mut App) {
 
 /// What the player shows.
 enum Phase {
+    /// Nothing is opened yet: a video's cover is there until it is to play.
+    Covered,
     /// A file in an archive is being copied out to play.
     Extracting,
     /// The engine has the file (loading or playing).
@@ -136,7 +149,7 @@ enum Playback {
     Ended,
 }
 
-/// What is read of a recording beside playing it: its cover, or its waveform.
+/// What is read of a file beside playing it: its cover, or a recording's waveform.
 enum Beside<T> {
     /// It is being read.
     Coming,
@@ -190,6 +203,8 @@ pub struct PlayerView {
     /// The playable copy `CantPlay` made, when it did (`copy`).
     copy: Option<String>,
     facts: Facts,
+    /// To install FFmpeg, while the video's sound needs that.
+    offer: Option<Offer>,
     loaded: bool,
     position: f64,
     playback: Playback,
@@ -199,7 +214,8 @@ pub struct PlayerView {
     volume: Volume,
     rate: f64,
     frame: Option<Frame>,
-    cover: Beside<Arc<RenderImage>>,
+    /// A recording's cover, or a video's until its first frame is there.
+    cover: Beside<Cover>,
     peaks: Beside<Arc<Vec<f32>>>,
     /// Where the player is, and so where its controls go.
     room: Room,
@@ -221,10 +237,11 @@ pub struct PlayerView {
     wave_focus: FocusHandle,
     /// The spinner for what takes a moment (copying out of an archive, the first frame).
     waiting_card: Entity<Waiting>,
+    /// Of `waiting_card`, whose spinner is on a video's cover once that was pressed.
+    waiting_watch: Keep<Subscription>,
     tasks: Vec<Task<()>>,
     events: Keep<Task<()>>,
     card_watch: Keep<Subscription>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl PlayerView {
@@ -232,18 +249,33 @@ impl PlayerView {
     /// engine opens at once, off the UI thread, and the file's own work (the cover, the waveform, the transcript)
     /// starts beside it.
     pub fn new(entry: FileEntry, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::unopened(entry, kind, cx);
+        view.begin(window, cx);
+        view
+    }
+
+    /// The player for `entry`, a video, showing its cover until it is to play. Until then it doesn't open the file, or have
+    /// it copied out of an archive.
+    pub(super) fn covered(entry: FileEntry, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::unopened(entry, Kind::Video, cx);
+        let still = (view.sources.still)(&view.entry);
+        view.read_cover(still, cx);
+        view
+    }
+
+    fn unopened(entry: FileEntry, kind: Kind, cx: &mut Context<Self>) -> Self {
         bind_keys(cx);
         let sources = player_sources(cx);
         let waiting_card = cx.new(|cx| Waiting::new(&entry, copied_first(&entry), cx));
-        let subscriptions = Vec::new();
-        let mut view = PlayerView {
+        PlayerView {
             kind,
             file: None,
             sources,
-            phase: Phase::Playing,
+            phase: Phase::Covered,
             engine: None,
             copy: None,
             facts: Facts::default(),
+            offer: None,
             loaded: false,
             position: 0.,
             playback: Playback::Paused,
@@ -271,11 +303,9 @@ impl PlayerView {
             tasks: Vec::new(),
             events: Keep::default(),
             card_watch: Keep::default(),
-            _subscriptions: subscriptions,
+            waiting_watch: Keep::default(),
             entry,
-        };
-        view.begin(window, cx);
-        view
+        }
     }
 
     /// The player drawn at `place`, which says how much room there is for its tools.
@@ -396,14 +426,14 @@ impl PlayerView {
     fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.start(&path, window, cx);
         if self.kind == Kind::Audio {
-            self.read_cover(&path, cx);
+            let cover = (self.sources.cover)(&path);
+            self.read_cover(cover, cx);
             self.read_waveform(&path, cx);
         }
         self.file = Some(path);
     }
 
-    fn read_cover(&mut self, path: &Path, cx: &Context<Self>) {
-        let running = (self.sources.cover)(path);
+    fn read_cover(&mut self, running: Fut<Option<Cover>>, cx: &Context<Self>) {
         self.set_cover(Beside::Coming);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let cover = running.await;
@@ -416,9 +446,9 @@ impl PlayerView {
     }
 
     /// The picture of the cover before it goes back from the GPU.
-    fn set_cover(&mut self, cover: Beside<Arc<RenderImage>>) {
+    fn set_cover(&mut self, cover: Beside<Cover>) {
         if let Beside::Here(before) = std::mem::replace(&mut self.cover, cover) {
-            retire(before);
+            before.retire();
         }
     }
 
@@ -452,6 +482,9 @@ impl PlayerView {
         if self.volume.muted {
             self.send(Command::Muted(true));
         }
+        if (self.rate - 1.).abs() > f64::EPSILON {
+            self.send(Command::Rate(self.rate));
+        }
         self.play_at_once();
         self.events.hold(cx.spawn_in(window, async move |this, cx| {
             while let Ok(first) = events.recv().await {
@@ -478,13 +511,13 @@ impl PlayerView {
         self.engine = None;
         self.retire_frame();
         self.facts = Facts::default();
+        self.offer = None;
         self.loaded = false;
         self.position = 0.;
         self.playback = Playback::Paused;
         self.in_use = None;
         self.waiting = false;
         self.asked = (0, 0);
-        self.rate = 1.;
     }
 
     /// It stopped playing; one that had ended has still ended.
@@ -506,6 +539,7 @@ impl PlayerView {
             Event::Loaded(facts) => {
                 self.facts = facts;
                 self.loaded = true;
+                self.offer_ffmpeg(cx);
             }
             Event::Time(seconds) => {
                 if self.drag != Some(Drag::Seek) {
@@ -517,10 +551,13 @@ impl PlayerView {
             Event::Ended => self.playback = Playback::Ended,
             Event::Waiting(waiting) => self.waiting = waiting,
             Event::Frame => {
-                if let Some(frame) = self.engine.as_ref().and_then(|engine| engine.take_frame())
-                    && let Some(old) = self.frame.replace(frame)
-                {
-                    retire(old.image);
+                if let Some(frame) = self.engine.as_ref().and_then(|engine| engine.take_frame()) {
+                    if let Some(old) = self.frame.replace(frame) {
+                        retire(old.image);
+                    }
+                    if self.kind == Kind::Video {
+                        self.set_cover(Beside::None);
+                    }
                 }
             }
             Event::Failed(error) => self.failed(&error, window, cx),
@@ -551,6 +588,7 @@ impl PlayerView {
                 error: MediaError::Encrypted,
                 ..
             }) => Trouble::new(t!("It's copy-protected.")),
+            PlayError::Engine(error) if error.is_no_device() => Trouble::new(silent::no_device()).passing(),
             PlayError::Engine(_) => {
                 if self.copy.is_none()
                     && let Some(file) = self.file.clone()
@@ -621,12 +659,29 @@ impl PlayerView {
     }
 
     /// Space, K and the play button.
-    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
-        if self.playback == Playback::Playing {
+    pub fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Covered) {
+            self.uncover(window, cx);
+        } else if self.playback == Playback::Playing {
             self.pause(cx);
         } else {
             self.play(cx);
         }
+    }
+
+    /// Opens the video that the cover stands for, and plays it.
+    fn uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cover.is_coming() {
+            // It isn't waited for any more once the file is opened.
+            self.set_cover(Beside::None);
+        }
+        // Its clock starts now.
+        self.waiting_card = cx.new(|cx| Waiting::new(&self.entry, copied_first(&self.entry), cx));
+        self.waiting_watch
+            .hold(cx.observe(&self.waiting_card, |_, _, cx| cx.notify()));
+        self.plays_at_once = true;
+        self.begin(window, cx);
+        cx.notify();
     }
 
     /// Goes to `seconds` (kept inside the file once its length is known).
@@ -654,8 +709,12 @@ impl PlayerView {
         self.seek(now + delta, cx);
     }
 
-    /// Sets the volume, 0 to 1; raising it from nothing unmutes.
+    /// Sets the volume, 0 to 1; raising it from nothing unmutes. The next song or video begins as loud, so one whose sound
+    /// can't be played leaves it as it is.
     pub fn set_volume(&mut self, volume: f64, cx: &mut Context<Self>) {
+        if self.why_silent().is_some() {
+            return;
+        }
         let volume = volume.clamp(0., 1.);
         self.volume.level = volume;
         self.send(Command::Volume(volume));
@@ -669,6 +728,9 @@ impl PlayerView {
 
     /// The mute button and M.
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if self.why_silent().is_some() {
+            return;
+        }
         self.volume.muted = !self.volume.muted;
         self.send(Command::Muted(self.volume.muted));
         cx.set_global(self.volume);

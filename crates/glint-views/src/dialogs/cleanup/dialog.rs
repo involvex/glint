@@ -170,7 +170,7 @@ impl CleanupDialog {
     /// The dialog over `model`.
     pub fn new(model: Entity<Cleanup>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // F5 is the Refresh button's key.
-        crate::dialogs::refresh_on_f5(cx, |this, window, cx| {
+        crate::dialogs::refresh_on_f5(window, cx, |this, window, cx| {
             {
                 this.park_focus(window, cx);
                 this.model.update(cx, Cleanup::refresh);
@@ -281,16 +281,26 @@ impl CleanupDialog {
     /// What the notifications say.
     fn say(event: &CleanupEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            CleanupEvent::RecycleFailed { folders, reason } => window.push_notification(
-                Notification::error(reason.clone()).title(if *folders {
+            CleanupEvent::RecycleFailed {
+                folders,
+                for_good,
+                reason,
+            } => window.push_notification(
+                Notification::error(reason.clone()).title(if *for_good {
+                    t!("Couldn't delete")
+                } else if *folders {
                     t!("Couldn't recycle the folders")
                 } else {
                     t!("Couldn't recycle the files")
                 }),
                 cx,
             ),
-            CleanupEvent::MissingFailed { reason } => window.push_notification(
-                Notification::error(reason.clone()).title(t!("Couldn't check what was recycled")),
+            CleanupEvent::MissingFailed { for_good, reason } => window.push_notification(
+                Notification::error(reason.clone()).title(if *for_good {
+                    t!("Couldn't check the files")
+                } else {
+                    t!("Couldn't check what was recycled")
+                }),
                 cx,
             ),
             // The explorer's own notice offers Undo, with the step to take back; this one says what Clean up
@@ -316,6 +326,7 @@ impl CleanupDialog {
             root: model.root().to_string(),
             options: model.options(),
             busy: model.busy(),
+            going: model.going(),
             stopping: model.stopping(),
             empties_hint: model.empties_hint(),
             outcome: model.outcome(kind).cloned(),

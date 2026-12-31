@@ -2,8 +2,8 @@
 //!
 //! [`TabStrip`] is one entity drawing the list of tabs, and dual-pane view's second one under it. It keeps no copy of
 //! what the explorer holds: it acts through the explorer's methods and redraws when the explorer changes. A list grows
-//! with its tabs up to `MOST_SHOWN` rows, then scrolls. Dragging uses GPUI's `on_drag` with [`DraggedTab`], which the
-//! panes take too ([`TileZone`](crate::components::mosaic::TileZone)).
+//! with its tabs while there is room for them ([`TabStrip::grows_over`]), then scrolls. Dragging uses GPUI's `on_drag`
+//! with [`DraggedTab`], which the panes take too ([`TileZone`](crate::components::mosaic::TileZone)).
 //!
 //! Several folders tiled in one tab (a group, [`TabSet`]) are one row, with a picture of how
 //! they are laid out. Folders dropped on it open among them, and a pane that is carried here by its head has a tab of its
@@ -36,6 +36,7 @@ use crate::{i18n, persistence, state, t, theme};
 use glint_model::file_types::kind_of_name;
 use glint_model::location::{Location, Place};
 use glint_model::mosaic::{Mosaic, Side};
+use room::Room;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,8 +44,6 @@ use std::rc::Rc;
 
 /// A tab's height: 30 px at the usual size, as a place's row under it.
 const TAB_HEIGHT: theme::size::Row = theme::size::Row::of(1.875);
-/// How many tabs a pane's list shows before it scrolls.
-const MOST_SHOWN: f32 = 8.;
 /// The height of the line over a list, that says whose it is (28 px).
 const HEADER_HEIGHT: Rems = rems(1.75);
 /// How wide a tab in a row is while there is room, and the least it is made before the row scrolls.
@@ -102,6 +101,8 @@ enum TabAction {
     Swap,
     /// Shows the folder of the pane with this index in the other pane.
     ShowInOther(usize),
+    /// Shows the other pane's folder in the pane with this index.
+    OtherHere(usize),
     /// Gives the panes the same width again.
     Even,
     /// Closes the pane with this index.
@@ -281,6 +282,13 @@ pub(crate) fn name_of(explorer: &Explorer, tab: Option<&Tab>) -> String {
     }
 }
 
+/// What the active pane's tab is called, as the window names itself: a search by its query, a folder by its name.
+/// Several folders tiled in one tab still name the folder that has the keyboard, not the row of the group.
+#[must_use]
+pub fn active_name(explorer: &Explorer) -> String {
+    name_of(explorer, explorer.active_tab())
+}
+
 /// The picture for what a tab shows: a search, a special place, a known folder, a drive, an archive, else a folder.
 pub(crate) fn glyph_of(explorer: &Explorer, tab: Option<&Tab>) -> Glyph {
     match tab {
@@ -452,13 +460,13 @@ fn tab_data(explorer: &Explorer, id: TabId, cx: &App) -> TabData {
         busy: tab.is_some_and(is_busy),
         drop_into: tab
             .filter(|t| {
+                let archived = t.location.in_archive_path() || t.archive().is_some();
                 t.find.is_none()
                     && !t.location.is_page()
-                    && t.listing.as_ref().is_none_or(|l| l.archive.is_none())
                     && !t.is_closed()
-                    && !t.location.in_archive_path()
                     && !t.location.is_recent()
                     && !t.location.is_gallery()
+                    && (!archived || explorer.adds_to_archive(&t.location.to_path_buf()))
             })
             .map(|t| t.location.to_path_buf()),
     }
@@ -589,6 +597,14 @@ pub struct TabStrip {
     focus: HashMap<TabId, FocusHandle>,
     /// Around each tab's × button, so Tab focus keeps it visible.
     close_focus: HashMap<TabId, FocusHandle>,
+    /// The tab under the pointer, as the strip was painted last.
+    pointed: Rc<Cell<Option<TabId>>>,
+    /// The tab whose × has the keyboard.
+    on_close: Option<TabId>,
+    /// A finger came down last where a × wasn't in sight yet: it is the tab that was pressed, on the end of its name.
+    missed_close: bool,
+    /// Whether a pen or a finger makes the press that is being told. Tests have their own.
+    by_hand: fn() -> bool,
     /// The card a background tab shows when the pointer rests on it: what its folder holds.
     peek: Entity<PeekHost>,
     /// How tall the second pane's part was when last drawn, the room over it included: given up on the way
@@ -607,6 +623,7 @@ pub struct TabStrip {
     panes: MosaicHand,
     /// The labels of the folders its tabs are on.
     folders: SmallFolders,
+    room: Room,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -642,6 +659,10 @@ impl TabStrip {
             spring_timer: None,
             focus: HashMap::new(),
             close_focus: HashMap::new(),
+            pointed: Rc::default(),
+            on_close: None,
+            missed_close: false,
+            by_hand: glint_win::input::by_pen_or_finger,
             peek,
             beside: rems(0.),
             across: is_across(cx),
@@ -651,6 +672,7 @@ impl TabStrip {
             slim: SlimCell::default(),
             panes: MosaicHand::default(),
             folders: SmallFolders::default(),
+            room: Room::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -800,6 +822,7 @@ impl TabStrip {
                     e.open_in_other_pane(location, Some(of), cx).detach();
                 }
             }),
+            TabAction::OtherHere(pane) => explorer.update(cx, |e, cx| e.show_the_others_in(pane, cx).detach()),
             TabAction::Even => explorer.update(cx, Explorer::even_out),
             TabAction::ClosePane(pane) => {
                 explorer.update(cx, |e, cx| e.close_side(pane, cx));
@@ -1199,6 +1222,9 @@ impl Render for TabStrip {
             // What was scrolled to is somewhere else now.
             self.scrolled_to.fill(None);
         }
+        let on_close = |tab: &&TabData| self.close_focus[&tab.id].contains_focused(window, cx);
+        let on_close = lists.iter().flat_map(|list| &list.tabs).find(on_close);
+        self.on_close = on_close.map(|tab| tab.id);
         let dual = lists.len() > 1;
         let dragging = cx.has_active_drag();
         let slot = self.slot.filter(|_| dragging);
@@ -1210,6 +1236,11 @@ impl Render for TabStrip {
         // unfolds, and its room is given up as it goes. `more` is how many lists more than there are the strip
         // is drawn with, on the way.
         let across = self.across;
+        let counts = lists.iter().filter(|_| !across).map(|list| list.tabs.len());
+        if self.room.is_for(counts.collect(), window) {
+            // The tab shown may be under the edge now.
+            self.scrolled_to.fill(None);
+        }
         let more = settling("tab-strips", lists.len(), !across, window, cx);
         let mut strips = Vec::with_capacity(lists.len());
         if across {
@@ -1239,7 +1270,7 @@ impl Render for TabStrip {
                 strips.push(strip.into_any_element());
                 continue;
             }
-            let rows = data.tabs.len().min(glint_model::num::saturating_usize(MOST_SHOWN));
+            let rows = data.tabs.len().min(self.room.shown());
             let tall = BETWEEN + HEADER_HEIGHT + TAB_HEIGHT * glint_model::num::nearest_f32(rows);
             self.beside = tall;
             strips.push(
@@ -1260,8 +1291,10 @@ impl Render for TabStrip {
         col()
             .id("tab-strip")
             .test_support()
+            .relative()
             .w_full()
             .flex_none()
+            .child(self.room.measured())
             // Where a tab's drag began, and where it ended if that was outside the lists.
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 if this.drag_from.is_none() {
@@ -1295,6 +1328,9 @@ fn tab_menu(e: &Explorer, id: TabId) -> Vec<Node> {
     } else {
         t!("Open side by side")
     };
+    let mut side = Entry::pick(side, IconName::Columns2, TabAction::Side(id));
+    // The key is for the folder in front.
+    side.hint = keys_of(&crate::actions::ShowInOtherPane).filter(|_| in_front);
     let close = if group.is_some() {
         t!("Close group")
     } else {
@@ -1326,9 +1362,7 @@ fn tab_menu(e: &Explorer, id: TabId) -> Vec<Node> {
             .map(Entry::node),
         group.is_some().then_some(Node::Separator),
         Some(Entry::pick(duplicate, IconName::Copy, TabAction::Duplicate(id)).node()),
-        beside
-            .then(|| Entry::pick(side, IconName::Columns2, TabAction::Side(id)))
-            .map(Entry::node),
+        beside.then(|| side.node()),
         // Moving to the other pane is for two lists (and one with another tab to keep).
         dual.then(|| {
             Entry::pick(
@@ -1355,28 +1389,28 @@ fn tab_menu(e: &Explorer, id: TabId) -> Vec<Node> {
 /// A pane's menu: swap, show this folder in the other pane, bring the other pane's folder here, even out the panes,
 /// close the pane.
 fn pane_menu(e: &Explorer, pane: usize) -> Vec<Node> {
-    let folder = |of: &usize| e.pane_tab(*of).is_some_and(|t| !t.location.is_page());
-    let other = e.other_pane(pane).filter(folder);
+    let is_folder = |of: usize| e.pane_tab(of).is_some_and(|t| !t.location.is_page());
+    let mut swap = Entry::pick(t!("Swap panes"), IconName::ArrowLeftRight, TabAction::Swap);
+    swap.hint = keys_of(&crate::actions::SwapPanes);
+    let mut show = Entry::pick(
+        t!("Show this folder in the other pane"),
+        IconName::Columns2,
+        TabAction::ShowInOther(pane),
+    );
+    let mut bring = Entry::pick(
+        t!("Open the other pane's folder here"),
+        IconName::FolderInput,
+        TabAction::OtherHere(pane),
+    );
+    // The keys are for the pane the keyboard is in.
+    if pane == e.active_pane() {
+        show.hint = keys_of(&crate::actions::ShowInOtherPane);
+        bring.hint = keys_of(&crate::actions::OtherPaneHere);
+    }
     vec![
-        Some(Entry::pick(t!("Swap panes"), IconName::ArrowLeftRight, TabAction::Swap).node()),
-        folder(&pane)
-            .then(|| {
-                Entry::pick(
-                    t!("Show this folder in the other pane"),
-                    IconName::Columns2,
-                    TabAction::ShowInOther(pane),
-                )
-            })
-            .map(Entry::node),
-        other
-            .map(|other| {
-                Entry::pick(
-                    t!("Open the other pane's folder here"),
-                    IconName::FolderInput,
-                    TabAction::ShowInOther(other),
-                )
-            })
-            .map(Entry::node),
+        Some(swap.node()),
+        is_folder(pane).then(|| show.node()),
+        e.other_pane(pane).is_some_and(is_folder).then(|| bring.node()),
         Some(Node::Separator),
         // Already even: nothing to do, so no row.
         e.is_uneven()
@@ -1392,6 +1426,7 @@ fn pane_menu(e: &Explorer, pane: usize) -> Vec<Node> {
 mod beside;
 mod draw;
 pub mod menu;
+mod room;
 
 #[cfg(test)]
 mod tests;

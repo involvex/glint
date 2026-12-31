@@ -3,11 +3,11 @@
 //! arrive out of order.
 
 use super::actions_types::{Measured, PinState, QuarterTurn};
-use super::archive_types::{OpenHow, StagePurpose};
+use super::archive_types::{AddRequest, CompressRequest, OpenHow, StagePurpose};
 use super::find_types::{FindOptions, Found, SearchIndex};
 use super::folder_icons::Reach;
 use super::ops_types::{ClipboardFiles, FileOp, JobKind, NewKind};
-use super::source::{CompressRequest, Effect, Resolved};
+use super::source::{Effect, Resolved};
 use super::types::{Drive, KnownFolder, Late, ListKind};
 use glint_core::archive::Forgotten;
 use glint_core::index::Elsewhere;
@@ -169,6 +169,8 @@ struct State {
     told: HashMap<PathBuf, Told>,
     window: bool,
     bin_seq: u64,
+    /// How many times it was asked what the Recycle Bin holds.
+    bin_asked: usize,
     clipboard: Option<ClipboardFiles>,
     /// The names of the files on the clipboard that have no path.
     promised: Vec<String>,
@@ -230,6 +232,14 @@ pub struct SizeCall {
 struct ActionFake {
     revealed: Vec<Vec<PathBuf>>,
     forgotten: Vec<Vec<String>>,
+    /// Each time it was told whether what is opened is noted for Recent.
+    recent_kept: Vec<bool>,
+    /// Each time it was told whether listings and folder sizes say what is taken up on the disk.
+    on_disk_wanted: Vec<bool>,
+    /// What Glint's own list of recent files was to follow.
+    recent_followed: Vec<glint_model::location::Moves>,
+    /// What that list holds, as far as clearing it and putting it back go.
+    recent_held: Vec<u8>,
     wallpapers: Vec<PathBuf>,
     rotated: Vec<(PathBuf, QuarterTurn)>,
     pins: Vec<(Vec<PathBuf>, PinState)>,
@@ -257,8 +267,8 @@ struct ArchiveFake {
     progress: Vec<(u64, u64)>,
     stages: Vec<StageCall>,
     compressions: Vec<(CompressRequest, String)>,
-    /// Each Pack archive asked for: the paths, the archive and the lane.
-    additions: Vec<(Vec<PathBuf>, PathBuf, String)>,
+    /// Each adding to an archive asked for, with its lane.
+    additions: Vec<(AddRequest, String)>,
     extractions: Vec<(PathBuf, String)>,
     /// The lanes asked to stop.
     stopped: Vec<String>,
@@ -278,6 +288,8 @@ struct ArchiveFake {
     fail_open: Option<String>,
     /// Items that can't be extracted (lower-case path to reason).
     skip: HashMap<String, String>,
+    /// Items that change while they are packed (lower-case paths).
+    changing: HashSet<String>,
     /// What an archive file extracts to (lower-case path to names and sizes); a readme otherwise.
     contents: HashMap<String, Vec<(String, u64)>>,
     /// A single compressed file (lower-case path) extracts as this one file.

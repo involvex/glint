@@ -1,8 +1,12 @@
 use super::values::full_date_title;
 use super::*;
-use crate::explorer::Hit;
-use crate::explorer::fake::{file, folder};
+use crate::explorer::fake::{FakeDisk, file, folder};
+use crate::explorer::{self, Hit};
+use crate::testing;
+use glint_model::entries::OnDisk;
 use glint_model::i18n::{Language, speaking};
+use gpui_kit::TestAppContext;
+use std::sync::Arc;
 
 #[test]
 fn a_place_in_a_document_is_said_in_the_interfaces_language() {
@@ -66,18 +70,56 @@ fn a_folder_being_measured_says_so_until_it_has_a_size() {
 }
 
 #[test]
-fn only_a_folder_that_can_take_files_is_a_drop_target() {
-    let plain = folder("C:\\x", "docs");
-    assert_eq!(drop_path(&plain), Some(Path::new("C:\\x\\docs")));
-    let mut closed = folder("C:\\x", "locked");
-    closed.attrs |= attr::CLOSED;
-    let mut archived = folder("C:\\x", "inside");
-    archived.attrs |= attr::IN_ARCHIVE;
-    let mut recycled = folder("C:\\x", "gone");
-    recycled.attrs |= attr::RECYCLED;
-    for no in [closed, archived, recycled, file("C:\\x", "a.txt", 1, 0)] {
-        assert_eq!(drop_path(&no), None, "{}", no.name);
-    }
+fn a_file_brings_what_it_takes_up_on_the_disk_and_a_folder_has_it_once_measured() {
+    let mut a_file = file("C:\\x", "a.txt", 10, 0);
+    assert_eq!(on_disk_of(&a_file, None), None);
+    a_file.on_disk = OnDisk::of(4096);
+    let docs = folder("C:\\x", "docs");
+    let mut sizes = Sizes {
+        by_name: Arc::new(HashMap::from([("docs".to_string(), 7_000)])),
+        measuring: false,
+        on_disk: None,
+        reads_the_disk: true,
+    };
+    assert_eq!(on_disk_of(&a_file, Some(&sizes)), Some(4096));
+    assert_eq!(on_disk_of(&docs, Some(&sizes)), None, "it is still being read");
+    sizes.on_disk = Some(Arc::new(HashMap::from([("docs".to_string(), 0)])));
+    assert_eq!(on_disk_of(&docs, Some(&sizes)), Some(0));
+    assert_eq!(on_disk_of(&folder("C:\\x", "other"), Some(&sizes)), None);
+}
+
+#[gpui_kit::test]
+fn only_a_folder_that_can_take_files_is_a_drop_target(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    cx.update(|cx| explorer::init_with(cx, FakeDisk::new().source()));
+    let with = |dir: &str, name: &str, attrs: u32| {
+        let mut folder = folder(dir, name);
+        folder.attrs |= attrs;
+        folder
+    };
+    let (zip, rar) = ("C:\\x\\photos.zip", "C:\\x\\photos.rar");
+    let yes = [
+        with("C:\\x", "docs", 0),
+        with(zip, "2024", attr::IN_ARCHIVE),
+        with(&format!("{zip}\\2024"), "summer", attr::IN_ARCHIVE),
+    ];
+    let no = [
+        with("C:\\x", "locked", attr::CLOSED),
+        with("C:\\x", "gone", attr::RECYCLED),
+        with(rar, "2024", attr::IN_ARCHIVE),
+        with(&format!("{zip}\\inner.zip"), "2024", attr::IN_ARCHIVE),
+        file("C:\\x", "a.txt", 1, 0),
+    ];
+    cx.update(|cx| {
+        let explorer = explorer::explorer(cx).read(cx);
+        for entry in &yes {
+            assert_eq!(drop_path(entry, explorer), Some(entry.path.as_path()));
+        }
+        for entry in &no {
+            assert_eq!(drop_path(entry, explorer), None, "{}", entry.path.display());
+        }
+    });
 }
 
 #[test]
@@ -111,13 +153,14 @@ fn what_a_file_says_of_itself_is_added_to_its_rows_description() {
         taken: "Mar 3".into(),
         dimensions: "10 × 20".into(),
         duration: "3:05".into(),
+        frame_rate: "25 fps".into(),
         artist: "Nour".into(),
         ..MediaCells::default()
     };
     let mp3 = file("C:\\x", "a.mp3", 3_000_000, 0);
     assert_eq!(
         describe_row(&mp3, "3 MB", "", &said),
-        "MP3 audio, 3 MB, Mar 3, 10 × 20, 3:05, Nour"
+        "MP3 audio, 3 MB, Mar 3, 10 × 20, 3:05, 25 fps, Nour"
     );
 }
 
@@ -171,7 +214,7 @@ fn the_inside_files_counts_take_their_languages_forms() {
 fn a_headers_count_and_the_more_line_take_their_languages_forms() {
     use super::values::{header_count, more_lines};
     use glint_model::i18n::{Language, speaking};
-    let _guard = crate::testing::lock();
+    let _guard = testing::lock();
     let english = |count, size| speaking(Language::En, || header_count(count, size));
     assert_eq!(english(1, None), "1 item");
     assert_eq!(

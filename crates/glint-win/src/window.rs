@@ -29,26 +29,31 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus};
+#[cfg(any(test, feature = "test-support"))]
+use windows::Win32::UI::WindowsAndMessaging::GetLayeredWindowAttributes;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DestroyWindow, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, EnumWindows, FindWindowExW,
-    GA_PARENT, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWLP_HWNDPARENT, GetAncestor, GetClassNameW, GetClientRect,
-    GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetLastActivePopup, GetPropW, GetShellWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, IDC_ARROW, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, LoadCursorW, MONITORINFOF_PRIMARY,
-    OBJID_WINDOW, RegisterClassW, RemovePropW, SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD, SMTO_ABORTIFHUNG, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
-    ShowWindow, WINDOW_EX_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NULL,
-    WM_SETTEXT, WNDCLASSW, WNDPROC, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GA_PARENT, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetAncestor, GetClassNameW,
+    GetClientRect, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetLastActivePopup, GetPropW, GetShellWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA,
+    LoadCursorW, MONITORINFOF_PRIMARY, OBJID_WINDOW, RegisterClassW, RemovePropW, SET_WINDOW_POS_FLAGS,
+    SHOW_WINDOW_CMD, SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNA,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetPropW,
+    SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOW_EX_STYLE, WINDOWPLACEMENT,
+    WINEVENT_OUTOFCONTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NULL, WM_SETTEXT, WNDCLASSW, WNDPROC,
+    WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_VISIBLE,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
+mod changes;
 pub mod drop;
 mod of_program;
 
+pub use changes::ChangeHook;
 pub use of_program::of_program;
 
 /// The most units of a window's text read, more than any path has.
@@ -96,12 +101,26 @@ impl Hwnd {
         unsafe { IsWindowVisible(self.get()) }.as_bool()
     }
 
+    /// Whether the window's program hasn't looked for a message for five seconds, which Windows calls "Not Responding".
+    /// False for a handle with no window.
+    #[must_use]
+    pub fn is_hung(self) -> bool {
+        // SAFETY: Windows checks the handle, the only argument.
+        unsafe { IsHungAppWindow(self.get()) }.as_bool()
+    }
+
     /// Whether the window takes the mouse and the keyboard, which one waiting for its dialog doesn't. False for a handle
     /// with no window.
     #[must_use]
     pub fn is_enabled(self) -> bool {
         // SAFETY: Windows checks the handle, the only argument.
         unsafe { IsWindowEnabled(self.get()) }.as_bool()
+    }
+
+    /// Has the window take the mouse and the keyboard again, while the dialog that it waits for is still open.
+    pub fn enable(self) {
+        // SAFETY: Windows checks the handle; the rest is a yes. The result says how the window was before.
+        let _ = unsafe { EnableWindow(self.get(), true) };
     }
 
     /// Whether the window stays above every window that isn't topmost too, as a screenshot tool's layer over the screen
@@ -350,6 +369,13 @@ impl Hwnd {
         let _ = unsafe { ShowWindow(self.get(), show.command()) };
     }
 
+    /// Asks the thread that made the window to show or hide it, and doesn't wait until it has. The window is then the active
+    /// one, or no longer, as when that thread does it by itself.
+    pub fn show_soon(self, show: Show) {
+        // SAFETY: Windows checks the handle; the command is a number. It fails only for a window that has gone.
+        let _ = unsafe { ShowWindowAsync(self.get(), show.command()) };
+    }
+
     /// Gives the window the keyboard focus. A window of another thread, or a handle with no window, is left as it is.
     pub fn focus(self) {
         // SAFETY: Windows checks the handle, the only argument. The result is the window that had the focus, which may
@@ -441,7 +467,8 @@ impl Hwnd {
     }
 
     /// The id of the thread that made the window. Zero for a handle with no window.
-    pub(crate) fn thread_id(self) -> u32 {
+    #[must_use]
+    pub fn thread_id(self) -> u32 {
         // SAFETY: Windows checks the handle, and nothing is written.
         unsafe { GetWindowThreadProcessId(self.get(), None) }
     }
@@ -462,6 +489,15 @@ impl Hwnd {
         // SAFETY: Windows checks the handle, and the flag is a number.
         let parent = unsafe { GetAncestor(self.get(), GA_PARENT) };
         (!parent.0.is_null()).then(|| parent.into())
+    }
+
+    /// Whether the window, which is in another, is shown there. That one may be hidden itself. False for a handle with no
+    /// window.
+    #[must_use]
+    pub fn is_shown_in_parent(self) -> bool {
+        // SAFETY: Windows checks the handle, and the index is a number. Zero is what a handle with no window gives.
+        let style = unsafe { GetWindowLongPtrW(self.get(), GWL_STYLE) };
+        style & isize::try_from(WS_VISIBLE.0).unwrap_or_default() != 0
     }
 
     /// The window that owns this one, as a program's window owns its dialog boxes. `None` for a window with no owner, and
@@ -575,6 +611,24 @@ impl Hwnd {
         let _ = unsafe { SetWindowPos(self.get(), Some(after), 0, 0, 0, 0, keep) };
     }
 
+    /// Puts the window above all that aren't topmost, also above that of the program in front, without activating it.
+    pub fn raise(self) {
+        // Windows moves a window of a program that isn't in front only so far as under the one that is. One that stops
+        // being topmost stays above the rest.
+        if !self.is_topmost() {
+            self.set_topmost(true);
+            self.set_topmost(false);
+        }
+    }
+
+    /// Whether the window is right above `other` or right under it.
+    #[must_use]
+    pub fn is_next_to(self, other: Hwnd) -> bool {
+        // SAFETY: Windows checks the handle, and the relation is a number.
+        let is_there = |side| unsafe { GetWindow(other.get(), side) }.is_ok_and(|next| next == self.get());
+        is_there(GW_HWNDPREV) || is_there(GW_HWNDNEXT)
+    }
+
     /// Puts the window right above `other`, without activating it. What was above `other` stays above both.
     pub fn put_above(self, other: Hwnd) {
         // SAFETY: Windows checks the handle, and the relation is a number.
@@ -589,6 +643,15 @@ impl Hwnd {
         let _ = unsafe { SetWindowPos(self.get(), Some(after), 0, 0, 0, 0, keep) };
     }
 
+    /// Puts the window right under `other`, without activating it.
+    pub fn put_under(self, other: Hwnd) {
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // It fails only for a window that has gone.
+        // SAFETY: Windows checks both handles; the rest are numbers, and with these flags the place and the size aren't
+        // read.
+        let _ = unsafe { SetWindowPos(self.get(), Some(other.get()), 0, 0, 0, 0, keep) };
+    }
+
     /// Takes away the button of its own that the window has in the taskbar when its style asks for one, also while
     /// another window owns it. For a window that isn't shown yet, as the taskbar looks at one when it comes.
     pub fn leave_taskbar(self) {
@@ -598,6 +661,18 @@ impl Hwnd {
         let asks = isize::try_from(WS_EX_APPWINDOW.0).unwrap_or_default();
         // SAFETY: as above.
         unsafe { SetWindowLongPtrW(self.get(), GWL_EXSTYLE, style & !asks) };
+    }
+
+    /// Keeps the window off the taskbar and out of what Alt+Tab goes through, as a tool's window is, or no longer. For a
+    /// window that isn't shown, as the taskbar looks at one when it comes.
+    pub fn set_tool(self, tool: bool) {
+        let flag = isize::try_from(WS_EX_TOOLWINDOW.0).unwrap_or_default();
+        // SAFETY: Windows checks the handle, and the index is a number. Zero is also what a window with no such style
+        // has, and for a handle with no window neither call does anything.
+        let style = unsafe { GetWindowLongPtrW(self.get(), GWL_EXSTYLE) };
+        let wanted = if tool { style | flag } else { style & !flag };
+        // SAFETY: as above.
+        unsafe { SetWindowLongPtrW(self.get(), GWL_EXSTYLE, wanted) };
     }
 
     /// Shows nothing of the window, or all of it again. One that shows nothing keeps its place and works on, and what is
@@ -632,6 +707,16 @@ impl Hwnd {
             .named("RedrawWindow")
     }
 
+    /// Whether nothing is shown of the window ([`set_faded`](Self::set_faded)).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn is_faded(self) -> bool {
+        let mut alpha = u8::MAX;
+        // SAFETY: Windows checks the handle, and `alpha` is a local that the call writes.
+        let read = unsafe { GetLayeredWindowAttributes(self.get(), None, Some(&raw mut alpha), None) };
+        read.is_ok() && alpha == 0
+    }
+
     /// The number kept with the window under `name`, by this program or another. `None` without one.
     #[must_use]
     pub fn mark(self, name: &str) -> Option<usize> {
@@ -657,6 +742,16 @@ impl Hwnd {
         // SAFETY: Windows checks the handle, the name lives until the call returns, and the mark is only a number to
         // Windows.
         unsafe { SetPropW(self.get(), &name, Some(mark)) }.named("SetPropW")
+    }
+
+    /// The title of another program's window, as Windows keeps it, up to 511 units of it: this doesn't wait for the
+    /// window's thread. Empty for a handle with no window.
+    #[must_use]
+    pub fn title(self) -> OsString {
+        let mut title = [0u16; 512];
+        // SAFETY: Windows checks the handle, and the buffer goes as a slice with its length.
+        let length = unsafe { GetWindowTextW(self.get(), &mut title) };
+        OsString::from_wide(title.get(..usize::try_from(length).unwrap_or(0)).unwrap_or_default())
     }
 
     /// The window's text, such as its title or what an edit field holds, up to [`LONGEST_TEXT`] units of it. Empty for
@@ -940,6 +1035,9 @@ pub enum Show {
     Restored,
     /// Shown as it was, behind the window in front, which keeps the keyboard (`SW_SHOWNA`).
     Behind,
+    /// Shown as it was before it was minimized, behind the window in front, which keeps the keyboard
+    /// (`SW_SHOWNOACTIVATE`).
+    RestoredBehind,
 }
 
 impl Show {
@@ -951,6 +1049,7 @@ impl Show {
             Self::Maximized => SW_SHOWMAXIMIZED,
             Self::Restored => SW_RESTORE,
             Self::Behind => SW_SHOWNA,
+            Self::RestoredBehind => SW_SHOWNOACTIVATE,
         }
     }
 }
@@ -1341,6 +1440,72 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_waits_for_its_dialog_takes_input_again() {
+        let window = Hidden::new();
+        assert!(window.0.is_enabled());
+        // As a dialog does with its owner.
+        // SAFETY: the window is this test's, and the rest is a no.
+        let _ = unsafe { EnableWindow(window.0.get(), false) };
+        assert!(!window.0.is_enabled());
+        window.0.enable();
+        assert!(window.0.is_enabled());
+    }
+
+    /// On the desktop that everyone shares, the windows of other tests and programs come in between.
+    #[test]
+    fn the_order_of_windows_on_a_desktop_of_their_own() {
+        for test in [
+            "a_window_is_next_to_the_one_that_it_is_put_above_or_under",
+            "a_window_stands_right_above_the_owner_it_is_given",
+        ] {
+            crate::desktop::unseen(&format!("window::tests::{test}"));
+        }
+    }
+
+    #[test]
+    #[ignore = "a test above runs it in a process on a desktop that nobody sees"]
+    fn a_window_is_next_to_the_one_that_it_is_put_above_or_under() {
+        let (window, other) = (Hidden::new(), Hidden::new());
+        // SAFETY: the window is this test's, and the relation is a number.
+        let is_above = || unsafe { GetWindow(other.0.get(), GW_HWNDPREV) }.is_ok_and(|above| above == window.0.get());
+        for _ in 0..2 {
+            window.0.put_above(other.0);
+            assert!(window.0.is_next_to(other.0) && other.0.is_next_to(window.0) && is_above());
+            window.0.put_under(other.0);
+            assert!(window.0.is_next_to(other.0) && other.0.is_next_to(window.0) && !is_above());
+        }
+        window.0.put_under(Hwnd::from_raw(0x7FFF_0000));
+        assert!(window.0.is_next_to(other.0) && !window.0.is_next_to(Hwnd::from_raw(0x7FFF_0000)));
+    }
+
+    #[test]
+    fn a_window_kept_passive_leaves_the_activation_where_it_was() {
+        use windows::Win32::UI::WindowsAndMessaging::{HTCLIENT, MA_NOACTIVATE, WM_LBUTTONDOWN, WM_MOUSEACTIVATE};
+
+        let hidden = Hidden::new();
+        let window = hidden.0;
+        let press = isize::try_from(HTCLIENT | (WM_LBUTTONDOWN << 16)).expect("two halves");
+        let pressed = || {
+            let (whose, press) = (WPARAM(window.raw().unsigned_abs()), LPARAM(press));
+            // SAFETY: a window of this test's own, and the message carries the window, the place and the press as numbers.
+            let answer = unsafe { SendMessageW(window.get(), WM_MOUSEACTIVATE, Some(whose), Some(press)) };
+            u32::try_from(answer.0)
+        };
+        // SAFETY: a window of this test's, and a number.
+        let style = || unsafe { GetWindowLongPtrW(window.get(), GWL_EXSTYLE) };
+        let before = style();
+        let flag = |flag: WINDOW_EX_STYLE| isize::try_from(flag.0).expect("a style");
+        // As GPUI makes its windows.
+        // SAFETY: as above.
+        unsafe { SetWindowLongPtrW(window.get(), GWL_EXSTYLE, before | flag(WS_EX_APPWINDOW)) };
+        assert_ne!(pressed(), Ok(MA_NOACTIVATE));
+        crate::popup::keep_passive(window).expect("a window of this thread's");
+        assert_eq!(pressed(), Ok(MA_NOACTIVATE));
+        assert_eq!(style(), before | flag(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW));
+        assert!(crate::popup::keep_passive(Hwnd::from_raw(0x7FFF_0000)).is_err());
+    }
+
+    #[test]
     fn a_window_is_destroyed_when_dropped() {
         let window = owned(None);
         let handle = window.handle();
@@ -1599,6 +1764,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a test above runs it in a process on a desktop that nobody sees"]
     fn a_window_stands_right_above_the_owner_it_is_given() {
         // Windows puts a new window above the ones there are.
         let windows = [(); 4].map(|()| Hidden::new());

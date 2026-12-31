@@ -63,8 +63,8 @@ pub(crate) use folder::{can_reselect, reselect_label};
 pub use item::{ItemCtx, item_menu, shell_menu_fits};
 pub use kinds::on_disk;
 pub use open::{OpenMenu, Opens};
-pub use running::show_properties;
-pub use spec::{Choice, Command, Entry, Glyph, Head, Node, Picked, Run, Task, Tone, visible_items};
+pub use running::{show_properties, show_windows_properties};
+pub use spec::{Choice, Command, Entry, Glyph, Head, Node, Picked, Run, Switch, Task, Tone, visible_items};
 pub use view::{MenuView, MenuViewEvent};
 pub use windows::{ReadMenu, WindowsMenu};
 
@@ -92,9 +92,9 @@ const LOOK_FIRST: Duration = Duration::from_millis(40);
 /// How near the window's edge a menu comes: the transparent ring that keeps it from touching the edge.
 const EDGE: f32 = 8.;
 
-/// A call that would have shown Windows' own menu: the paths and the point (tests).
+/// A call that would have shown Windows' own menu: what it is for and the point (tests).
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) type ShellCall = (Vec<PathBuf>, Point<Pixels>);
+pub(crate) type ShellCall = (glint_core::shellmenu::Subject, Point<Pixels>);
 
 /// A menu on screen: where it is, what it is made of, and what had the keyboard before it.
 struct Open {
@@ -363,6 +363,7 @@ fn folder_entry(path: &str, modified: i64) -> FileEntry {
         size: 0,
         modified,
         attrs: glint_model::entries::attr::DIRECTORY,
+        on_disk: glint_model::entries::OnDisk::UNKNOWN,
         ext_at: glint_model::entries::NO_EXT,
         origin: None,
     }
@@ -478,6 +479,10 @@ impl MenuHost {
             ([only], Some(explorer)) if explorer.read(cx).can_take_out(only) => Some(only.clone()),
             _ => None,
         };
+        ctx.other_holds_archive = try_explorer(cx).is_some_and(|explorer| {
+            let chosen: Vec<&Path> = chosen.iter().map(|entry| &*entry.path).collect();
+            explorer.read(cx).other_pane_for_archive(&chosen).is_some()
+        });
         // A marks file on this PC's disks offers to bring its marks in.
         let movable = chosen.iter().all(on_disk);
         let extra: Vec<Node> = match (chosen, movable) {

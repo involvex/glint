@@ -41,6 +41,38 @@ fn text_that_is_cut_short_is_cut_at_its_sides() {
     assert_eq!(mask(div()), None);
 }
 
+#[gpui_kit::test]
+fn an_empty_box_says_what_it_is_for_in_the_language_chosen_since(cx: &mut gpui_kit::TestAppContext) {
+    use glint_model::i18n::Language;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+
+    struct Boxed(gpui_kit::Entity<InputState>);
+
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Input::new(&self.0)
+        }
+    }
+
+    let _guard = crate::testing::lock();
+    cx.update(crate::testing::init);
+    let (mut visual, _) = crate::testing::open_window(cx, |window, cx| {
+        let state = cx.new(|cx| text_box(|| crate::t!("Search settings"), window, cx));
+        cx.new(|_| Boxed(state))
+    });
+    let mut says = |language| {
+        visual.update(|_, cx| i18n::choose(language, cx));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let parts = window.elements();
+            parts.iter().find_map(|part| part.placeholder().map(str::to_owned))
+        })
+    };
+    assert_eq!(says(Some(Language::De)).as_deref(), Some("Einstellungen durchsuchen"));
+    assert_eq!(says(None).as_deref(), Some("Search settings"));
+}
+
 /// A line of a picture was seen under a dialog it had been scrolled out of.
 #[gpui_kit::test]
 fn nothing_is_drawn_of_what_is_cut_away_whole(cx: &mut gpui_kit::TestAppContext) {
@@ -1072,6 +1104,60 @@ mod scrollbars {
         });
         assert_eq!(lines_of(&text, &mut visual).0.left(), in_english.left() + px(12.));
         testing::set_rtl(false);
+    }
+}
+
+/// A box for a line of text takes the keyboard wherever it is pressed.
+mod boxes {
+    use crate::kit::prelude::*;
+    use crate::testing;
+    use gpui_kit::TestAppContext;
+
+    /// A box with an icon before its text.
+    struct LineBox(Entity<InputState>);
+
+    impl Render for LineBox {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let line = Input::new(&self.0).prefix(icon(IconName::Search));
+            let around = div().id("around").w(px(200.)).child(line).test_support();
+            div().size_full().child(around)
+        }
+    }
+
+    /// Bug: a press there drew the box as the one that has the keyboard, and what was typed then went nowhere.
+    #[gpui_kit::test]
+    fn a_press_beside_the_text_of_a_box_gives_it_the_keyboard(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, text) = testing::open_window(cx, |window, cx| {
+            let state = cx.new(|cx| InputState::new(window, cx));
+            cx.new(|_| LineBox(state))
+        });
+        testing::frames(&mut visual);
+        let around = testing::bounds_of(&mut visual, "around");
+        let line = text.read_with(&visual, |text, cx| text.0.read(cx).input_bounds());
+        let (across, down) = (line.center().x, around.center().y);
+        let beside = [
+            ("over the text", point(across, around.top() + px(2.))),
+            ("under it", point(across, around.bottom() - px(2.))),
+            ("before the icon", point(around.left() + px(3.), down)),
+            ("on the icon", point((around.left() + line.left()) / 2., down)),
+            ("after the text", point(around.right() - px(3.), down)),
+        ];
+        for (place, at) in beside {
+            assert!(
+                around.contains(&at) && !line.contains(&at),
+                "{place}: {at:?} in {around:?}, {line:?}"
+            );
+            visual.update(|window, cx| {
+                text.read(cx).0.clone().update(cx, |line, cx| line.clean(window, cx));
+                window.blur(cx);
+            });
+            testing::press_at(&mut visual, at, 1);
+            visual.simulate_input("typed");
+            let typed = text.read_with(&visual, |text, cx| text.0.read(cx).value());
+            assert_eq!(typed, "typed", "{place}");
+        }
     }
 }
 

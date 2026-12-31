@@ -30,6 +30,8 @@ pub(crate) use glint_views::{clipboard, components, dialogs, drops, frame, marki
 #[cfg(test)]
 mod a11y_tests;
 #[cfg(test)]
+mod language_tests;
+#[cfg(test)]
 mod rtl_wrap_tests;
 #[cfg(test)]
 mod settings_tests;
@@ -55,7 +57,8 @@ pub fn run() -> i32 {
     if !platform::secondary::is_secondary() {
         glint_core::startup::begin();
     }
-    // The language before anything says a word: Windows' display language, or GLINT_LANGUAGE.
+    // The language before anything says a word: Windows' display language, or GLINT_LANGUAGE. One chosen in Settings
+    // takes its place with the saved state.
     i18n::init();
     // The assets are the icons: without them every icon, the title bar's buttons included, is invisible.
     // The kit's, not gpui-component's: that set embeds only its own 101 icons, and any other Lucide icon
@@ -90,12 +93,14 @@ pub fn run() -> i32 {
         // Closing the last window quits. With the tray keeping Glint running, closing only hides the window
         // (startup.rs), so this doesn't come.
         cx.on_window_closed(|cx, _| {
-            // The Quick Search window, made ahead of time and only ever hidden, doesn't keep the app open.
+            // The Quick Search window, made ahead of time and only ever hidden, doesn't keep the app open. Nor does that of
+            // the copies, which end with the app, or one with the properties of a file.
             let windows = cx.windows();
-            if windows
-                .iter()
-                .all(|window| components::quick_search::is_quick_window(cx, *window))
-            {
+            if windows.iter().all(|window| {
+                components::quick_search::is_quick_window(cx, *window)
+                    || components::operations::is_operations_window(cx, *window)
+                    || components::properties::is_one(cx, *window)
+            }) {
                 components::quick_search::close(cx);
                 cx.quit();
             }

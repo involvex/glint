@@ -1,15 +1,16 @@
 //! Drawing the player: the picture or the cover, the waveform, the seek bar, the time, the volume and the speed.
 
+use super::cover::Cover;
 use super::engine::{Facts, Kind, clock, speed_label};
 use super::{
     CARD, CARD_COVER, CARD_PADDING, NARROW, Phase, Playback, PlayerView, SEEK_BIG, SEEK_SMALL, SeekBack10,
     SeekForward10, SeekLeft, SeekRight, ToEnd, ToStart, ToggleMute, TogglePlay, VOLUME_STEP, VolumeDown, VolumeLeft,
-    VolumeRight, VolumeUp, wave,
+    VolumeRight, VolumeUp, silent, wave,
 };
 use crate::components::file_grid::thumbnail::picture_of;
 use crate::components::keyed::keyed;
 use crate::components::preview::look::ends_a_drag;
-use crate::components::preview::picture::{measuring, release_retired};
+use crate::components::preview::picture::{drawn_in, measuring, release_retired};
 use crate::components::preview::previewer::{Framed, Previewer};
 use crate::components::preview::room::Room;
 use crate::components::preview::states::middle;
@@ -17,41 +18,45 @@ use crate::components::preview::trouble::{Told, cant_show};
 use crate::kit::prelude::*;
 use crate::{actions, i18n, t, theme};
 use glint_model::file_types::{kind_of, type_label};
+use glint_model::grid::LARGEST_THUMB;
 use glint_model::num::nearest_f32;
-use gpui_kit::{ClickEvent, MouseButton, MouseMoveEvent, ObjectFit, Pixels, canvas, img, size};
+use gpui_kit::{ClickEvent, DevicePixels, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Size, canvas, img, size};
 use std::cell::Cell;
 use std::rc::Rc;
 
 /// The height of the waveform, in `space` steps.
 const WAVE: f32 = 14.;
+/// The space around a video, whose cover answers the pointer anywhere on it.
+const STAGE: &str = "player-stage";
 
 impl Previewer for PlayerView {
     fn is_ready(&self, _: &App) -> bool {
         match self.phase {
             Phase::Extracting => false,
             // Without its cover it would show an icon for a moment.
-            Phase::Playing => !self.cover.is_coming(),
+            Phase::Covered | Phase::Playing => !self.cover.is_coming(),
             Phase::Cant(_) | Phase::Failed(_) => true,
         }
     }
 
-    fn framed(&self, window: &Window) -> Option<Framed> {
-        let plays = matches!(self.phase, Phase::Playing | Phase::Extracting);
+    fn framed(&self, window: &Window, _: &App) -> Option<Framed> {
+        let plays = !matches!(self.phase, Phase::Cant(_) | Phase::Failed(_));
         if self.kind != Kind::Video || !plays || (self.loaded && !self.facts.has_video) {
             return None;
         }
         let Facts { width, height, .. } = self.facts;
-        let own = (width > 0 && height > 0).then(|| {
-            let density = window.scale_factor();
-            size(width, height).map(|side| px(nearest_f32(side) / density))
-        });
-        let space = self.area.get().size;
-        Some(Framed { own, space })
+        let density = window.scale_factor();
+        let own = (width > 0 && height > 0).then(|| size(width, height).map(|side| px(nearest_f32(side) / density)));
+        Some(Framed {
+            own,
+            stand_in: self.cover.here().map(|cover| size_of_cover(cover.size(), density)),
+            space: self.area.get().size,
+        })
     }
 
     /// The video holds the box: only a press that didn't drag it plays or pauses.
-    fn holds_box(&self, at: Point<Pixels>) -> bool {
-        self.fills_the_box() && matches!(self.phase, Phase::Playing) && self.area.get().contains(&at)
+    fn holds_box(&self, at: Point<Pixels>, _: &App) -> bool {
+        self.fills_the_box() && self.has_stage() && self.area.get().contains(&at)
     }
 
     fn suspend(&mut self, cx: &mut Context<Self>) {
@@ -67,6 +72,10 @@ impl Previewer for PlayerView {
         }
         plays
     }
+
+    fn is_past_cover(&self) -> bool {
+        !matches!(self.phase, Phase::Covered)
+    }
 }
 
 impl Render for PlayerView {
@@ -75,7 +84,7 @@ impl Render for PlayerView {
         let t = theme::tokens(cx).clone();
         let narrow = self.kind == Kind::Audio;
         match &self.phase {
-            Phase::Extracting => return self.in_its_place(self.waiting_card.clone()),
+            Phase::Extracting if !self.has_stage() => return self.in_its_place(self.waiting_card.clone()),
             Phase::Cant(card) => {
                 let cant = middle("player-cant-play", Role::Group, type_label(&self.entry), cx)
                     .p(space(3.))
@@ -86,7 +95,7 @@ impl Render for PlayerView {
                 let told = Told::new(trouble).or_again(cx.listener(|this, _, window, cx| this.begin(window, cx)));
                 return self.in_its_place(cant_show(&self.entry, told, cx));
             }
-            Phase::Playing => {}
+            Phase::Covered | Phase::Extracting | Phase::Playing => {}
         }
         self.ask_for_frames(window.scale_factor());
         let name = self.entry.name.clone();
@@ -96,7 +105,7 @@ impl Render for PlayerView {
             t!("Video: {name}", name = name)
         };
         let top: AnyElement = if narrow {
-            self.cover_view(cx)
+            self.cover_view(window, cx)
         } else {
             self.video_view(window, cx)
         };
@@ -115,6 +124,7 @@ impl Render for PlayerView {
             controls
         };
         let wave = (narrow && !little).then(|| self.wave_view(&t, window, cx)).flatten();
+        let offer = if little { None } else { self.offer_view(cx) };
         let padding = match (little, narrow) {
             _ if to_the_edge => 0.,
             (true, _) => 1.5,
@@ -125,7 +135,7 @@ impl Render for PlayerView {
         let parts = if on_card {
             vec![self.card(top, controls, wave)]
         } else {
-            [Some(top), Some(controls), wave].into_iter().flatten().collect()
+            [Some(top), Some(controls), wave, offer].into_iter().flatten().collect()
         };
         Room::around(col())
             .id("player")
@@ -140,7 +150,7 @@ impl Render for PlayerView {
             .p(space(padding))
             .text_size(theme::size::SM)
             .text_color(t.muted_foreground)
-            .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
+            .on_action(cx.listener(|this, _: &TogglePlay, window, cx| this.toggle_play(window, cx)))
             .on_action(cx.listener(|this, _: &SeekLeft, _, cx| {
                 this.go_by(if i18n::is_rtl() { SEEK_SMALL } else { -SEEK_SMALL }, cx);
             }))
@@ -177,6 +187,15 @@ impl PlayerView {
     /// Whether it is a video in Quick Look's box, which has the video's shape: it goes to the box's edges.
     fn fills_the_box(&self) -> bool {
         self.kind == Kind::Video && self.room.is_quick_looks()
+    }
+
+    /// Whether the file is on screen, or a video's cover, which stays while the video is copied out of an archive.
+    fn has_stage(&self) -> bool {
+        match self.phase {
+            Phase::Covered | Phase::Playing => true,
+            Phase::Extracting => self.cover.here().is_some(),
+            Phase::Cant(_) | Phase::Failed(_) => false,
+        }
     }
 
     /// Whether it is a recording on Quick Look's card, which is wide and low: what plays it is beside its cover there.
@@ -223,12 +242,15 @@ impl PlayerView {
         (self.kind == Kind::Audio && !self.is_on_card()).then(|| space(NARROW))
     }
 
-    /// The video: black behind the frame, the frame fitted in the space there is and never enlarged.
+    /// The video: black behind the frame, the frame fitted in the space there is and never enlarged. Its cover until then,
+    /// if it began with that.
     fn video_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scale = window.scale_factor();
         let measuring = measuring(self.area.clone(), cx.entity_id());
         let to_the_edge = self.fills_the_box();
-        let beside = (to_the_edge && self.frame.is_some()).then(black);
+        let cover = self.cover.here();
+        let beside = (to_the_edge && (self.frame.is_some() || cover.is_some())).then(black);
+        let has_no_cover = matches!(self.phase, Phase::Covered) && self.is_ready(cx);
         let stage = if let Some(frame) = self.frame.clone() {
             // One image pixel to one device pixel: the engine made it the size it is drawn at.
             let (w, h) = (
@@ -242,8 +264,9 @@ impl PlayerView {
                 .bg(black())
                 .child(img(frame.image).object_fit(ObjectFit::Fill).w(w).h(h))
                 .into_any_element()
-        } else if self.loaded && !self.facts.has_video {
-            // A "video" with no picture in it: its kind's icon.
+        } else if let Some(cover) = cover {
+            self.video_cover(cover, scale, cx)
+        } else if has_no_cover || self.has_no_picture() {
             picture_of(&self.entry, px(88.), cx).into_any_element()
         } else {
             self.waiting_card.clone().into_any_element()
@@ -255,6 +278,7 @@ impl PlayerView {
             .test_support()
             .key_context("Player")
             .track_focus(&self.focus)
+            .group(STAGE)
             .relative()
             .flex_1()
             .min_h_0()
@@ -265,7 +289,7 @@ impl PlayerView {
                 // A drag moved the box.
                 if !to_the_edge || !ends_a_drag(event) {
                     window.focus(&this.focus, cx);
-                    this.toggle_play(cx);
+                    this.toggle_play(window, cx);
                 }
             }))
             .child(measuring)
@@ -282,10 +306,69 @@ impl PlayerView {
             .into_any_element()
     }
 
+    /// Whether it is a "video" with no picture in it.
+    fn has_no_picture(&self) -> bool {
+        self.loaded && !self.facts.has_video
+    }
+
+    /// A video's `cover` where the video will be. A sign that a press plays the video comes with the pointer, and once it
+    /// was pressed a spinner if the first frame takes a moment.
+    fn video_cover(&self, cover: &Cover, density: f32, cx: &App) -> AnyElement {
+        let little = self.room.is_little(cx);
+        let own = size_of_cover(cover.size(), density);
+        let drawn = drawn_in(own, self.area.get().size, density);
+        let plate = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(space(if little { 10. } else { 14. }))
+            .rounded_full()
+            .bg(black().opacity(0.55));
+        let sign = if matches!(self.phase, Phase::Covered) {
+            let play = icon(IconName::Play).size(space(7.)).text_color(white());
+            let with_pointer = plate.opacity(0.).group_hover(STAGE, |plate| plate.opacity(1.));
+            // With little room the controls come with the pointer, and Play is one of them.
+            (!little).then(|| with_pointer.child(play).into_any_element())
+        } else {
+            let loading = plate
+                .id("player-loading")
+                .role(Role::Status)
+                .aria_label(t!("Loading {name}", name = self.entry.name.clone()))
+                .test_support()
+                .child(Spinner::new().large().color(white()));
+            let is_late = self.waiting_card.read(cx).is_late() && !self.has_no_picture();
+            is_late.then(|| loading.into_any_element())
+        };
+        let picture = img(cover.drawn_at(drawn.to_device_pixels(density)))
+            .object_fit(ObjectFit::Fill)
+            .size_full()
+            .when(!self.fills_the_box(), |picture| picture.rounded(theme::size::RADIUS_SM));
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(drawn.width)
+            .h(drawn.height)
+            .child(
+                div()
+                    .id("player-cover")
+                    .role(Role::Image)
+                    .aria_label(t!("Cover"))
+                    .test_support()
+                    .absolute()
+                    .size_full()
+                    .child(picture),
+            )
+            .children(sign)
+            .into_any_element()
+    }
+
     /// A song's cover, or its kind's icon.
-    fn cover_view(&self, cx: &App) -> AnyElement {
+    fn cover_view(&self, window: &Window, cx: &App) -> AnyElement {
         let on_card = self.is_on_card();
-        if let Some(cover) = self.cover.here().cloned() {
+        if let Some(cover) = self.cover.here() {
             let side = if on_card {
                 space(CARD_COVER)
             } else if self.room.is_little(cx) {
@@ -293,6 +376,8 @@ impl PlayerView {
             } else {
                 rems(11.)
             };
+            let across = side.to_pixels(window.rem_size());
+            let picture = cover.drawn_at(size(across, across).to_device_pixels(window.scale_factor()));
             return div()
                 .id("player-cover")
                 .role(Role::Image)
@@ -303,7 +388,7 @@ impl PlayerView {
                 .overflow_hidden()
                 .rounded(theme::size::RADIUS)
                 .shadow(theme::elevation::raised(cx))
-                .child(img(cover).object_fit(ObjectFit::Cover).size_full())
+                .child(img(picture).object_fit(ObjectFit::Cover).size_full())
                 .into_any_element();
         }
         let kind = kind_of(&self.entry);
@@ -400,17 +485,10 @@ impl PlayerView {
         }
     }
 
-    /// Play, the time, the seek bar, mute, volume and speed.
+    /// Play, the time, the seek bar, the sound and the speed.
     fn controls(&mut self, t: &theme::Tokens, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let small = |id: &'static str, glyph: IconName, label: SharedString| {
-            Button::new(id)
-                .ghost()
-                .compact()
-                .icon(glyph)
-                .accessibility_label(label.clone())
-                .tooltip(label)
-        };
-        let play = small(
+        let little = self.room.is_little(cx);
+        let play = small_button(
             "player-play",
             if self.waiting && self.playback == Playback::Playing {
                 IconName::LoaderCircle
@@ -425,20 +503,7 @@ impl PlayerView {
                 t!("Play")
             },
         )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
-        let silent = self.volume.muted || self.volume.level <= 0.;
-        let mute = small(
-            "player-mute",
-            if silent {
-                IconName::VolumeX
-            } else if self.volume.level < 0.5 {
-                IconName::Volume1
-            } else {
-                IconName::Volume2
-            },
-            if silent { t!("Unmute") } else { t!("Mute") },
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_play(window, cx)));
         let speed = Button::new("player-speed")
             .ghost()
             .compact()
@@ -474,12 +539,38 @@ impl PlayerView {
                     .child(play)
                     .child(timer)
                     .child(div().flex_1())
-                    .child(mute)
-                    .when(!self.room.is_little(cx), |row| {
-                        row.child(self.volume_view(t, window, cx)).child(speed)
-                    }),
+                    .children(self.sound_view(little, t, window, cx))
+                    .children((!little).then_some(speed)),
             )
             .into_any_element()
+    }
+
+    /// Mute and the volume, or why there is no sound.
+    fn sound_view(
+        &mut self,
+        little: bool,
+        t: &theme::Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if let Some(why) = self.why_silent() {
+            return vec![silent::sign(why, !little && self.offer.is_some(), t)];
+        }
+        let muted = self.volume.muted || self.volume.level <= 0.;
+        let mute = small_button(
+            "player-mute",
+            if muted {
+                IconName::VolumeX
+            } else if self.volume.level < 0.5 {
+                IconName::Volume1
+            } else {
+                IconName::Volume2
+            },
+            if muted { t!("Unmute") } else { t!("Mute") },
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
+        let volume = (!little).then(|| self.volume_view(t, window, cx));
+        std::iter::once(mute.into_any_element()).chain(volume).collect()
     }
 
     /// The seek bar: a track, what has played, and a thumb.
@@ -539,6 +630,24 @@ impl PlayerView {
         )
         .into_any_element()
     }
+}
+
+/// One of the controls that is an icon, named by `label`.
+fn small_button(id: &'static str, glyph: IconName, label: SharedString) -> Button {
+    Button::new(id)
+        .ghost()
+        .compact()
+        .icon(glyph)
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+/// How large a video's cover of `pixels` is by itself, on a screen with `density` of its own pixels to each of these.
+/// One as large as Windows makes them was made smaller than its video, and has more than any space for it, as that has.
+pub(super) fn size_of_cover(pixels: Size<DevicePixels>, density: f32) -> Size<Pixels> {
+    let was_larger = pixels.width.max(pixels.height) >= DevicePixels::from(LARGEST_THUMB);
+    let times = if was_larger { 16. } else { 1. };
+    pixels.map(|side| px(nearest_f32(side.0.max(1)) * times / density))
 }
 
 /// The properties of a slider drawn by hand.

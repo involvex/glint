@@ -8,15 +8,17 @@
 
 use super::data::MenuData;
 use super::event::MenuEvent;
-use super::item::{closed_note, keeper_note, open_in_menu, read_only_note};
+use super::item::{closed_note, keeper_note, open_in_menu, read_only_note, why_archived, windows_menu_row};
 use super::kinds::on_a_drive;
 use super::spec::{Command, Entry, Node, Task, separator, visible_items, when};
 use super::{NoCleanup, custom, plugins, quick, why_not_clean_up};
 use crate::components::disk_usage;
+use crate::components::file_grid::media_sorts_named;
 use crate::components::sidebar::pins::moves_to;
 use crate::explorer::{NoAccess, Tab, TabId};
 use crate::kit::prelude::*;
 use crate::{i18n, notices, t};
+use glint_core::shellmenu::Subject;
 use glint_model::custom::Menu;
 use glint_model::entries::{FoldersAt, InArchive, Sort, SortKey};
 use glint_model::format::plural_sentence;
@@ -54,11 +56,15 @@ pub struct FolderView {
 pub struct Look {
     pub view: ViewMode,
     pub sort: Sort,
+    /// The sorts by what pictures and videos say of themselves, where there are some.
+    pub media_sorts: &'static [SortKey],
     /// Where the folders are among the files. None where there are never any.
     pub folders_at: Option<FoldersAt>,
     pub group: GroupBy,
     pub hidden: bool,
     pub preview: bool,
+    /// What is taken up on the disk is said.
+    pub on_disk: bool,
     pub tile: TileSize,
 }
 
@@ -70,10 +76,12 @@ impl Default for Look {
                 key: SortKey::Name,
                 desc: false,
             },
+            media_sorts: &[],
             folders_at: Some(FoldersAt::First),
             group: GroupBy::None,
             hidden: false,
             preview: true,
+            on_disk: false,
             tile: TileSize::Medium,
         }
     }
@@ -101,12 +109,16 @@ pub struct FolderCtx {
     pub data: MenuData,
     /// Files or folders are on the clipboard: Paste as link is offered.
     pub files_on_clipboard: bool,
+    /// The folder is in an archive that files can be added to.
+    pub adds_files: bool,
     /// Where in the sidebar the menu was opened on it, if it was there.
     pub seat: SidebarSeat,
     /// The pane that the folder can be opened beside, in the same tab: the active one.
     pub beside: Option<usize>,
     /// The drive's name, when the folder is the top of one that can be ejected.
     pub eject: Option<SharedString>,
+    /// The active tab shows this very folder as the map of what fills it.
+    pub mapped: bool,
 }
 
 /// Where in the sidebar a place is, for what its menu can do with it there.
@@ -217,12 +229,19 @@ impl<'a> Facts<'a> {
         !self.in_archive && !self.is_shut() && !self.place.is_on_device() && self.keeper.is_none()
     }
 
+    /// What Windows' own menu is for here: the empty space in the folder that is open, and any other as an item. None where
+    /// Windows can't read it.
+    fn windows_menu(&self) -> Option<Subject> {
+        let of = if self.current { Subject::space } else { Subject::place };
+        self.reads().then(|| of(self.folder_path()))
+    }
+
     /// Why nothing is put in the folder: the first cause that holds (inside an archive, a folder Windows keeps closed,
     /// a server's list of shares or a phone's of its storages, a search's results shown). None when it takes what is put in
     /// it.
     fn why_not(&self) -> Option<SharedString> {
         if self.in_archive {
-            Some(t!("Nothing changes inside an archive"))
+            Some(why_archived(self.c.adds_files))
         } else if self.is_shut() {
             Some(why_shut())
         } else if let Some(keeper) = self.keeper {
@@ -231,6 +250,15 @@ impl<'a> Facts<'a> {
             Some(why_find())
         } else {
             None
+        }
+    }
+
+    /// Why no files are put in the folder: as [`Facts::why_not`], but that some archives take them.
+    fn why_no_files(&self) -> Option<SharedString> {
+        if self.c.adds_files {
+            self.find.then(why_find)
+        } else {
+            self.why_not()
         }
     }
 }
@@ -243,6 +271,17 @@ fn why_shut() -> SharedString {
 /// Why what is about the folder waits while a search's results are shown in its place.
 pub(super) fn why_find() -> SharedString {
     t!("Not while a search's results are shown")
+}
+
+/// What Windows' own menu is for on the empty space of the folder that `tab` shows, where [`folder_menu`] has a row for it.
+pub(super) fn space_shown(tab: &Tab) -> Option<Subject> {
+    let view = FolderView {
+        archive: tab.archive().cloned(),
+        no_access: tab.no_access().copied(),
+        ..FolderView::default()
+    };
+    let (folder, ctx) = (tab.location.text(), FolderCtx::default());
+    Facts::new(&tab.location, &folder, true, &ctx, Some(&view)).windows_menu()
 }
 
 /// The menu of `folder`. `current` is the folder open in a pane (right-click on empty space) rather than a
@@ -457,7 +496,7 @@ impl Facts<'_> {
     /// The strip: Paste, Undo, Redo, Copy path, Pin and Refresh.
     fn strip_entries(&self) -> Vec<Entry> {
         let Facts { folder, current, c, .. } = *self;
-        let (pinned, why_not) = (self.pinned(), self.why_not());
+        let (pinned, why_not) = (self.pinned(), self.why_no_files());
         let mut strip: Vec<Entry> = Vec::new();
         let paste = || {
             if current {
@@ -504,6 +543,7 @@ impl Facts<'_> {
         } = *self;
         let (pinned, unlisted, can_get) = (self.pinned(), self.unlisted(), self.can_get());
         let (takes, why_not) = (current && self.is_folder(), self.why_not());
+        let why_no_files = self.why_no_files();
         // A phone takes an empty folder, and no file that an app makes.
         let new_menu = when(takes && !place.is_on_device(), || Node::Menu {
             label: t!("New"),
@@ -547,7 +587,7 @@ impl Facts<'_> {
             when(takes && c.files_on_clipboard, || {
                 Node::Item(
                     Entry::command(t!("Paste"), IconName::ClipboardPaste, Command::Paste)
-                        .disabled_because(why_not.is_some(), why_not.as_ref()),
+                        .disabled_because(why_no_files.is_some(), why_no_files.as_ref()),
                 )
             }),
             when(current && view.is_some(), || Node::Item(select_all_entry(unlisted))),
@@ -556,19 +596,18 @@ impl Facts<'_> {
         ]
     }
 
-    /// The rows after the view menus: Terminal, the commands the person added and those of plugins, then Search here and
-    /// Folder sizes.
+    /// The rows after the view menus: Terminal, the commands the person added and those of plugins, then Search here,
+    /// Folder sizes or Disk usage, and Clean up.
     fn place_rows(&self, m: &mut Vec<Option<Node>>) {
         let Facts {
             place,
             folder,
             current,
             c,
-            find,
             keeper,
             ..
         } = *self;
-        let (unlisted, reads) = (self.unlisted(), self.reads());
+        let reads = self.reads();
         m.push(when(reads, || {
             Node::Item(Entry::task(
                 t!("Open in Terminal"),
@@ -600,14 +639,44 @@ impl Facts<'_> {
         }));
         let has_sizes = current && self.is_folder() && keeper.is_none() && !place.is_on_device();
         m.push(when(has_sizes, || {
-            let why = if unlisted { why_shut() } else { why_find() };
+            let why = self.why_not_measured();
             Node::Item(
                 Entry::ask(t!("Folder sizes"), IconName::HardDrive, MenuEvent::FolderSizes)
-                    .disabled_because(find || unlisted, Some(&why)),
+                    .disabled_because(why.is_some(), why.as_ref()),
             )
         }));
+        m.push(self.usage_row().filter(|_| !current));
         m.push(Some(self.clean_up_row()));
         m.push(Some(separator()));
+    }
+
+    /// Why nothing measures the folder now: Windows lets nobody see what is in it, or a search's results are in its place.
+    fn why_not_measured(&self) -> Option<SharedString> {
+        if self.unlisted() {
+            Some(why_shut())
+        } else {
+            self.find.then(why_find)
+        }
+    }
+
+    /// Disk usage: the map of what fills the folder, where the command bar has it too. On that map the row leads back to
+    /// the files, as the bar's button does.
+    fn usage_row(&self) -> Option<Node> {
+        let icon = IconName::LayoutDashboard;
+        if self.c.mapped {
+            return Some(Entry::command(t!("Back to the file list"), icon, Command::DiskUsage).node());
+        }
+        let is_on_disk = self.is_folder() && !self.in_archive && !self.place.is_on_device() && self.keeper.is_none();
+        when(is_on_disk, || {
+            let row = if self.current {
+                Entry::command(t!("Disk usage"), icon, Command::DiskUsage)
+            } else {
+                let folder = self.place.clone();
+                Entry::ask(t!("Disk usage"), icon, MenuEvent::DiskUsage { folder })
+            };
+            let why = self.why_not_measured();
+            row.disabled_because(why.is_some(), why.as_ref()).node()
+        })
     }
 
     /// Clean up…, near the folder's other tools: offered for a folder on a disk, and greyed with the reason for one
@@ -639,7 +708,7 @@ impl Facts<'_> {
             ref archive,
             ..
         } = *self;
-        let (reads, why_not) = (self.reads(), self.why_not());
+        let (reads, why_not, why_no_files) = (self.reads(), self.why_not(), self.why_no_files());
         // Neither the queue nor a link reaches a phone.
         let is_there = self.is_folder() && !place.is_on_device();
         let mut more: Vec<Option<Node>> = vec![
@@ -677,7 +746,7 @@ impl Facts<'_> {
                         folder: self.folder_path(),
                     },
                 )
-                .disabled_because(why_not.is_some(), why_not.as_ref()),
+                .disabled_because(why_no_files.is_some(), why_no_files.as_ref()),
             )
         }));
         more.push(when(is_there && c.files_on_clipboard, || {
@@ -693,6 +762,9 @@ impl Facts<'_> {
             )
         }));
         more.push(Some(separator()));
+        // The menu of the folder shown is the longest. With one row more it wouldn't fit a window on a small screen, and Show
+        // more options would be out of sight (`kit::menu_max_height`).
+        more.push(self.usage_row().filter(|_| current));
         self.history_rows(&mut more);
         more
     }
@@ -745,8 +817,8 @@ impl Facts<'_> {
         )));
     }
 
-    /// The end of the menu: Properties, which Windows has none of for a server, and the notes on why things are greyed
-    /// out.
+    /// The end of the menu: Properties, which Windows has none of for a server, Windows' own menu, and the notes on why
+    /// things are greyed out.
     fn end_rows(&self, m: &mut Vec<Option<Node>>) {
         let Facts {
             current,
@@ -781,12 +853,13 @@ impl Facts<'_> {
             }
             .node()
         }));
+        m.push(self.windows_menu().map(windows_menu_row));
         let from_index = view.is_some_and(|v| v.from_index);
         if archive.is_some() || from_index || keeper.is_some() {
             m.push(Some(separator()));
         }
         if archive.is_some() {
-            m.push(Some(read_only_note()));
+            m.push(Some(read_only_note(self.c.adds_files)));
         }
         if from_index {
             m.push(Some(closed_note()));
@@ -841,7 +914,8 @@ fn view_menu(look: &Look) -> Node {
     Node::menu(t!("View"), IconName::LayoutGrid, items)
 }
 
-/// Sort by: the columns the list's header sorts by, which way, then where the folders are.
+/// Sort by: the columns the list's header sorts by, and what pictures and videos say of themselves where there are some,
+/// which way, then where the folders are.
 fn sort_menu(look: &Look) -> Node {
     let sort = look.sort;
     let choice = |label: SharedString, task: Task, on: bool| {
@@ -850,13 +924,18 @@ fn sort_menu(look: &Look) -> Node {
         Some(Node::Item(entry))
     };
     let mut items: Vec<Option<Node>> = Vec::new();
-    for (key, label) in [
+    let mut keys = vec![
         (SortKey::Name, t!("Name")),
         (SortKey::Modified, t!("Date modified")),
         (SortKey::Type, t!("Type")),
         (SortKey::Size, t!("Size")),
-        (SortKey::Taken, t!("Date taken")),
-    ] {
+    ];
+    if look.on_disk {
+        keys.push((SortKey::OnDisk, t!("Size on disk")));
+    }
+    keys.push((SortKey::Taken, t!("Date taken")));
+    keys.extend(media_sorts_named(look.media_sorts, sort.key, &keys));
+    for (key, label) in keys {
         items.push(choice(label, Task::SortBy(key), sort.key == key));
     }
     items.push(Some(separator()));

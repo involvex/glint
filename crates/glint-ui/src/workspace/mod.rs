@@ -284,6 +284,8 @@ pub(crate) struct Workspace {
     frame: Option<Frame>,
     /// The strip and the rest of what the window has of its own while it answers another program's file dialog.
     dialog: Option<dialog::ForDialog>,
+    /// The title last given to the window, so a frame that names the same folder does not set it again.
+    window_title: Option<String>,
     /// Files dragged over the window from File Explorer and other apps arrive here, as long as it lives
     /// (dropping it takes the window's drop target away). None in tests, which have no Windows window.
     _drop_target: Option<dragdrop::DropTarget>,
@@ -296,6 +298,12 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn preview_pane(&self) -> Option<&Entity<PreviewPane>> {
         self.preview.as_ref()
+    }
+
+    /// The title last given to the window. The test platform does not give a title back, so tests read this.
+    #[cfg(test)]
+    pub(crate) fn window_title(&self) -> Option<&str> {
+        self.window_title.as_deref()
     }
 
     /// Builds the window's views, their wiring, and the window's place in core's window list.
@@ -401,12 +409,12 @@ impl Workspace {
                 ..Beside::default()
             },
             dialog,
+            window_title: None,
             _drop_target: Self::take_drops(window, cx),
             _subscriptions: subscriptions,
         };
         // Two panes share their room as Settings kept it, also in a session from before the panes had a mosaic.
-        let split = state::settings(cx).dual_split;
-        explorer::explorer(cx).update(cx, |explorer, cx| explorer.set_first_share(split, cx));
+        explorer::explorer(cx).update(cx, |e, cx| e.set_first_share(state::settings(cx).dual_split, cx));
         // A session restored with several panes shows them from the first frame.
         this.keep_panes(window, cx);
         this.follow_frame(window, cx);
@@ -514,6 +522,8 @@ impl Workspace {
             ExplorerEvent::QueueOpened => self.queue.update(cx, CopyQueue::show),
             ExplorerEvent::BatchRename(paths) => dialogs::batch_rename::open(window, cx, paths),
             ExplorerEvent::Find(notice) => notices::find(notice, window, cx),
+            // Two names were changed by hand in the same way: the same is offered for the items like them.
+            ExplorerEvent::RestChanged(tab) => notices::rest(*tab, window, cx),
             // Out of an archive to the other pane or the clipboard: extracted first, then copied.
             ExplorerEvent::FromArchive(job) => {
                 let job = job.clone();

@@ -16,6 +16,7 @@ use crate::explorer::{QuarterTurn, is_disk_image};
 use crate::kit::prelude::*;
 use crate::{i18n, notices, t};
 use glint_model::aware::Algo;
+use glint_model::columns::media_sort_label;
 use glint_model::entries::{FoldersAt, SortKey, is_closed};
 use glint_model::format::format_date_shared;
 use glint_model::grid::{TILE_SIZES, TileSize};
@@ -175,13 +176,26 @@ fn sort_rows(inputs: &Inputs, shape: Shape, push: &mut impl FnMut(bool, Command)
         ("sort-modified", t!("Date modified"), SortKey::Modified),
         ("sort-type", t!("Type"), SortKey::Type),
         ("sort-size", t!("Size"), SortKey::Size),
+        ("sort-ondisk", t!("Size on disk"), SortKey::OnDisk),
         ("sort-taken", t!("Date taken"), SortKey::Taken),
     ] {
         push(
-            shape != Shape::ListOnly,
+            shape != Shape::ListOnly && (key != SortKey::OnDisk || inputs.view.size_sorts.contains(&key)),
             Command::change(
                 id,
                 t!("Sort by {name}", name = label),
+                I::ArrowUpDown,
+                Change::Sort(key),
+            ),
+        );
+    }
+    for &key in inputs.view.media_sorts {
+        let Some(name) = media_sort_label(key) else { continue };
+        push(
+            shape != Shape::ListOnly,
+            Command::change(
+                format!("sort-{}", name.to_lowercase()),
+                t!("Sort by {name}", name = i18n::translate(name)),
                 I::ArrowUpDown,
                 Change::Sort(key),
             ),
@@ -520,7 +534,7 @@ pub(super) fn pane_commands(inputs: &Inputs, in_folder: bool, place: &Place, pus
     );
     push(
         in_folder && !inputs.listing.finding,
-        Command::change(
+        Command::action(
             "open-other",
             if inputs.panes.split {
                 t!("Show this folder in the other pane")
@@ -528,19 +542,18 @@ pub(super) fn pane_commands(inputs: &Inputs, in_folder: bool, place: &Place, pus
                 t!("Show this folder side by side")
             },
             I::Columns2,
-            Change::SideBySide(inputs.path.clone()),
+            || Box::new(actions::ShowInOtherPane),
         ),
     );
-    push(
-        place.other.is_some(),
-        Command::new(
-            "open-here",
-            t!("Open the other pane's folder here"),
-            I::FolderInput,
-            Kind::Action,
-            Run::Navigate(place.other.clone().unwrap_or_default()),
-        ),
+    // A folder to go to, which Ctrl+Enter opens in a tab of its own.
+    let mut open_here = Command::go(
+        "open-here",
+        t!("Open the other pane's folder here"),
+        I::FolderInput,
+        place.other.clone().unwrap_or_default(),
     );
+    open_here.shortcut = keys_of(&actions::OtherPaneHere);
+    push(place.other.is_some(), open_here);
     layout_commands(inputs, push);
 }
 
@@ -855,7 +868,7 @@ pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMu
         );
     }
     push(
-        makes,
+        place.takes_files(),
         Command::action("paste", t!("Paste"), I::ClipboardPaste, || Box::new(actions::Paste)),
     );
     push(
@@ -873,7 +886,7 @@ pub(super) fn edit_commands(inputs: &Inputs, place: &Place, push: &mut impl FnMu
 }
 
 /// The basket's drawer, Add to basket, and the basket's own jobs while it holds something.
-fn basket_rows(inputs: &Inputs, writable: bool, place: &Place, push: &mut impl FnMut(bool, Command)) {
+fn basket_rows(inputs: &Inputs, place: &Place, push: &mut impl FnMut(bool, Command)) {
     use IconName as I;
     push(
         true,
@@ -899,7 +912,7 @@ fn basket_rows(inputs: &Inputs, writable: bool, place: &Place, push: &mut impl F
     // Its drawer calls these "Zip" or "Move here". Here they stand among the selection's own commands, so each says that
     // it is the basket's.
     let holds = inputs.basket > 0;
-    let here = holds && writable && !inputs.listing.finding && !place.shut();
+    let here = holds && place.takes_files();
     push(
         here,
         menu(
@@ -955,7 +968,7 @@ pub(super) fn basket_and_properties(
     push: &mut impl FnMut(bool, Command),
 ) {
     use IconName as I;
-    basket_rows(inputs, writable, place, push);
+    basket_rows(inputs, place, push);
     push(
         writable
             && !inputs.listing.finding
@@ -1197,6 +1210,7 @@ pub(super) struct Shares {
 }
 
 /// Where the tab is, worked out once for every condition.
+#[expect(clippy::struct_excessive_bools, reason = "each is one thing about the place")]
 pub(super) struct Place {
     /// In the Recycle Bin (not a search of it).
     pub(super) bin: bool,
@@ -1208,6 +1222,8 @@ pub(super) struct Place {
     pub(super) shares: Shares,
     /// What the tab lists.
     pub(super) listing: Listing,
+    /// Whether the tab is in an archive that files can be added to.
+    pub(super) adds_files: bool,
     /// Whether Windows keeps this account out of the folder.
     pub(super) closed: Closed,
     /// The other pane's folder, when things can go into it.
@@ -1230,6 +1246,7 @@ impl Place {
                 chosen: inputs.chosen_entries.iter().any(|e| kept_by(e).is_some()),
             },
             listing: inputs.listing,
+            adds_files: inputs.adds_files,
             closed: inputs.closed,
             other: inputs.other_pane.clone(),
         }
@@ -1239,6 +1256,12 @@ impl Place {
     /// its storages.
     pub(super) fn writable(&self) -> bool {
         self.in_folder && !self.listing.in_archive && !self.shares.listed
+    }
+
+    /// Whether files can be put in what the tab shows: a folder where things can be made, or an archive that they can be
+    /// added to.
+    pub(super) fn takes_files(&self) -> bool {
+        (self.writable() || self.adds_files) && !self.listing.finding && !self.shut()
     }
 
     /// Windows keeps this account out of the folder.

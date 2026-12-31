@@ -871,9 +871,6 @@ fn apply(change: commands::Change, window: &mut Window, cx: &mut App) {
         C::Duplicate(tab) => {
             explorer(cx).update(cx, |e, cx| e.duplicate_tab(tab, cx));
         }
-        C::SideBySide(path) => {
-            explorer(cx).update(cx, |e, cx| e.open_in_other_pane(path, None, cx).detach());
-        }
         C::TogglePin(place) => crate::components::sidebar::pins::toggle(&place, window, cx),
         C::Group(by) => {
             explorer(cx).update(cx, |e, cx| e.set_group(by, cx));
@@ -1059,9 +1056,19 @@ fn with_tab(inputs: Inputs, e: &Explorer, tab: &crate::explorer::Tab, cx: &App) 
             in_archive: archive.is_some(),
             flat: e.is_flat(tab.id),
         },
+        adds_files: archive.is_some() && e.adds_to_archive(&tab.location.to_path_buf()),
         view: View {
             can_flat: e.can_flatten(tab.id),
             mode: tab.view,
+            size_sorts: if tab.says_on_disk(state::settings(cx)) {
+                &[
+                    glint_model::entries::SortKey::Size,
+                    glint_model::entries::SortKey::OnDisk,
+                ]
+            } else {
+                View::default().size_sorts
+            },
+            media_sorts: tab.rows.media_sorts(),
             folders_at: tab.place_of_folders(),
             mapped: disk_usage::shows(cx, tab.id),
             covered: cover(tab.id, cx).is_some(),

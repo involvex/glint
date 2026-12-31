@@ -1,10 +1,11 @@
 //! Files dragged over the grid and dropped on it: the tile or folder under them, and what the drop does.
 
 use super::{DropOver, FileGrid, FileGridEvent};
+use crate::components::dragged_mark::{Held, Onto, TakesMarks};
 use crate::components::file_list::{drop_path, lego};
 use crate::components::held_files::{self, HeldFiles, HoldsFiles};
 use crate::drops;
-use crate::explorer::{Explorer, droppable, is_bin};
+use crate::explorer::Explorer;
 use crate::kit::prelude::*;
 use crate::platform::dragdrop::{Answer, Under};
 use glint_model::entries::FileEntry;
@@ -24,6 +25,24 @@ impl lego::Host for FileGrid {
 impl HoldsFiles for FileGrid {
     fn held(&mut self) -> &mut HeldFiles {
         &mut self.held
+    }
+}
+
+impl TakesMarks for FileGrid {
+    type List = ();
+
+    fn onto(&mut self) -> &mut Option<((), Onto)> {
+        &mut self.onto
+    }
+
+    fn item_at<'a>(&'a self, (): (), at: Point<Pixels>, _: &Window, cx: &'a App) -> Option<Held<'a>> {
+        let tab = self.explorer.read(cx).pane_tab(self.pane)?;
+        let entry = tab.rows.get(self.tile_at(at, tab.rows.len())?)?;
+        Some(Held { entry, tab: Some(tab) })
+    }
+
+    fn scrolled_by(&self, (): ()) -> (Bounds<Pixels>, ScrollHandle) {
+        (self.body.get(), self.scroll.0.borrow().base_handle.clone())
     }
 }
 
@@ -47,37 +66,38 @@ impl FileGrid {
     pub(super) fn drop_under(&self, at: Point<Pixels>, dragged: &[PathBuf], cx: &App) -> Option<(PathBuf, DropOver)> {
         let explorer = self.explorer.read(cx);
         let tab = explorer.pane_tab(self.pane)?;
-        let over = self.entry_at(at, cx).and_then(drop_path);
-        let (dest, over) = match over {
-            Some(path) => (path.to_path_buf(), DropOver::Tile(path.to_path_buf())),
-            // Nothing can be dropped into an archive (it is read-only), into a folder Windows keeps closed, or
+        let over = self.entry_at(at, cx).and_then(|entry| drop_path(entry, explorer));
+        let (dest, over) = if let Some(path) = over {
+            (path.to_path_buf(), DropOver::Tile(path.to_path_buf()))
+        } else {
+            // Nothing can be dropped into an archive that takes no files, into a folder Windows keeps closed, or
             // into This PC, a search's results, the Gallery or Recent, which are no folder.
-            None if !tab.location.is_page()
+            let dest = tab.location.to_path_buf();
+            let takes = !tab.location.is_page()
                 && tab.find.is_none()
-                && tab.archive().is_none()
                 && !tab.is_closed()
                 && !tab.location.is_gallery()
-                && !tab.location.is_recent() =>
-            {
-                (tab.location.to_path_buf(), DropOver::Pane)
+                && !tab.location.is_recent()
+                && explorer.takes_files(&dest);
+            if !takes {
+                return None;
             }
-            None => return None,
+            (dest, DropOver::Pane)
         };
         // Where they all are already, or into one of them: nothing to do there.
-        let nothing = !dragged.is_empty() && !is_bin(&dest) && !dragged.iter().any(|path| droppable(path, &dest));
-        (!nothing).then_some((dest, over))
+        (dragged.is_empty() || explorer.takes_drop(dragged, &dest)).then_some((dest, over))
     }
 
     /// The words on the drag's picture for a drop into `dest`.
     pub(super) fn drop_words(&self, dest: &Path, cx: &App) -> Under {
         // The fixed names ("This PC", "Recycle Bin"...) are translated; a folder's name is as it is.
-        drops::into_folder(self.explorer.read(cx).tab_name(&Location::from_path(dest)), dest)
+        drops::into_folder(self.explorer.read(cx).tab_name(&Location::from_path(dest)), dest, cx)
     }
 
     /// Files dragged over the grid moved (every grid hears every move): answer what a drop at the pointer would
     /// do, and light the place it would go.
     pub(super) fn files_over(&mut self, event: &DragMoveEvent<ExternalPaths>, window: &Window, cx: &mut Context<Self>) {
-        if !drops::are_over(event, cx) {
+        if !drops::are_over(event) {
             self.lego_hover = None;
             held_files::gone(self, cx);
             if self.drop_over.take().is_some() {
@@ -122,7 +142,7 @@ impl FileGrid {
     }
 
     /// Files were dropped at `at`: executes a ready File Lego recipe if hovering a matching file
-    /// tile, or copies, moves or links them into the folder under the pointer.
+    /// tile, or copies, moves or links them into the folder under the pointer, or adds them to the archive shown.
     pub(super) fn files_dropped(&mut self, drop: &ExternalPaths, at: Point<Pixels>, cx: &mut Context<Self>) {
         let lego = match self.drop_over.take() {
             Some(DropOver::Lego { path, .. }) => Some(path),
@@ -141,7 +161,9 @@ impl FileGrid {
                 Some(tab) => lego::dropped(fresh, &tab.rows),
                 None => fresh,
             };
-            cx.emit(FileGridEvent::FileLego(done));
+            if let Some(left) = lego::added(done, &self.explorer, cx) {
+                cx.emit(FileGridEvent::FileLego(left));
+            }
             return;
         }
         let Some((dest, _)) = self.drop_under(at, paths, cx) else {

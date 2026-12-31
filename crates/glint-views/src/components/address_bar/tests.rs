@@ -74,6 +74,10 @@ fn disk() -> FakeDisk {
         vec![file("C:\\Users\\me\\Documents", "a.txt", 1, 1)],
     );
     disk.folder("C:\\Users\\me\\Downloads", vec![]);
+    for archive in [r"C:\Users\backup.zip", r"C:\Users\old.rar"] {
+        disk.archive_folder(archive, archive, vec![folder(archive, "docs")]);
+        disk.archive_folder(&format!("{archive}\\docs"), archive, vec![]);
+    }
     for place in ["shell:RecycleBinFolder", "shell:Recent", "shell:Gallery"] {
         disk.folder(place, vec![]);
     }
@@ -1448,7 +1452,7 @@ fn the_search_box_says_what_it_searches_in_the_room_it_has(cx: &mut TestAppConte
     assert!(says(&mut rig).ends_with('…'));
     let whole = rig.explorer.update(&mut rig.visual, Explorer::toggle_flat_view);
     rig.visual.foreground_executor().block_test(whole);
-    let in_german = glint_model::i18n::speaking(glint_model::i18n::Language::De, || {
+    let in_german = glint_model::i18n::speaking(Language::De, || {
         rig.resize(1000.);
         says(&mut rig)
     });
@@ -1876,6 +1880,7 @@ fn a_crumb_pulled_away_leaves_the_press_to_its_drag_and_a_release_forgets_it(cx:
     let started = || crate::components::file_list::pointer::STARTED.with(RefCell::take);
     started();
     let at = rig.element("Users").expect("the crumb").bounds().center();
+    assert!(testing::drags_out(&mut rig.visual, at));
     rig.visual.update(|window, cx| {
         window.render_frame(cx);
         window.pointer_down(at, MouseButton::Left, cx);
@@ -2050,6 +2055,38 @@ fn files_dropped_on_a_crumb_go_into_its_folder_with_the_drag_words(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn the_crumb_of_a_zip_takes_files_and_that_of_a_rar_does_not(cx: &mut TestAppContext) {
+    use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent};
+    let _guard = testing::lock();
+    let answers = DropAnswers::default();
+    let paths = vec![PathBuf::from(r"C:\Users\readme.txt")];
+    for (archive, takes) in [("old.rar", false), ("backup.zip", true)] {
+        let mut rig = rig(cx, false, 1400., &format!(r"C:\Users\{archive}\docs"));
+        let (x, y) = rig.centre(archive);
+        let enter = DropEvent::Enter {
+            paths: paths.clone(),
+            x,
+            y,
+        };
+        rig.drop_event(&answers, enter);
+        rig.drop_event(&answers, DropEvent::Over { x, y });
+        let accepts = matches!(answers.get(), Answer::Accept(under) if under.copy == "Add to %1");
+        assert_eq!(accepts, takes, "{archive}");
+        let drop = DropEvent::Drop {
+            paths: paths.clone(),
+            x,
+            y,
+            drag: testing::drag_for(DropEffect::Copy),
+        };
+        rig.drop_event(&answers, drop);
+        let added = rig.disk.additions();
+        let added: Vec<_> = added.iter().map(|(add, _)| (&add.paths, add.folder.as_str())).collect();
+        let wanted = takes.then_some((&paths, ""));
+        assert_eq!(added, wanted.into_iter().collect::<Vec<_>>(), "{archive}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_recycle_bin_crumb_takes_no_drop_in_arabic(cx: &mut TestAppContext) {
     use crate::platform::dragdrop::{Answer, DropAnswers, DropEvent};
     let _guard = testing::lock();
@@ -2202,6 +2239,29 @@ fn the_arrows_step_through_the_recent_searches_then_the_filters_and_enter_takes_
     rig.press("down");
     rig.press("enter");
     assert_eq!(rig.path(), "C:\\Users\\me");
+}
+
+/// No screen reader was told which of the two are on, and on screen both looked almost the same (#149).
+#[gpui_kit::test]
+fn what_else_is_looked_inside_is_on_or_off_and_pictures_need_documents(cx: &mut TestAppContext) {
+    const DOCUMENTS: &str = "address-search-documents";
+    const PICTURES: &str = "address-search-pictures";
+    let _guard = testing::lock();
+    let mut rig = rig_with_history(cx, "C:\\Users", &searches());
+    rig.focus_search();
+    let mut on = |press: Option<&'static str>| {
+        if let Some(press) = press {
+            testing::click(&mut rig.visual, press);
+        }
+        [DOCUMENTS, PICTURES].map(|id| testing::by_id(&mut rig.visual, id).checked())
+    };
+    let (yes, no) = (Some(true), Some(false));
+    assert_eq!(on(None), [no, no]);
+    assert_eq!(on(Some(PICTURES)), [no, no], "without documents it does nothing");
+    assert_eq!(on(Some(DOCUMENTS)), [yes, no]);
+    assert_eq!(on(Some(PICTURES)), [yes, yes]);
+    assert_eq!(on(Some(DOCUMENTS)), [no, no]);
+    assert_eq!(on(Some(DOCUMENTS)), [yes, yes], "what was chosen for pictures is kept");
 }
 
 #[gpui_kit::test]

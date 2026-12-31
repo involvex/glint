@@ -23,11 +23,12 @@ use crate::kit::prelude::*;
 use crate::platform::dragdrop::{DragEnd, DropEffect};
 use crate::platform::pickers::{self, PickerError};
 use crate::platform::secondary;
-use crate::{actions, aware, core_bridge, state, t, theme};
+use crate::{a11y_tests, actions, aware, core_bridge, state, t, theme};
 use glint_model::aware::Clip;
 use glint_model::entries::{FileEntry, Sort, SortKey};
 use glint_model::location::{Location, Place};
 use glint_model::paths::{GALLERY, into_text};
+use glint_model::sidebar::{SidebarPart, SidebarSection};
 use glint_model::store::{AppState, FolderViewPatch, SavedSearch, Session, SessionPane, ViewMode};
 
 use crate::explorer::fake::{FakeDisk, file, file_at, folder, path_with_unit};
@@ -950,6 +951,178 @@ fn the_zoom_goes_from_the_list_to_the_grids_tiles_and_back_and_the_folder_stays(
     assert_eq!(view(&mut visual), Some(ViewMode::Grid));
 }
 
+/// Issue #119: the list goes on down while the places under it leave room, and none of them is cut off for it.
+#[gpui_kit::test]
+fn the_sidebars_tabs_take_the_room_that_its_places_leave(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, workspace) = open_workspace(cx, false);
+    // How many tabs are in sight, and the room under the last of the places.
+    let seen = |visual: &mut VisualTestContext| {
+        for _ in 0..3 {
+            testing::frame_after(visual, std::time::Duration::from_secs(1));
+        }
+        let (tabs, one) = (bounds_of(visual, "tablist-0"), bounds_of(visual, "tab-1"));
+        let rows = (tabs.size.height / one.size.height).round();
+        let left = visual.update(|_, cx| workspace.read(cx).sidebar.read(cx).room_left());
+        (rows, left.expect("there are places") / one.size.height)
+    };
+    for _ in 0..19 {
+        visual
+            .update(|_, cx| Workspace::explorer(cx, |e, cx| e.new_tab(Some(Location::from_path("C:\\Work\\src")), cx)));
+        visual.run_until_parked();
+    }
+    visual.simulate_resize(size(px(1000.), px(2000.)));
+    let (rows, left) = seen(&mut visual);
+    assert_eq!(rows, 20., "all of them");
+    assert!(left > 1., "{left}");
+    // Down to the places in a lower window, with a row's room to press on under them.
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    let (rows, left) = seen(&mut visual);
+    assert!(rows > 8. && rows < 20., "{rows}");
+    assert!(left > 0.9 && left < 2.1, "{left} with {rows}");
+    // The tab shown, the last one, is in sight still.
+    let (tabs, last) = (bounds_of(&mut visual, "tablist-0"), bounds_of(&mut visual, "tab-20"));
+    assert_eq!(last.bottom(), tabs.bottom());
+    // The places are cut off anyway in a low window: eight tabs, as they had there before.
+    visual.simulate_resize(size(px(1000.), px(600.)));
+    let (rows, left) = seen(&mut visual);
+    assert_eq!(rows, 8.);
+    assert!(left < 0., "{left}");
+    // Who hides all the places has the whole sidebar for the tabs.
+    visual.update(|_, cx| {
+        state::update(cx, |settings| {
+            let sections = SidebarSection::ALL.map(SidebarPart::Section);
+            for part in sections
+                .into_iter()
+                .chain([SidebarPart::AddConnection, SidebarPart::Workspaces])
+            {
+                part.set_hidden(&mut settings.sidebar_hidden, true);
+            }
+        });
+    });
+    let (rows, left) = seen(&mut visual);
+    assert!(rows > 8. && rows < 20., "{rows}");
+    assert!(left > 0.9 && left < 2.1, "{left} with {rows}");
+    visual.update(|_, cx| state::update(cx, |settings| settings.sidebar_hidden.clear()));
+    visual.simulate_resize(size(px(1000.), px(2000.)));
+    assert_eq!(seen(&mut visual).0, 20.);
+    // The preview under the places is as tall with many tabs as with a few, also where it is as tall as it may be.
+    visual.simulate_resize(size(px(1000.), px(2400.)));
+    visual.update(|window, cx| {
+        state::update(cx, |settings| settings.preview_height = Some(5000.));
+        window.dispatch_action(Box::new(actions::MovePreview), cx);
+    });
+    let (rows, _) = seen(&mut visual);
+    assert!(rows > 8. && rows < 20., "{rows}");
+    let many = bounds_of(&mut visual, "preview-pane").size.height;
+    visual.update(|_, cx| {
+        Workspace::explorer(cx, |e, cx| {
+            for tab in e.panes()[0].tabs.clone().into_iter().skip(8) {
+                e.close_tab(Some(tab), cx);
+            }
+        });
+    });
+    assert_eq!(seen(&mut visual).0, 8.);
+    assert_eq!(bounds_of(&mut visual, "preview-pane").size.height, many);
+}
+
+/// However low the window is, the foot of the sidebar is in it and nothing lies over that: the tabs scroll sooner, and
+/// some of the places are in sight under them.
+#[gpui_kit::test]
+fn a_low_window_has_tabs_places_and_the_foot_in_its_sidebar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, workspace) = open_workspace(cx, false);
+    visual.update(|_, cx| explorer::explorer(cx).update(cx, Explorer::toggle_dual));
+    settle(&mut visual);
+    for pane in [0, 1] {
+        for _ in 0..9 {
+            visual.update(|_, cx| {
+                Workspace::explorer(cx, |e, cx| {
+                    e.focus_list(pane, cx);
+                    e.new_tab(Some(Location::from_path("C:\\Work\\src")), cx);
+                });
+            });
+            visual.run_until_parked();
+        }
+    }
+    // How tall the window is, and how many tabs each pane shows and rows of places there are at least. The last is as
+    // low as it goes.
+    for (high, most, places) in [
+        (1000., 8., 3.),
+        (780., 6., 3.),
+        (650., 4., 3.),
+        (500., 2., 3.),
+        (360., 1., 0.5),
+    ] {
+        visual.simulate_resize(size(px(1000.), px(high)));
+        for _ in 0..3 {
+            testing::frame_after(&mut visual, std::time::Duration::from_secs(1));
+        }
+        let (foot, settings) = (
+            bounds_of(&mut visual, "sidebar-plugins"),
+            bounds_of(&mut visual, "sidebar-settings"),
+        );
+        assert!(settings.bottom() <= px(high), "{settings:?} in {high}");
+        let head = bounds_of(&mut visual, "workspaces");
+        let list = visual.read(|cx| workspace.read(cx).sidebar.read(cx).list_bounds());
+        let row = bounds_of(&mut visual, "tab-1").size.height;
+        assert!(
+            head.bottom() <= list.top() && list.bottom() <= foot.top() + px(1.),
+            "{list:?} in {high}"
+        );
+        assert!(list.size.height >= row * places, "{list:?} in {high}");
+        for (pane, id) in ["tablist-0", "tablist-1"].into_iter().enumerate() {
+            let tabs = bounds_of(&mut visual, id);
+            assert_eq!((tabs.size.height / row).round(), most, "{id} in {high}");
+            // The tab that the pane shows is in sight.
+            let shown = visual.read(|cx| explorer::explorer(cx).read(cx).pane_tab(pane).map(|tab| tab.id));
+            let shown = SharedString::from(format!("tab-{}", shown.expect("the pane has a tab").0));
+            let shown = visual.update(|window, _| window.find(shown).bounds());
+            assert!(tabs.contains(&shown.center()), "{shown:?} in {tabs:?}, {high}");
+        }
+    }
+}
+
+/// A folded section's title stays under the pointer: the tabs come down over the room it left once the pointer has gone.
+#[gpui_kit::test]
+fn the_sidebars_places_stay_where_they_are_under_the_pointer_that_folds_them(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _workspace) = open_workspace(cx, false);
+    for _ in 0..19 {
+        visual.update(|_, cx| {
+            Workspace::explorer(cx, |e, cx| e.new_tab(Some(Location::from_path("C:\\Work\\src")), cx));
+        });
+        visual.run_until_parked();
+    }
+    visual.simulate_resize(size(px(1000.), px(900.)));
+    let tall = |visual: &mut VisualTestContext| {
+        for _ in 0..3 {
+            testing::frame_after(visual, std::time::Duration::from_secs(1));
+        }
+        bounds_of(visual, "tablist-0").size.height
+    };
+    let arrow = |visual: &mut VisualTestContext, label: &str| {
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label(label).map(|arrow| arrow.bounds().center())
+        })
+    };
+    let before = tall(&mut visual);
+    let at = arrow(&mut visual, "Fold Quick access").expect("the section has its arrow");
+    visual.simulate_mouse_move(at, None, Modifiers::default());
+    visual.simulate_click(at, Modifiers::default());
+    assert_eq!(tall(&mut visual), before);
+    assert_eq!(
+        arrow(&mut visual, "Show Quick access"),
+        Some(at),
+        "it can be opened again at once"
+    );
+    let files = bounds_of(&mut visual, "content").center();
+    visual.simulate_mouse_move(files, None, Modifiers::default());
+    let after = tall(&mut visual);
+    assert!(after > before, "{after} after {before}");
+}
+
 /// The preview pane at the foot of the sidebar, under its places, where it stays from folder to folder.
 #[gpui_kit::test]
 fn the_preview_moves_to_the_foot_of_the_sidebar_and_back(cx: &mut TestAppContext) {
@@ -1008,6 +1181,8 @@ fn settings_are_at_the_sidebars_foot_and_a_press_opens_them(cx: &mut TestAppCont
     let _guard = testing::lock();
     for rtl in [false, true] {
         let (mut visual, _workspace) = open_workspace(cx, rtl);
+        visual.update(|_, cx| state::update(cx, |s| s.rail.compact_footer = true));
+        settle(&mut visual);
         let (rail, plugins, themes, button) = (
             bounds_of(&mut visual, "sidebar"),
             bounds_of(&mut visual, "sidebar-plugins"),
@@ -1039,7 +1214,7 @@ fn settings_are_at_the_sidebars_foot_and_a_press_opens_them(cx: &mut TestAppCont
         visual.run_until_parked();
         assert_eq!(bounds_of(&mut visual, "sidebar-settings"), button);
         assert!(bounds_of(&mut visual, "preview-pane").bottom() <= plugins.top());
-        // With their names they are one over another.
+        // With their names, as they come, they are one over another.
         visual.update(|_, cx| state::update(cx, |s| s.rail.compact_footer = false));
         settle(&mut visual);
         let (plugins, themes, button) = (
@@ -1114,6 +1289,60 @@ fn the_preview_in_the_sidebar_leaves_the_places_their_room() {
     // In a low window the places keep their share of it.
     assert_eq!(height(Some(900.), 500.), 350.);
     assert_eq!(height(None, 200.), 140.);
+    // Where they leave it too little, the pane isn't there.
+    assert!(preview::has_room_in_sidebar(160., 16.));
+    assert!(!preview::has_room_in_sidebar(159., 16.));
+}
+
+/// The preview pane at the foot of a low window's sidebar lies over nothing either, and goes where it has too little
+/// room.
+#[gpui_kit::test]
+fn a_low_window_has_the_preview_in_its_sidebar_while_there_is_room(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, workspace) = open_workspace(cx, false);
+    visual.update(|window, cx| {
+        explorer::explorer(cx).update(cx, Explorer::toggle_dual);
+        window.dispatch_action(actions::MovePreview.boxed_clone(), cx);
+    });
+    settle(&mut visual);
+    for _ in 0..19 {
+        visual.update(|_, cx| {
+            Workspace::explorer(cx, |e, cx| {
+                e.new_tab(Some(Location::from_path("C:\\Work\\src")), cx);
+            });
+        });
+        visual.run_until_parked();
+    }
+    // Down to the least height of a window and up again: whether it is there goes by the height alone.
+    let heights = [(1000., true), (650., true), (520., true), (440., false), (360., false)];
+    let back = heights.into_iter().rev().skip(1);
+    for (high, is_there) in heights.into_iter().chain(back) {
+        visual.simulate_resize(size(px(1000.), px(high)));
+        for _ in 0..4 {
+            testing::frame_after(&mut visual, std::time::Duration::from_secs(1));
+        }
+        let foot = bounds_of(&mut visual, "sidebar-plugins");
+        assert!(
+            bounds_of(&mut visual, "sidebar-settings").bottom() <= px(high),
+            "{high}"
+        );
+        let head = bounds_of(&mut visual, "workspaces");
+        let list = visual.read(|cx| workspace.read(cx).sidebar.read(cx).list_bounds());
+        assert!(
+            head.bottom() <= list.top() && list.bottom() <= foot.top() + px(1.),
+            "{list:?} in {high}"
+        );
+        let shown = visual.update(|window, _| window.try_find("sidebar-preview").is_some());
+        assert_eq!(shown, is_there, "{high}");
+        if shown {
+            let card = bounds_of(&mut visual, "sidebar-preview");
+            assert!(card.size.height >= px(100.), "{card:?} in {high}");
+            assert!(
+                list.bottom() <= card.top() && card.bottom() <= foot.top(),
+                "{card:?} in {high}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1218,47 +1447,6 @@ fn grid_of(visual: &mut VisualTestContext, workspace: &Entity<Workspace>) -> Ent
             workspace.views(0).map(|views| views.grid.clone())
         })
         .expect("the first pane has its views")
-}
-
-#[gpui_kit::test]
-fn a_file_dropped_on_an_archive_goes_into_that_archive_and_no_new_one_is_made(cx: &mut TestAppContext) {
-    use glint_model::file_lego::classify_drop;
-    let _guard = testing::lock();
-    let mut kept = None;
-    let (mut visual, workspace) = open_workspace_on(cx, false, |disk| {
-        disk.folder(
-            "C:\\Mail",
-            vec![
-                file("C:\\Mail", "photos.zip", 300, 0),
-                file("C:\\Mail", "report.pdf", 50, 0),
-            ],
-        );
-        kept = Some(disk.clone());
-    });
-    let disk = kept.expect("the disk is prepared");
-    visual.update(|_, cx| {
-        explorer::explorer(cx).update(cx, |e, cx| {
-            e.navigate(Location::from_path("C:\\Mail"), explorer::NavOptions::default(), cx);
-        });
-    });
-    visual.run_until_parked();
-    let grid = grid_of(&mut visual, &workspace);
-    let recipe = classify_drop(
-        &[PathBuf::from("C:\\Mail\\report.pdf")],
-        Path::new("C:\\Mail\\photos.zip"),
-        false,
-    )
-    .expect("a file dropped on a zip packs it");
-    visual.update(|_, cx| grid.update(cx, |_, cx| cx.emit(FileGridEvent::FileLego(recipe))));
-    visual.run_until_parked();
-
-    assert_eq!(disk.archive_names("C:\\Mail\\photos.zip"), ["readme.txt", "report.pdf"]);
-    assert_eq!(
-        disk.names("C:\\Mail"),
-        ["photos.zip", "report.pdf"],
-        "no new archive beside it"
-    );
-    assert!(disk.compressions().is_empty());
 }
 
 #[gpui_kit::test]
@@ -2431,6 +2619,68 @@ fn after_a_click_in_the_sidebar_the_keys_act_on_the_folder_it_opened(cx: &mut Te
     testing::press(&mut visual, "backspace");
     settle(&mut visual);
     assert_eq!(place_shown(&mut visual).0, "C:\\Work");
+}
+
+/// #173: with the keyboard outside the files, Ctrl+V did nothing.
+#[gpui_kit::test]
+fn ctrl_v_pastes_into_the_folder_shown_wherever_the_keyboard_is(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut kept = None;
+    let (mut visual, workspace) = open_workspace_on(cx, false, |disk| {
+        disk.folder("C:\\Other", vec![file("C:\\Other", "new.txt", 1, 0)]);
+        kept = Some(disk.clone());
+    });
+    let disk = kept.expect("the window's disk");
+    disk.set_clipboard(&["C:\\Other\\new.txt"], explorer::ClipboardMode::Copy);
+    let before = disk.names("C:\\Work").len();
+    let paste = |visual: &mut VisualTestContext| {
+        testing::press(visual, "ctrl-v");
+        settle(visual);
+        disk.names("C:\\Work").len() - before
+    };
+    let to_the_window = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            let keyboard = workspace.read(cx).focus.clone();
+            window.focus(&keyboard, cx);
+        });
+        settle(visual);
+    };
+    to_the_window(&mut visual);
+    assert_eq!(paste(&mut visual), 1);
+
+    // A text box has the key for itself.
+    testing::press(&mut visual, "ctrl-l");
+    assert_eq!(paste(&mut visual), 1);
+    testing::press(&mut visual, "escape");
+
+    // Not under a dialog, nor with the map in the files' place.
+    to_the_window(&mut visual);
+    visual.update(crate::dialogs::shortcuts::open);
+    settle(&mut visual);
+    assert_eq!(paste(&mut visual), 1);
+    testing::press(&mut visual, "escape");
+    visual.dispatch_action(actions::DiskUsage);
+    to_the_window(&mut visual);
+    assert_eq!(paste(&mut visual), 1);
+}
+
+/// The preview of a text is drawn by what a text box is made of, which has a Ctrl+V of its own.
+#[gpui_kit::test]
+fn ctrl_v_in_the_preview_of_a_text_pastes_into_the_folder(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let files = a11y_tests::Files::new("paste");
+    let (mut visual, workspace, disk) = a11y_tests::open_workspace_on(cx, &files, false);
+    a11y_tests::select(&mut visual, &workspace, &files, &["notes.txt"]);
+    disk.folder("C:\\Other", vec![file("C:\\Other", "new.txt", 1, 0)]);
+    disk.set_clipboard(&["C:\\Other\\new.txt"], explorer::ClipboardMode::Copy);
+
+    let text = bounds_of(&mut visual, "text-preview").center();
+    testing::press_at(&mut visual, text, 1);
+    let has_the_keyboard = visual.update(|window, _| window.context_stack().iter().any(|part| part.contains("Input")));
+    assert!(has_the_keyboard);
+    testing::press(&mut visual, "ctrl-v");
+    settle(&mut visual);
+    assert!(disk.names(&files.path()).contains(&"new.txt".to_string()));
 }
 
 #[gpui_kit::test]

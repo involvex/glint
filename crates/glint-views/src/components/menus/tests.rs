@@ -2,12 +2,14 @@
 //! opening one at a point, the keyboard, choosing, submenus, Windows' own menu and the Arabic interface.
 
 use super::*;
+use crate::components::disk_usage;
 use crate::components::preview::is_covered;
 use crate::components::sidebar::pins::MOST_AT_ONCE;
 use crate::explorer::fake::{FakeDisk, file, folder, path_with_unit};
 use crate::explorer::{self, NavOptions, NoAccess};
 use crate::t;
 use crate::{actions, testing};
+use glint_core::shellmenu::Subject;
 use glint_model::entries::{RawEntry, attr, with_details};
 use glint_model::location::Place;
 use glint_model::marks::{Marks, default_labels};
@@ -182,12 +184,21 @@ fn a_file_gets_its_items_in_order() {
     // This one opens beside the menu, as a submenu does: an arrow ends its row.
     let more = find(&menu, "Show more options").expect("the row");
     assert_eq!(more.hint, None);
-    assert_eq!(more.windows_menu(), Some(&[PathBuf::from("C:\\x\\alpha.txt")][..]));
+    let alpha = Subject::chosen([PathBuf::from("C:\\x\\alpha.txt")].into());
+    assert_eq!(more.windows_menu(), Some(&alpha));
     assert_eq!(find(&menu, "Delete").map(|e| e.danger), Some(true));
     assert_eq!(labels(submenu(&menu, "Inspect & check")), ["File X-Ray"]);
     assert_eq!(
         labels(submenu(&menu, "Compress to")),
-        ["Zip file", "7z file", "tar.zst file", "-", "With a password…"]
+        [
+            "Zip file",
+            "7z file",
+            "tar.zst file",
+            "-",
+            "With a password…",
+            "-",
+            "Delete the originals afterwards",
+        ]
     );
     assert_eq!(
         labels(submenu(&menu, "More")),
@@ -236,8 +247,14 @@ fn a_folder_can_be_pasted_into_pinned_opened_beside_and_in_a_terminal() {
             "Open in new window",
             "Show in File Explorer",
             "Search here",
+            "Disk usage",
             "Inspect & check>",
         ],
+    );
+    let folder = Location::from_path("C:\\x\\docs");
+    assert_eq!(
+        find(&menu, "Disk usage").map(|e| e.run.clone()),
+        Some(Run::Ask(MenuEvent::DiskUsage { folder }))
     );
     assert_eq!(
         find(&menu, "Open in new tab").and_then(|e| e.hint.as_deref()),
@@ -667,6 +684,62 @@ fn inside_an_archive_changes_are_greyed_out_and_a_note_says_why() {
 }
 
 #[test]
+fn an_archive_that_takes_files_offers_paste_and_nothing_else_that_changes_it() {
+    let _guard = english();
+    let only_added = "Files can only be added here";
+    let is_on = |menu: &[Node], label: &str| find(menu, label).map(|e| !e.disabled);
+    let why = |menu: &[Node], label: &str| find(menu, label).and_then(|e| e.why_not.clone());
+
+    let inner = with_attrs(folder("C:\\x\\pack.zip", "2024"), attr::IN_ARCHIVE);
+    let mut c = ctx();
+    c.archive = Some(an_archive());
+    c.adds_files = true;
+    let menu = item_menu(&[inner], &c);
+    assert_eq!(is_on(&menu, "Paste into folder"), Some(true));
+    for fixed in ["Cut", "Rename", "Delete"] {
+        assert_eq!(is_on(&menu, fixed), Some(false), "{fixed}");
+        assert_eq!(why(&menu, fixed).as_deref(), Some(only_added), "{fixed}");
+    }
+    assert_eq!(labels(&menu).last().map(String::as_str), Some(only_added));
+
+    let mut c = shown_folder();
+    if let Some(view) = &mut c.view {
+        view.archive = Some(an_archive());
+    }
+    c.adds_files = true;
+    let menu = folder_menu(&Location::from_path("C:\\x\\pack.zip"), true, &c);
+    assert_eq!(is_on(&menu, "Paste"), Some(true));
+    assert_eq!(is_on(&menu, "New folder"), Some(false));
+    assert_eq!(why(&menu, "New folder").as_deref(), Some(only_added));
+    assert_eq!(labels(&menu).last().map(String::as_str), Some(only_added));
+}
+
+#[test]
+fn compress_to_shows_what_settings_say_of_the_originals_and_with_two_panes_of_the_place() {
+    let _guard = english();
+    let mut c = ctx();
+    c.archives.deletes_originals = true;
+    let rows = ["Delete the originals afterwards", "Save it in the other pane"];
+    let ticks = |c: &ItemCtx| {
+        let menu = item_menu(&[text("alpha.txt")], c);
+        rows.map(|row| find(submenu(&menu, "Compress to"), row).and_then(|entry| entry.check))
+    };
+    assert_eq!(ticks(&c), [Some(true), None]);
+    c.split = true;
+    assert_eq!(ticks(&c), [Some(true), Some(false)]);
+
+    // The place is greyed out while the other pane has none for it.
+    let why = |c: &ItemCtx| {
+        let menu = item_menu(&[text("alpha.txt")], c);
+        find(submenu(&menu, "Compress to"), "Save it in the other pane").map(|e| (e.disabled, e.why_not.clone()))
+    };
+    let first = "Open a folder in the other pane first";
+    assert_eq!(why(&c), Some((true, Some(first.into()))));
+    c.other_holds_archive = true;
+    assert_eq!(why(&c), Some((false, None)));
+}
+
+#[test]
 fn in_a_folder_windows_keeps_closed_only_folders_open_and_a_note_says_so() {
     let _guard = english();
     let listed = with_attrs(text("a.txt"), attr::CLOSED);
@@ -711,6 +784,7 @@ fn a_share_opens_and_copies_and_only_its_server_changes_it() {
         "Paste into folder",
         "Copy to “b” in the other pane",
         "Search here",
+        "Disk usage",
         "Properties",
     ] {
         assert_eq!(find(&menu, on).map(|e| e.disabled), Some(false), "{on}");
@@ -742,7 +816,13 @@ fn a_servers_list_of_shares_takes_nothing_new_and_says_why() {
         assert_eq!(row, Some((true, Some(ON_NAS))), "{off}");
     }
     // Windows has no properties for a server.
-    for gone in ["Folder sizes", "Open in Terminal", "Search here", "Properties"] {
+    for gone in [
+        "Folder sizes",
+        "Disk usage",
+        "Open in Terminal",
+        "Search here",
+        "Properties",
+    ] {
         assert!(find(&menu, gone).is_none(), "{gone}");
     }
     assert_eq!(find(&menu, "Select all").map(|e| e.disabled), Some(false));
@@ -976,6 +1056,40 @@ fn shown_folder() -> FolderCtx {
 }
 
 #[test]
+fn windows_own_menu_is_offered_for_every_folder_that_windows_reads() {
+    let _guard = english();
+    let offered = |path: &str, current: bool, ctx: &FolderCtx| {
+        let menu = folder_menu(&Location::parse(path), current, ctx);
+        find(&menu, "Show more options").and_then(|e| e.windows_menu().cloned())
+    };
+    let docs = PathBuf::from("C:\\x\\docs");
+    assert_eq!(
+        offered("C:\\x\\docs", true, &shown_folder()),
+        Some(Subject::space(docs.clone())),
+        "the folder shown has it for its empty space"
+    );
+    let elsewhere = FolderCtx::default();
+    assert_eq!(
+        offered("C:\\x\\docs", false, &elsewhere),
+        Some(Subject::place(docs)),
+        "one in the sidebar is an item"
+    );
+    let drive = Some(Subject::place(PathBuf::from("C:\\")));
+    assert_eq!(offered("C:\\", false, &elsewhere), drive);
+    let closed = FolderCtx {
+        view: Some(FolderView {
+            no_access: Some(NoAccess::default()),
+            ..FolderView::default()
+        }),
+        ..FolderCtx::default()
+    };
+    assert_eq!(offered("C:\\x\\docs", true, &closed), None);
+    for place in ["\\\\nas", ON_PHONE, "shell:Recent", "C:\\x\\pack.zip\\inner"] {
+        assert_eq!(offered(place, true, &shown_folder()), None, "{place}");
+    }
+}
+
+#[test]
 fn paste_as_link_is_offered_only_while_files_are_on_the_clipboard() {
     let _guard = english();
     let without = folder_menu(&Location::from_path("C:\\x"), true, &shown_folder());
@@ -1033,7 +1147,12 @@ fn the_folder_shown_has_paste_undo_new_and_the_folders_tools() {
             "More>",
             "-",
             "Properties",
+            "Show more options",
         ]
+    );
+    assert_eq!(
+        find(&menu, "Disk usage").map(|e| e.run.clone()),
+        Some(Run::Command(Command::DiskUsage))
     );
     assert_eq!(
         labels(submenu(&menu, "More")),
@@ -1042,6 +1161,7 @@ fn the_folder_shown_has_paste_undo_new_and_the_folders_tools() {
             "-",
             "Paste with the copy queue",
             "-",
+            "Disk usage",
             "Time Machine scrubber",
             "Moved and deleted here",
             "Previous versions of this folder",
@@ -1117,9 +1237,15 @@ fn a_place_or_tile_opens_pastes_into_and_pins_but_has_no_new_or_select_all() {
             "Open in new tab",
             "Open in Terminal",
             "Search here",
+            "Disk usage",
             "More>",
             "Properties",
         ],
+    );
+    let folder = Location::from_path("C:\\x\\docs");
+    assert_eq!(
+        find(&menu, "Disk usage").map(|e| e.run.clone()),
+        Some(Run::Ask(MenuEvent::DiskUsage { folder }))
     );
     for gone in [
         "New folder",
@@ -1363,6 +1489,10 @@ fn a_folder_windows_keeps_closed_leads_with_get_access_and_greys_out_changes() {
         Some(true),
         "nothing was listed"
     );
+    for tool in ["Folder sizes", "Disk usage"] {
+        let row = find(&menu, tool).map(|e| (e.disabled, e.why_not.as_deref()));
+        assert_eq!(row, Some((true, Some("Windows keeps this folder closed"))), "{tool}");
+    }
     assert!(find(&menu, "Search here").is_none() && find(&menu, "Open in Terminal").is_none());
     assert!(
         !has_submenu(&menu, "Inspect & check"),
@@ -1382,11 +1512,38 @@ fn a_folder_windows_keeps_closed_leads_with_get_access_and_greys_out_changes() {
         view.from_index = true;
     }
     let menu = folder_menu(&Location::from_path("C:\\x"), true, &c);
-    assert_eq!(find(&menu, "Select all").map(|e| e.disabled), Some(false));
+    for on in ["Select all", "Folder sizes", "Disk usage"] {
+        assert_eq!(find(&menu, on).map(|e| e.disabled), Some(false), "{on}");
+    }
     assert_eq!(
         labels(&menu).last().map(String::as_str),
         Some("Read-only: Windows keeps this folder closed")
     );
+}
+
+/// The way to a folder's map is in its menu, and so is the way back: on the map, for its folder in the sidebar, and in an
+/// archive that was opened from the map.
+#[test]
+fn the_menu_of_a_folder_shown_as_a_map_leads_back_to_its_files() {
+    let _guard = english();
+    let mut archive = shown_folder();
+    if let Some(view) = &mut archive.view {
+        view.archive = Some(an_archive());
+    }
+    for (path, current, c) in [
+        ("C:\\x", true, shown_folder()),
+        ("C:\\x", false, FolderCtx::default()),
+        ("C:\\x\\pack.zip", true, archive),
+    ] {
+        let menu = folder_menu(&Location::from_path(path), current, &FolderCtx { mapped: true, ..c });
+        let back = find(&menu, "Back to the file list").map(|e| (e.disabled, e.run.clone()));
+        assert_eq!(
+            back,
+            Some((false, Run::Command(Command::DiskUsage))),
+            "{path}, {current}"
+        );
+        assert!(find(&menu, "Disk usage").is_none(), "{path}, {current}");
+    }
 }
 
 #[test]
@@ -1403,7 +1560,9 @@ fn in_an_archive_the_folder_menu_is_read_only() {
     assert_eq!(find(&menu, "New folder").map(|e| e.disabled), Some(true));
     assert!(find(&menu, "Show the archive in File Explorer").is_some());
     assert!(find(&menu, "Archive properties").is_some() && find(&menu, "Properties").is_none());
-    assert!(find(&menu, "Search here").is_none() && find(&menu, "Open in Terminal").is_none());
+    for gone in ["Search here", "Open in Terminal", "Disk usage"] {
+        assert!(find(&menu, gone).is_none(), "{gone}");
+    }
     // A pinned folder inside an archive is read-only too, though only the path says so.
     let menu = folder_menu(
         &Location::from_path("C:\\x\\pack.zip\\inner"),
@@ -1633,6 +1792,7 @@ impl Render for Shell {
                 NewFolder,
                 OpenInNewTab,
                 CompareFiles,
+                DiskUsage,
             ))
             .child(self.menus.clone())
     }
@@ -1733,9 +1893,14 @@ impl Ui {
     }
 
     pub(super) fn open_background(&mut self, at: Point<Pixels>) {
+        self.ask_on_background(at, false);
+    }
+
+    /// A right-click on the empty part of the folder shown, with Shift held or not.
+    fn ask_on_background(&mut self, at: Point<Pixels>, shift: bool) {
         let menus = self.menus.clone();
         self.visual.update(|window, cx| {
-            menus.update(cx, |m, cx| m.open_background_menu(0, Some(at), window, cx));
+            menus.update(cx, |m, cx| m.open_background_menu(0, Some(at), shift, window, cx));
         });
         // The folder's menu may wait a breath for what is being found out about the folder.
         self.visual.executor().advance_clock(Duration::from_millis(60));
@@ -2050,6 +2215,60 @@ fn a_submenu_opens_beside_the_menu_and_choosing_in_it_tells_the_window(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn a_row_that_turns_a_setting_on_or_off_ticks_and_the_menu_stays_open(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &disk(), "C:\\x");
+    ui.select(&[ALPHA]);
+    ui.open_menu(Some(ALPHA), Some(at(100., 10.)), false);
+    let label = "Delete the originals afterwards";
+    // What the row shows, and what Settings say.
+    let now = |ui: &mut Ui| {
+        let ticked = find(&ui.nodes(), label).and_then(|entry| entry.check);
+        let set = ui
+            .visual
+            .update(|_, cx| crate::state::settings(cx).archives.deletes_originals);
+        (ticked, set)
+    };
+    ui.click("Compress to");
+    assert_eq!(now(&mut ui), (Some(false), false));
+    ui.click(label);
+    assert_eq!((ui.is_open(), ui.depth()), (true, 2));
+    assert_eq!(now(&mut ui), (Some(true), true));
+    // By the keyboard, on the row that has it.
+    ui.press("up");
+    ui.press("down");
+    assert_eq!(ui.selected().as_deref(), Some(label));
+    ui.press("enter");
+    assert_eq!((ui.is_open(), ui.depth()), (true, 2));
+    assert_eq!(now(&mut ui), (Some(false), false));
+    // Found by its words, it works as well, and what is chosen next goes by it.
+    ui.press("left");
+    for letter in ["o", "r", "i", "g", "i", "n", "a", "l"] {
+        ui.press(letter);
+    }
+    assert_eq!(ui.selected().as_deref(), Some(label));
+    ui.press("enter");
+    assert!(ui.is_open());
+    let set = |ui: &mut Ui| {
+        ui.visual
+            .update(|_, cx| crate::state::settings(cx).archives.deletes_originals)
+    };
+    assert!(set(&mut ui));
+    ui.press("escape");
+    ui.click("Compress to");
+    assert_eq!(now(&mut ui), (Some(true), true));
+    ui.click("Zip file");
+    assert!(!ui.is_open());
+    assert_eq!(
+        ui.events(),
+        [MenuEvent::Compress {
+            paths: [ALPHA.to_string()].into(),
+            format: CompressFormat::Zip,
+        }]
+    );
+}
+
+#[gpui_kit::test]
 fn open_in_new_tab_opens_a_tab(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut ui = open(cx, &disk(), "C:\\x");
@@ -2060,6 +2279,30 @@ fn open_in_new_tab_opens_a_tab(cx: &mut TestAppContext) {
     ui.click("Open in new tab");
     assert_eq!(tabs(&mut ui), 2, "a tab was opened");
     assert!(!ui.is_open());
+}
+
+#[gpui_kit::test]
+fn disk_usage_is_the_same_command_both_ways_for_the_folder_shown_and_opens_any_other(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &disk(), "C:\\x");
+    ui.open_background(at(100., 10.));
+    ui.click("More");
+    ui.click("Disk usage");
+    let tab = ui.explorer.read_with(&ui.visual, |e, _| e.active_tab_id());
+    ui.visual.update(|_, cx| disk_usage::set(cx, tab, true));
+    ui.open_background(at(100., 10.));
+    ui.click("More");
+    ui.click("Back to the file list");
+    // Its menu in the sidebar, or on the map's own bar.
+    ui.open_folder("C:\\x", at(100., 10.));
+    ui.click("Back to the file list");
+    assert_eq!(ui.logged(), ["DiskUsage"; 3]);
+    assert_eq!(ui.events(), []);
+    // The map is of the folder shown, not of this one.
+    ui.open_folder(DOCS, at(100., 10.));
+    ui.click("Disk usage");
+    let folder = Location::from_path(DOCS);
+    assert_eq!(ui.events(), [MenuEvent::DiskUsage { folder }]);
 }
 
 #[gpui_kit::test]
@@ -2109,7 +2352,7 @@ fn the_folder_shown_offers_a_lost_selection_under_select_all(cx: &mut TestAppCon
     // The map of the folder's disk usage selects one item at most.
     ui.visual.update(|_, cx| {
         let tab = explorer::explorer(cx).read(cx).active_tab_id();
-        crate::components::disk_usage::set(cx, tab, true);
+        disk_usage::set(cx, tab, true);
     });
     ui.open_background(at(100., 10.));
     assert!(find(&ui.nodes(), again).is_none(), "over the map");
@@ -2146,17 +2389,37 @@ fn the_folder_shown_dispatches_new_folder_and_select_all_and_tells_the_window_th
 #[gpui_kit::test]
 fn shift_right_click_shows_windows_own_menu_alone_at_once(cx: &mut TestAppContext) {
     let _guard = testing::lock();
-    let mut ui = open(cx, &disk(), "C:\\x");
+    let disk = disk();
+    let mut ui = open(cx, &disk, "C:\\x");
     ui.select(&[ALPHA]);
     ui.open_menu(Some(ALPHA), Some(at(210., 40.)), true);
     assert!(!ui.is_open(), "no menu of ours");
-    let calls = ui.menus.read_with(&ui.visual, |m, _| m.shell_calls.borrow().clone());
-    assert_eq!(calls, [(vec![PathBuf::from(ALPHA)], at(210., 40.))]);
+    let calls = |ui: &mut Ui| ui.menus.read_with(&ui.visual, |m, _| m.shell_calls.take());
+    let alpha = Subject::chosen([PathBuf::from(ALPHA)].into());
+    assert_eq!(calls(&mut ui), [(alpha, at(210., 40.))]);
     // A zip on disk is an ordinary file for Windows.
     ui.select(&["C:\\x\\pack.zip"]);
     ui.open_menu(Some("C:\\x\\pack.zip"), Some(at(10., 10.)), true);
     assert!(!ui.is_open());
-    assert_eq!(ui.menus.read_with(&ui.visual, |m, _| m.shell_calls.borrow().len()), 2);
+    assert_eq!(calls(&mut ui).len(), 1);
+    // On empty space it is the folder's own: the grid keeps what is chosen, and in the list nothing is.
+    let space = Subject::space(PathBuf::from("C:\\x"));
+    ui.ask_on_background(at(20., 30.), true);
+    assert!(!ui.is_open());
+    assert_eq!(calls(&mut ui), [(space.clone(), at(20., 30.))]);
+    ui.select(&[]);
+    ui.open_menu(None, Some(at(30., 30.)), true);
+    assert!(!ui.is_open());
+    assert_eq!(calls(&mut ui), [(space, at(30., 30.))]);
+    // In an archive Windows has none, and Glint's opens.
+    disk.archive_folder("C:\\x\\pack.zip", "C:\\x\\pack.zip", vec![]);
+    ui.explorer.clone().update(&mut ui.visual, |e, cx| {
+        e.navigate(Location::parse("C:\\x\\pack.zip"), NavOptions::default(), cx);
+    });
+    ui.frame();
+    ui.ask_on_background(at(20., 30.), true);
+    assert_eq!(calls(&mut ui), []);
+    assert!(ui.is_open());
 }
 
 #[gpui_kit::test]

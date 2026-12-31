@@ -83,6 +83,12 @@ impl Workspace {
                 }
             }))
             .on_action(cx.listener(|_, _: &actions::SwapPanes, _, cx| Self::explorer(cx, Explorer::swap_panes)))
+            .on_action(cx.listener(|_, _: &actions::ShowInOtherPane, _, cx| {
+                Self::explorer(cx, |e, cx| e.show_in_other_pane(cx).detach());
+            }))
+            .on_action(cx.listener(|_, _: &actions::OtherPaneHere, _, cx| {
+                Self::explorer(cx, |e, cx| e.show_the_others_in(e.active_pane(), cx).detach());
+            }))
             .on_action(cx.listener(|_, _: &actions::ArrangePanes, _, cx| Self::explorer(cx, Explorer::arrange_next)))
             .on_action(cx.listener(|_, _: &actions::ZoomPane, _, cx| {
                 Self::explorer(cx, |e, cx| e.zoom_pane(e.active_pane(), cx));
@@ -187,6 +193,10 @@ impl Workspace {
                 cx.listener(|_, _: &actions::Rename, _, cx| Self::explorer(cx, |e, cx| e.begin_rename(None, cx))),
             )
             .on_action(cx.listener(|_, _: &actions::BatchRename, _, cx| Self::explorer(cx, Explorer::batch_rename)))
+            .on_action(cx.listener(|_, _: &actions::DoTheRest, window, cx| {
+                let tab = explorer::explorer(cx).read(cx).active_tab_id();
+                dialogs::batch_rename::do_the_rest(tab, window, cx);
+            }))
             .on_action(cx.listener(|_, _: &actions::Reselect, _, cx| Self::explorer(cx, Explorer::reselect)))
             .on_action(cx.listener(|_, _: &actions::SelectNewest, _, cx| Self::explorer(cx, Explorer::select_newest)))
             .on_action(cx.listener(|_, _: &actions::Undo, _, cx| Self::explorer(cx, |e, cx| e.undo(None, cx).detach())))

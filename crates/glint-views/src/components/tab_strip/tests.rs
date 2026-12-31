@@ -7,12 +7,12 @@ use crate::components::menus::MenuViewEvent;
 use crate::components::mosaic::{MosaicEvent, MosaicHand, TileIsland, TileZone, mosaic};
 use crate::components::row_facts::fake::{MarksBackend, Media};
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{NavOptions, tags};
+use crate::explorer::{NavOptions, Wider, tags};
 use crate::platform::dragdrop::Answer;
 use crate::testing::{self, bounds_of as bounds, card};
 use glint_model::location::Location;
 use glint_model::marks::Marks;
-use glint_model::mosaic::Spot;
+use glint_model::mosaic::{Side, Spot};
 use glint_model::paths::into_text;
 use gpui_kit::test::{ClickOptions, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -391,6 +391,84 @@ fn the_keyboard_moves_between_tabs(cx: &mut TestAppContext) {
     testing::set_rtl(false);
 }
 
+/// The rows of a menu with the keys they show, those without one left out.
+fn with_keys(nodes: &[Node]) -> Vec<(String, String)> {
+    let rows = nodes.iter().filter_map(|node| match node {
+        Node::Item(row) => Some((row.label.to_string(), row.hint.as_ref()?.to_string())),
+        _ => None,
+    });
+    rows.collect()
+}
+
+#[gpui_kit::test]
+fn a_menu_shows_the_keys_of_what_they_do_there_too(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _) = open(cx, false);
+    act(&mut cx, |e, cx| {
+        e.navigate(Location::parse("C:\\a"), NavOptions::default(), cx);
+    });
+    act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+    let keys = |cx: &mut VisualTestContext, rows: fn(&Explorer) -> Vec<Node>| {
+        let explorer = ex(cx);
+        with_keys(&cx.read(|cx| rows(explorer.read(cx))))
+    };
+    let key_of = |rows: &[(String, String)], label: &str| {
+        let row = rows.iter().find(|(name, _)| name == label);
+        row.map(|(_, key)| key.clone())
+    };
+    // The key is for the folder in front, so the menu of another tab doesn't show it.
+    let shown = Some("Ctrl+Shift+O".to_owned());
+    let front = keys(&mut cx, |e| tab_menu(e, TabId(2)));
+    assert_eq!(key_of(&front, "Open side by side"), shown);
+    let behind = keys(&mut cx, |e| tab_menu(e, TabId(1)));
+    assert_eq!(key_of(&behind, "Open side by side"), None);
+
+    // And for the pane the keyboard is in.
+    act(&mut cx, Explorer::toggle_dual);
+    let in_use = keys(&mut cx, |e| pane_menu(e, 1));
+    assert_eq!(key_of(&in_use, "Show this folder in the other pane"), shown);
+    assert_eq!(key_of(&in_use, "Swap panes").as_deref(), Some("Ctrl+Shift+U"));
+    let other = keys(&mut cx, |e| pane_menu(e, 0));
+    assert_eq!(key_of(&other, "Show this folder in the other pane"), None);
+    assert_eq!(key_of(&other, "Swap panes").as_deref(), Some("Ctrl+Shift+U"));
+    testing::set_rtl(false);
+}
+
+/// "Open the other pane's folder here" is about the pane whose menu it is in, with more panes than two as well.
+#[gpui_kit::test]
+fn the_other_panes_folder_opens_in_the_pane_whose_menu_says_so(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, strip) = open(cx, false);
+    act(&mut cx, |e, cx| {
+        e.navigate(Location::parse("C:\\a"), NavOptions::default(), cx);
+    });
+    act(&mut cx, |e, cx| {
+        e.tile_folder(Location::parse("C:\\b"), &Spot::Edge(Side::End), cx);
+    });
+    act(&mut cx, Explorer::toggle_dual);
+    let panes = cx.update(|_, cx| explorer::explorer(cx).read(cx).mosaic().panes());
+    let [first, second, last] = panes[..] else {
+        panic!("three panes: {panes:?}")
+    };
+    // The keyboard was in the last one, then in the second, and is in the first.
+    act(&mut cx, |e, cx| {
+        for pane in [last, second, first] {
+            e.focus_pane(pane, cx);
+        }
+        e.navigate(Location::parse("C:\\تقارير"), NavOptions::default(), cx);
+    });
+    cx.update(|_, cx| strip.update(cx, |strip, cx| strip.chose(TabAction::OtherHere(last), cx)));
+    cx.run_until_parked();
+    let shown = cx.update(|_, cx| {
+        let e = explorer::explorer(cx).read(cx);
+        [first, second, last].map(|pane| e.pane_tab(pane).map(|tab| tab.location.text().into_owned()))
+    });
+    let shown = shown.map(Option::unwrap_or_default);
+    assert_eq!((shown[0].as_str(), shown[2].as_str()), ("C:\\تقارير", "C:\\تقارير"));
+    assert_ne!(shown[1], "C:\\تقارير");
+    testing::set_rtl(false);
+}
+
 /// Opens tabs on `a` and `b` after the first, and gives the keyboard to the one with `id`.
 fn keyboard_on_tab(cx: &mut VisualTestContext, strip: &Entity<TabStrip>, id: TabId) -> FocusHandle {
     act(cx, |e, cx| e.new_tab(Some(Location::parse("C:\\a")), cx));
@@ -436,6 +514,104 @@ fn a_tabs_close_button_works_from_the_keyboard(cx: &mut TestAppContext) {
     testing::set_rtl(false);
 }
 
+/// How far the name of tab `id` is from the end of its tab, and how far its × reaches from there.
+fn at_the_end(cx: &mut VisualTestContext, id: u32) -> (Pixels, Pixels) {
+    testing::frame_after(cx, Duration::ZERO);
+    let mut bounds = |part: &str| {
+        let id = SharedString::from(format!("tab-{part}{id}"));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+    };
+    let (tab, name, close) = (bounds(""), bounds("name-"), bounds("close-"));
+    if i18n::is_rtl() {
+        (name.left() - tab.left(), close.right() - tab.left())
+    } else {
+        (tab.right() - name.right(), tab.right() - close.left())
+    }
+}
+
+#[gpui_kit::test]
+fn a_name_has_the_room_of_its_x_until_that_is_in_sight(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        let (mut cx, strip) = open(cx, rtl);
+        act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\a")), cx));
+        act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+        let whole = |cx: &mut VisualTestContext, id: u32| {
+            let (name, close) = at_the_end(cx, id);
+            assert!(name < close - px(1.) || name > close, "{name} beside {close}");
+            name < close
+        };
+        hover(&mut cx, "new-tab-0");
+        assert!(whole(&mut cx, 1) && whole(&mut cx, 2));
+        assert!(!whole(&mut cx, 3), "the tab shown has its × at any time");
+        // The pointer comes to a tab, and goes on to the next.
+        hover(&mut cx, "tab-2");
+        assert!(!whole(&mut cx, 2) && whole(&mut cx, 1));
+        hover(&mut cx, "tab-1");
+        assert!(!whole(&mut cx, 1) && whole(&mut cx, 2));
+        hover(&mut cx, "new-tab-0");
+        assert!(whole(&mut cx, 1) && whole(&mut cx, 2));
+        // And the keyboard to its ×.
+        let close = strip.read_with(&cx, |strip, _| strip.close_focus[&TabId(2)].clone());
+        cx.update(|window, cx| window.focus(&close, cx));
+        assert!(!whole(&mut cx, 2) && whole(&mut cx, 1));
+    }
+    testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn a_tab_that_comes_under_a_still_pointer_has_its_x_beside_its_name(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut cx = open_scrolled(cx);
+    // The list goes back by two tabs under the pointer.
+    wheel(&mut cx, "tab-5", 3.);
+    let at = cx.update(|window, _| window.mouse_position());
+    let under = (1..10_u32).find(|id| {
+        let id = SharedString::from(format!("tab-{id}"));
+        cx.update(|window, _| window.find(id).bounds().contains(&at))
+    });
+    let under = under.expect("a tab is under the pointer");
+    assert_ne!(under, 5);
+    let ends = |cx: &mut VisualTestContext, id: u32| {
+        let (name, close) = at_the_end(cx, id);
+        name > close
+    };
+    // One frame for what is under the pointer, and one for the name.
+    testing::frames(&mut cx);
+    assert!(ends(&mut cx, under));
+    assert!(
+        !ends(&mut cx, 5),
+        "the tab that the pointer was on has all its room again"
+    );
+}
+
+/// A finger points at nothing before it is down.
+#[gpui_kit::test]
+fn a_finger_where_no_x_is_in_sight_yet_presses_the_tab(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, strip) = open(cx, false);
+    for folder in ["C:\\a", "C:\\b", "C:\\a", "C:\\b"] {
+        act(&mut cx, |e, cx| e.new_tab(Some(Location::parse(folder)), cx));
+    }
+    let close = bounds(&mut cx, "tab-close-2").center();
+    strip.update(&mut cx, |strip, _| strip.by_hand = || true);
+    testing::press_at(&mut cx, close, 1);
+    assert_eq!(active(&mut cx), TabId(2));
+    assert_eq!(names(&mut cx, 0), ["This PC", "a", "b", "a", "b"]);
+    // Now the × is there.
+    cx.update(TestWindowExt::render_frame);
+    testing::press_at(&mut cx, close, 1);
+    assert_eq!(names(&mut cx, 0), ["This PC", "b", "a", "b"]);
+    // A screen reader's press comes without the pointer too, and is one on the ×.
+    strip.update(&mut cx, |strip, _| strip.by_hand = || false);
+    let close = bounds(&mut cx, "tab-close-4").center();
+    testing::press_at(&mut cx, close, 1);
+    assert_eq!(names(&mut cx, 0), ["This PC", "b", "b"]);
+}
+
 /// A strip with ten tabs, two more than its list shows: This PC, three on a, six on b. The last one is the tab shown,
 /// so the list is at its end and the first two are out of sight over its top edge.
 fn open_scrolled(cx: &mut TestAppContext) -> VisualTestContext {
@@ -472,10 +648,30 @@ fn the_wheel_over_a_tab_scrolls_a_list_with_more_tabs_than_it_shows(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn the_tab_in_use_is_in_sight_when_the_window_opens(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(|cx| {
+        init(cx, &[]);
+        explorer::init_with(cx, disk().source());
+        explorer::explorer(cx).update(cx, |e, cx| {
+            for _ in 0..12 {
+                e.new_tab(Some(Location::parse("C:\\b")), cx);
+            }
+        });
+    });
+    let (mut cx, _strip) = testing::open_window(cx, |window, cx| cx.new(|cx| TabStrip::new(window, cx)));
+    let list = bounds(&mut cx, "tablist-0");
+    assert!(bounds(&mut cx, "tab-1").bottom() < list.top());
+    assert_eq!(bounds(&mut cx, "tab-13").bottom(), list.bottom());
+}
+
+#[gpui_kit::test]
 fn a_list_that_scrolls_keeps_its_tabs_beside_the_scrollbar(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut cx = open_scrolled(cx);
-    let lane = base::Scrollbar::width();
+    // Half of the scrollbar is in the room at the sidebar's side.
+    let lane = cx.update(|_, cx| draw::beside_scrollbar(cx));
+    assert_eq!(lane, base::Scrollbar::width() / 2.);
     let (list, tab) = (bounds(&mut cx, "tablist-0"), bounds(&mut cx, "tab-10"));
     assert_eq!((tab.left(), tab.right()), (list.left(), list.right() - lane));
     // It is at the left in Arabic.
@@ -619,6 +815,41 @@ fn files_held_over_a_hidden_tab_open_it_after_a_moment_and_a_drop_goes_into_its_
         "the files were copied into B, got {:?}",
         disk.ops()
     );
+}
+
+#[gpui_kit::test]
+fn files_dropped_on_the_tab_of_a_zip_are_added_to_the_folder_that_it_shows(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _, disk) = open_on_disk(cx, false);
+    let zip = r"C:\b\pack.zip";
+    disk.archive_folder(r"C:\b\pack.zip\2024", zip, vec![]);
+    disk.archive_folder(r"C:\b\old.rar", r"C:\b\old.rar", vec![]);
+    for place in [r"C:\b\pack.zip\2024", r"C:\b\old.rar", r"C:\a"] {
+        act(&mut cx, |e, cx| e.new_tab(Some(Location::parse(place)), cx));
+    }
+    let answers = DropAnswers::default();
+    let paths = vec![PathBuf::from(r"C:\a\one.txt")];
+    for (tab, takes) in [("tab-3", false), ("tab-2", true)] {
+        let (x, y) = middle(&mut cx, tab);
+        let enter = DropEvent::Enter {
+            paths: paths.clone(),
+            x,
+            y,
+        };
+        drag_event(&mut cx, &answers, enter);
+        drag_event(&mut cx, &answers, DropEvent::Over { x, y });
+        let accepts = matches!(answers.get(), Answer::Accept(under) if under.copy == "Add to %1");
+        assert_eq!(accepts, takes, "{tab}");
+        let drag = testing::drag_for(DropEffect::Copy);
+        let paths = paths.clone();
+        drag_event(&mut cx, &answers, DropEvent::Drop { paths, x, y, drag });
+    }
+    let added = disk.additions();
+    let added: Vec<_> = added
+        .iter()
+        .map(|(add, _)| (&add.archive, add.folder.as_str()))
+        .collect();
+    assert_eq!(added, [(&PathBuf::from(zip), "2024")]);
 }
 
 #[gpui_kit::test]
@@ -1175,6 +1406,33 @@ fn a_tabs_card_goes_when_the_wheel_moves_another_tab_under_the_pointer(cx: &mut 
     assert!(label.starts_with("a, "), "{label}");
 }
 
+/// The name the window takes from the tab in front: a place, a folder, a search, and the folder of a tiled group.
+#[gpui_kit::test]
+fn the_name_in_front_is_the_folder_a_place_or_the_search(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut cx, _) = open(cx, false);
+    let shown = |cx: &mut VisualTestContext| {
+        let explorer = ex(cx);
+        cx.update(|_, cx| active_name(explorer.read(cx)))
+    };
+    assert_eq!(shown(&mut cx), "This PC");
+    act(&mut cx, |e, cx| {
+        e.navigate(Location::parse("C:\\a"), NavOptions::default(), cx);
+    });
+    assert_eq!(shown(&mut cx), "a");
+    act(&mut cx, |e, cx| {
+        e.run_find("notes", &Wider::default(), cx).detach();
+    });
+    assert_eq!(shown(&mut cx), "notes");
+    act(&mut cx, Explorer::clear_find);
+    assert_eq!(shown(&mut cx), "a");
+    act(&mut cx, |e, cx| {
+        e.tile_folder(Location::parse("C:\\b"), &Spot::Edge(Side::End), cx);
+    });
+    // The new pane takes the keyboard, so the name is that folder and not the group's row.
+    assert_eq!(shown(&mut cx), "b");
+}
+
 #[gpui_kit::test]
 fn an_arabic_folders_card_hangs_toward_the_start_edge_in_arabic(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1379,6 +1637,31 @@ fn opens(cx: &mut VisualTestContext, strip: &Entity<TabStrip>, open: f32) {
         }));
         cx.notify();
     });
+}
+
+/// In a list that scrolls too, the × is in its tab and not under the scrollbar.
+#[gpui_kit::test]
+fn in_a_sidebar_open_on_hover_the_x_is_as_far_from_the_end_of_its_tab_in_any_list(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for rtl in [false, true] {
+        let (mut cx, strip) = open(cx, rtl);
+        let from_end = |cx: &mut VisualTestContext, tab: &'static str, close: &'static str| {
+            let (tab, close) = (bounds(cx, tab), bounds(cx, close));
+            if rtl {
+                close.left() - tab.left()
+            } else {
+                tab.right() - close.right()
+            }
+        };
+        for _ in 0..7 {
+            act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+        }
+        opens(&mut cx, &strip, 1.);
+        let whole = from_end(&mut cx, "tab-8", "tab-close-8");
+        act(&mut cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+        assert_eq!(from_end(&mut cx, "tab-9", "tab-close-9"), whole);
+    }
+    testing::set_rtl(false);
 }
 
 /// The tabs are as wide as the sidebar is at that moment, and in the strip a tab is its icon: a click shows it, and the

@@ -244,9 +244,9 @@ impl Page {
                 "this-pc",
                 "gallery",
             ],
-            Page::Preview => &["preview", "quick-look"],
-            Page::Copying => &["copying", "deleting"],
-            Page::Labels => &["labels", "marks"],
+            Page::Preview => &["preview", "quick-look", "properties"],
+            Page::Copying => &["copying", "deleting", "archives"],
+            Page::Labels => &["labels", "label-signs", "marks"],
             Page::Menu => &["context-menu", "plugins", "quick-names"],
             Page::Shortcuts => &["shortcuts"],
             Page::History => &["history"],
@@ -255,7 +255,7 @@ impl Page {
             Page::Find => &["find-files-by-name", "search-text-ripgrep", "text-search-skips"],
             Page::Quick => &["quick-search", "background"],
             Page::Tools => &["tools"],
-            Page::Windows => &["main-explorer", "file-explorer", "file-dialogs"],
+            Page::Windows => &["main-explorer", "file-explorer", "file-dialogs", "others-operations"],
             Page::About => &["about"],
         }
     }
@@ -348,6 +348,12 @@ pub const SEARCH: &[Entry] = &[
         Page::Appearance,
         glint_model::english!("Interface size"),
         "bigger larger icons buttons zoom scale dpi 4k 5k monitor",
+    ),
+    entry(
+        Page::Appearance,
+        glint_model::english!("Interface language"),
+        "translation locale speak words english german deutsch spanish español polish polski portuguese português brasil \
+         turkish türkçe russian русский hebrew עברית arabic العربية chinese 简体中文 中文",
     ),
     entry(
         Page::Appearance,
@@ -915,6 +921,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("New tabs open"),
+        "new tab page folder location default recent this pc my computer custom path plus ctrl t",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Switch to new tabs"),
         "open in new tab front foreground background behind middle click go to follow immediately at once browser",
     ),
@@ -935,6 +946,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Size on disk"),
+        "allocated allocation space taken compressed sparse cluster column sort real actual onedrive",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Names in the grid"),
         "hide file names tiles thumbnails pictures icons labels",
     ),
@@ -950,6 +966,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Preview,
+        glint_model::english!("Show Properties in Glint's own window"),
+        "details info size on disk attributes read-only hidden permissions security alt enter windows sheet dialog",
+    ),
+    entry(
+        Page::Preview,
         glint_model::english!("Preview pane"),
         "preview panel quick look side",
     ),
@@ -962,6 +983,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Preview,
         glint_model::english!("Use Windows' previewers"),
         "preview handlers office word excel powerpoint fonts explorer",
+    ),
+    entry(
+        Page::Preview,
+        glint_model::english!("Show covers for videos"),
+        "thumbnail poster art picture embedded film movie clip play autoplay file explorer",
     ),
     entry(
         Page::Files,
@@ -1025,6 +1051,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Copying,
+        glint_model::english!("Show progress in Glint's own window"),
+        "copies moves deletes dialog windows bar speed pause cancel",
+    ),
+    entry(
+        Page::Copying,
         glint_model::english!("Check each copy the queue makes"),
         "verify copies checksum",
     ),
@@ -1064,6 +1095,16 @@ pub const SEARCH: &[Entry] = &[
         "delete confirm permanently shift+del question without asking",
     ),
     entry(
+        Page::Copying,
+        glint_model::english!("Delete the originals after archiving"),
+        "zip 7z compress pack add move files into archive recycle bin remove source",
+    ),
+    entry(
+        Page::Copying,
+        glint_model::english!("Save new archives in the other pane"),
+        "zip 7z compress pack to opposite panel two panes dual folder",
+    ),
+    entry(
         Page::Windows,
         glint_model::english!("Use Glint as the main file explorer"),
         "default replace instead of windows explorer everywhere always take over folders win+e dialogs",
@@ -1089,6 +1130,11 @@ pub const SEARCH: &[Entry] = &[
         "file dialog save as open browse select folder picker download other programs replace windows",
     ),
     entry(
+        Page::Windows,
+        glint_model::english!("Use Glint for other programs' copies and deletes"),
+        "progress window copying moving deleting speed pause cancel confirm question shift+delete explorer replace windows",
+    ),
+    entry(
         Page::Files,
         glint_model::english!("Gallery folders"),
         "photos pictures gallery",
@@ -1109,6 +1155,16 @@ pub const SEARCH: &[Entry] = &[
         "label colors names rename tags marks",
     ),
     entry(Page::Labels, glint_model::english!("Add a label"), "new label color"),
+    entry(
+        Page::Labels,
+        glint_model::english!("Tag icons instead of dots"),
+        "ribbon bookmark icon shape color dot label tag sign",
+    ),
+    entry(
+        Page::Labels,
+        glint_model::english!("Drag labels and tags"),
+        "drag and drop sidebar files onto a label tag finder",
+    ),
     entry(
         Page::Labels,
         glint_model::english!("Keep following XYplorer"),
@@ -1139,6 +1195,11 @@ pub const SEARCH: &[Entry] = &[
         Page::History,
         glint_model::english!("Keep up to"),
         "history length limit",
+    ),
+    entry(
+        Page::History,
+        glint_model::english!("Remember recent files"),
+        "opened lately used list keep privacy clear forget",
     ),
     // Clean up
     entry(
@@ -1340,10 +1401,11 @@ mod tests {
             ("node_modules", "Skip what .gitignore lists"),
             ("clear history", "Save search history"),
             ("delete history", "Save search history"),
-            ("progress bar", "Drive bar color"),
         ] {
             assert_eq!(labels(typed), [row], "{typed}");
         }
+        let bars = ["Drive bar color", "Show progress in Glint's own window"];
+        assert_eq!(labels("progress bar"), bars);
     }
 
     /// Search knew the settings' English names only, whatever language they were shown in.

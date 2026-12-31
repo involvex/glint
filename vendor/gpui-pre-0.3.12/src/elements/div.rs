@@ -72,6 +72,10 @@ pub struct DragMoveEvent<T> {
 
     /// The bounds of this element.
     pub bounds: Bounds<Pixels>,
+
+    /// Glint: whether the pointer is on this element, with nothing over it there that takes the mouse. Only then is what is
+    /// let go of now dropped on it (`on_drop`).
+    pub is_hovered: bool,
     drag: PhantomData<T>,
     dragged_item: Arc<dyn Any>,
 }
@@ -375,6 +379,7 @@ impl Interactivity {
                         &DragMoveEvent {
                             event: event.clone(),
                             bounds: hitbox.bounds,
+                            is_hovered: hitbox.is_hovered(window),
                             drag: PhantomData,
                             dragged_item: Arc::clone(&drag.value),
                         },
@@ -2099,6 +2104,13 @@ impl Element for Div {
         };
 
         if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
+            {
+                // Glint: in the box as it is laid out now, not as it was in the frame before. There may have been none.
+                let overflow = &self.interactivity.base_style.overflow;
+                let mut state = scroll_handle.0.borrow_mut();
+                state.bounds = bounds;
+                state.overflow = point(overflow.x.unwrap_or_default(), overflow.y.unwrap_or_default());
+            }
             scroll_handle.scroll_to_active_item();
         }
 

@@ -12,9 +12,10 @@ use super::event::MenuEvent;
 use crate::actions;
 use crate::components::file_grid::label_read;
 use crate::components::keyed::keys_of;
-use crate::i18n;
 use crate::kit::prelude::*;
-use crate::t;
+use crate::{i18n, state, t};
+use glint_core::newmenu::NewKind;
+use glint_core::shellmenu::Subject;
 use glint_model::location::Location;
 use glint_model::mosaic::Arrangement;
 use std::any::Any;
@@ -358,12 +359,11 @@ impl Entry {
         self
     }
 
-    /// The items that Windows' own menu is for, when that is what this row opens: it hangs beside the row as a flyout
-    /// does.
+    /// What Windows' own menu is for, when that is what this row opens: it hangs beside the row as a flyout does.
     #[must_use]
-    pub fn windows_menu(&self) -> Option<&[PathBuf]> {
+    pub fn windows_menu(&self) -> Option<&Subject> {
         match &self.run {
-            Run::Do(Task::WindowsMenu { paths }) => Some(paths),
+            Run::Do(Task::WindowsMenu(subject)) => Some(subject),
             _ => None,
         }
     }
@@ -398,8 +398,35 @@ pub enum Run {
     /// A choice the part that showed the menu reads back itself, as a value of its own type ([`Run::picked`]).
     /// Nothing anywhere else acts on it.
     Pick(Picked),
+    /// Turned on or off by the menu itself, which stays open.
+    Toggle(Switch),
     /// Nothing: a note.
     Nothing,
+}
+
+/// A setting that a menu's row turns on and off, for what the rows beside it do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// What is compressed or dropped on an archive goes to the Recycle Bin once the archive holds it.
+    DeletesOriginals,
+    /// A new archive is made in the other pane's folder.
+    InOtherPane,
+}
+
+impl Switch {
+    /// Turns the setting on if it is off, or off if it is on, and gives what it is then.
+    pub(super) fn flip(self, cx: &mut App) -> bool {
+        let mut on = false;
+        state::update(cx, |settings| {
+            let setting = match self {
+                Switch::DeletesOriginals => &mut settings.archives.deletes_originals,
+                Switch::InOtherPane => &mut settings.archives.in_other_pane,
+            };
+            *setting = !*setting;
+            on = *setting;
+        });
+        on
+    }
 }
 
 impl Run {
@@ -472,6 +499,7 @@ pub enum Command {
     ColumnsView,
     ToggleHidden,
     TogglePreview,
+    DiskUsage,
     GridLarger,
     GridSmaller,
 }
@@ -506,6 +534,7 @@ impl Command {
             Command::ColumnsView => Box::new(actions::ColumnsView),
             Command::ToggleHidden => Box::new(actions::ToggleHidden),
             Command::TogglePreview => Box::new(actions::TogglePreview),
+            Command::DiskUsage => Box::new(actions::DiskUsage),
             Command::GridLarger => Box::new(actions::GridLarger),
             Command::GridSmaller => Box::new(actions::GridSmaller),
         }
@@ -555,8 +584,10 @@ pub enum Task {
     Eject { drive: Location, name: SharedString },
     /// Windows' "Continue": asks for access to a folder that is closed.
     GetAccess(Option<crate::explorer::TabId>),
-    /// "Show more options": Windows' own menu for these paths, at the point the menu opened.
-    WindowsMenu { paths: Arc<[PathBuf]> },
+    /// "Show more options": Windows' own menu for this, at the point the menu opened.
+    WindowsMenu(Subject),
+    /// Makes a file of this kind in the folder shown, chosen in Windows' own menu.
+    NewFile(NewKind),
     /// A terminal in a folder.
     OpenTerminal(Location),
     /// Windows' "Open with" picker.

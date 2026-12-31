@@ -4,11 +4,11 @@ use super::backend::{Side, entry_of};
 use super::text::TextPane;
 use crate::components::preview::picture;
 use crate::components::segments::{Segment, segmented_small};
-use crate::core_bridge::pixels_of;
+use crate::core_bridge::{self, pixels_of};
 use crate::kit::label_and_value;
 use crate::kit::prelude::*;
 use crate::{i18n, t, theme};
-use glint_core::shell;
+use glint_core::{shell, thumbs};
 use glint_model::file_types::is_codec_picture;
 use glint_model::format::{format_count, format_decimal, format_dimensions};
 use glint_model::num::usize_from_u64;
@@ -462,7 +462,13 @@ pub(super) fn decode(path: &str, renderer: SvgRenderer) -> Result<Arc<RenderImag
         return by_codecs(Path::new(path));
     }
     let bytes = read_bounded(path)?;
-    let format = picture::sniff(&bytes, entry.ext()).ok_or(PictureError::Unsupported)?;
+    if let Some(pointer) = thumbs::pointer(&bytes) {
+        return core_bridge::picture(&pointer).ok_or(PictureError::Unsupported);
+    }
+    let Some(format) = picture::sniff(&bytes, entry.ext()) else {
+        // A photo for the codecs can have another picture's name.
+        return by_codecs(Path::new(path));
+    };
     // GPUI takes a drawing as its text. A packed one is unpacked here, up to what the preview reads of one.
     let unpacked = match format {
         ImageFormat::Svg => picture::svg_text(&bytes, picture::MAX_BYTES).ok_or(PictureError::Unsupported)?,
@@ -477,7 +483,7 @@ pub(super) fn decode(path: &str, renderer: SvgRenderer) -> Result<Arc<RenderImag
         .map_err(|_| PictureError::Unsupported)
 }
 
-/// The picture at `path` by Windows' codecs: HEIC, AVIF, a camera's RAW.
+/// The picture at `path` by Windows' codecs: HEIC and a camera's RAW. An AVIF is read by the core.
 ///
 /// # Errors
 /// When they can't read it, or it has more pixels than are read of one.
@@ -490,8 +496,8 @@ fn by_codecs(path: &Path) -> Result<Arc<RenderImage>, PictureError> {
     Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
 }
 
-/// Whether the file at `path` is an AVIF or HEIC that moves, of which Windows' codecs read the first picture. It says so at
-/// its start.
+/// Whether the file at `path` is an AVIF or HEIC that moves, of which only the first picture is read. It says so at its
+/// start.
 pub(super) fn is_sequence(path: &str) -> bool {
     use std::io::Read as _;
     let mut start = [0; 12];
@@ -727,15 +733,16 @@ impl PicturesPane {
             (PictureMode::Side, a, b) => row()
                 .size_full()
                 .children([(0, a), (1, b)].map(|(n, image)| {
+                    // Without a picture too: what the two sides say has one id, and a screen reader would miss one.
+                    let frame = Self::frame(t).id(("compare-picture", n));
                     match image {
-                        Some(image) => Self::frame(t)
-                            .id(("compare-picture", n))
+                        Some(image) => frame
                             .role(Role::Image)
                             .aria_label(base_name(&self.sides[n].path).to_string())
                             .test_support()
                             .child(self.picture(&image))
                             .into_any_element(),
-                        None => Self::frame(t).child(self.missing(n, t)).into_any_element(),
+                        None => frame.child(self.missing(n, t)).into_any_element(),
                     }
                 }))
                 // Over the two, as a border would make the second one's frame smaller, and its picture with it.

@@ -6,6 +6,7 @@ use super::{
     PaneView, Path, Pixels, Rc, Size, SortPlace, SortScope, Tiles, Tiling, Window, ahead, empty, handler, lego,
     nearest_f32, px, settle, size, state, tile,
 };
+use crate::components::dragged_mark;
 use crate::components::file_list::calm::{Bare, LeftOut};
 use crate::plugins::Signs;
 use crate::stage::Morph;
@@ -35,6 +36,7 @@ impl FileGrid {
             },
             in_search: search,
             in_archive: tab.archive().is_some(),
+            on_disk: tab.says_on_disk(state::settings(cx)),
         };
         // The sizes "Folder sizes" measured for this folder (a search's results come from many folders).
         let run = explorer.size_run(&tab.location).filter(|_| !search);
@@ -105,6 +107,7 @@ impl FileGrid {
             names: state::settings(cx).grid.names && tab.view != ViewMode::Photos,
             flashed: explorer.flashed().clone(),
             cut: explorer.cut_paths().clone(),
+            rest: explorer.rest_of(tab.id).cloned(),
             saved: explorer.saved_scroll(tab.id, &format!("{view_key}:grid")),
             sizes: run.map(|run| run.sizes.clone()),
             measuring: run.is_some_and(|run| run.running),
@@ -443,11 +446,13 @@ impl FileGrid {
             inactive: pane.inactive,
             flashed: pane.flashed,
             cut: pane.cut,
+            rest: pane.rest,
             dragging: self.dragging.clone(),
             drop_tile: match drop_over {
                 Some(DropOver::Tile(path) | DropOver::Lego { path, .. }) => Some(path.clone()),
                 _ => None,
             },
+            onto: dragged_mark::held_onto(self.onto.as_ref(), cx),
             opening: self.held.waits_for().map(Path::to_path_buf),
             drop_pill: match drop_over {
                 Some(DropOver::Lego { path, recipe }) => Some((path.clone(), lego::pill_text(recipe).to_string())),

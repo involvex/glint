@@ -21,10 +21,14 @@ pub enum ColumnId {
     Type,
     /// The size in bytes, shown in the unit that fits.
     Size,
+    /// What of the disk it takes up, in the unit that fits.
+    OnDisk,
     /// The pixel size of pictures and videos.
     Dimensions,
     /// The length of audio and video.
     Duration,
+    /// How many pictures a second a video shows.
+    FrameRate,
     /// The artist from an audio file's tags.
     Artist,
     /// The album from an audio file's tags.
@@ -49,8 +53,10 @@ impl ColumnId {
             ColumnId::Taken => "taken",
             ColumnId::Type => "type",
             ColumnId::Size => "size",
+            ColumnId::OnDisk => "ondisk",
             ColumnId::Dimensions => "dimensions",
             ColumnId::Duration => "duration",
+            ColumnId::FrameRate => "framerate",
             ColumnId::Artist => "artist",
             ColumnId::Album => "album",
             ColumnId::Label => "label",
@@ -82,6 +88,12 @@ impl ColumnId {
                 let label = crate::english!("Size");
                 (label, Column::Size, SortKey::Size, None, false, true)
             }
+            ColumnId::OnDisk => {
+                // For translators: how much of the disk a file or a folder takes up, beside "Size". Windows calls it the
+                // same in a file's properties.
+                let label = crate::english!("Size on disk");
+                (label, Column::OnDisk, SortKey::OnDisk, Some(Room), false, true)
+            }
             ColumnId::Dimensions => {
                 let label = crate::english!("Dimensions");
                 (label, Column::Dimensions, SortKey::Dimensions, Some(Md), true, false)
@@ -89,6 +101,10 @@ impl ColumnId {
             ColumnId::Duration => {
                 let label = crate::english!("Duration");
                 (label, Column::Duration, SortKey::Duration, Some(Md), true, true)
+            }
+            ColumnId::FrameRate => {
+                let label = crate::english!("Frame rate");
+                (label, Column::FrameRate, SortKey::FrameRate, Some(Md), true, true)
             }
             ColumnId::Artist => {
                 let label = crate::english!("Artist");
@@ -158,41 +174,94 @@ pub struct ColumnDef {
 pub const MARK_SORTS: [SortKey; 3] = [SortKey::Label, SortKey::Tags, SortKey::Comment];
 
 /// Sorts by what a file says of itself (when a photo or video was taken, how many pixels, how long a video or song
-/// lasts, a song's artist and album): every row's media facts are read before they sort.
-pub const MEDIA_SORTS: [SortKey; 5] = [
+/// lasts, a video's frame rate, a song's artist and album): every row's media facts are read before they sort.
+pub const MEDIA_SORTS: [SortKey; 8] = [
     SortKey::Taken,
     SortKey::Dimensions,
+    SortKey::Width,
+    SortKey::Height,
     SortKey::Duration,
+    SortKey::FrameRate,
     SortKey::Artist,
     SortKey::Album,
 ];
 
+/// What one of the [`MEDIA_SORTS`] is called, for the window to translate; None for any other sort.
+#[must_use]
+pub const fn media_sort_label(key: SortKey) -> Option<&'static str> {
+    Some(match key {
+        SortKey::Taken => crate::english!("Date taken"),
+        SortKey::Dimensions => crate::english!("Dimensions"),
+        // For translators: pictures and videos are sorted by how wide they are.
+        SortKey::Width => crate::english!("Width"),
+        // For translators: pictures and videos are sorted by how high they are.
+        SortKey::Height => crate::english!("Height"),
+        SortKey::Duration => crate::english!("Duration"),
+        // For translators: how many pictures a second a video shows, as the name of a column and of a sort.
+        SortKey::FrameRate => crate::english!("Frame rate"),
+        SortKey::Artist => crate::english!("Artist"),
+        SortKey::Album => crate::english!("Album"),
+        _ => return None,
+    })
+}
+
+/// The sorts by how large pictures and videos are, and by how long videos last and their frame rate, that `entries` are
+/// offered: none where they have neither, and the last two only where there are videos. What is in an archive or on a phone
+/// has none, as [`folder_kind_of`] says.
+pub fn media_sorts_of<'a>(entries: impl IntoIterator<Item = &'a FileEntry>) -> &'static [SortKey] {
+    const PICTURES: &[SortKey] = &[SortKey::Dimensions, SortKey::Width, SortKey::Height];
+    const VIDEOS: &[SortKey] = &[
+        SortKey::Dimensions,
+        SortKey::Width,
+        SortKey::Height,
+        SortKey::Duration,
+        SortKey::FrameRate,
+    ];
+    let mut sorts: &[SortKey] = &[];
+    for entry in entries.into_iter().filter(|e| !e.dir && !is_off_disk(e)) {
+        let group = type_group(entry);
+        if *group == TYPE_GROUPS.video {
+            return VIDEOS;
+        }
+        if *group == TYPE_GROUPS.images {
+            sorts = PICTURES;
+        }
+    }
+    sorts
+}
+
 /// Sorts whose first click puts the biggest, longest or newest first.
-pub const DESCENDING: [SortKey; 5] = [
+pub const DESCENDING: [SortKey; 9] = [
     SortKey::Modified,
     SortKey::Taken,
     SortKey::Size,
+    SortKey::OnDisk,
     SortKey::Dimensions,
+    SortKey::Width,
+    SortKey::Height,
     SortKey::Duration,
+    SortKey::FrameRate,
 ];
 
 /// The order Glint's own columns show in, whichever are chosen. The marks' three stand before the size, and so do those
 /// of plugins ([`in_order`]).
-pub const COLUMN_ORDER: [ColumnId; 11] = [
+pub const COLUMN_ORDER: [ColumnId; 13] = [
     ColumnId::Modified,
     ColumnId::Taken,
     ColumnId::Type,
     ColumnId::Dimensions,
     ColumnId::Duration,
+    ColumnId::FrameRate,
     ColumnId::Artist,
     ColumnId::Album,
     ColumnId::Label,
     ColumnId::Tags,
     ColumnId::Comment,
     ColumnId::Size,
+    ColumnId::OnDisk,
 ];
 
-/// The chosen `columns` in the order they show in: Glint's own in theirs, and before the size those of plugins as they were
+/// The chosen `columns` in the order they show in: Glint's own in theirs, and before the sizes those of plugins as they were
 /// chosen.
 #[must_use]
 pub fn in_order(columns: &[ColumnId]) -> Vec<ColumnId> {
@@ -203,10 +272,25 @@ pub fn in_order(columns: &[ColumnId]) -> Vec<ColumnId> {
         }
     }
     let own = COLUMN_ORDER.iter().copied().filter(|id| columns.contains(id));
-    let (last, mut all): (Vec<ColumnId>, Vec<ColumnId>) = own.partition(|id| *id == ColumnId::Size);
+    let (last, mut all): (Vec<ColumnId>, Vec<ColumnId>) =
+        own.partition(|id| matches!(id, ColumnId::Size | ColumnId::OnDisk));
     all.extend(plugins);
     all.extend(last);
     all
+}
+
+/// The `columns` of a folder that hasn't been given its own, or [the ones that were chosen](in_order) for it, as they show
+/// while Settings has the sizes on disk `on` or off. A folder's `default` ones have it beside the size once it is on, and off
+/// it is in none, whatever was chosen.
+#[must_use]
+pub fn with_on_disk(columns: &[ColumnId], default: bool, on: bool) -> Vec<ColumnId> {
+    let mut columns = columns.to_vec();
+    if !on {
+        columns.retain(|id| *id != ColumnId::OnDisk);
+    } else if default && columns.contains(&ColumnId::Size) && !columns.contains(&ColumnId::OnDisk) {
+        columns.push(ColumnId::OnDisk);
+    }
+    in_order(&columns)
 }
 
 /// Kinds of folder, each with the columns (and sort) it opens with until it's given its own.
@@ -532,6 +616,36 @@ mod tests {
         }
     }
 
+    /// Issue #152.
+    #[test]
+    fn the_sorts_by_how_large_pictures_are_are_offered_where_there_are_some() {
+        use SortKey::{Dimensions, Duration, FrameRate, Height, Width};
+        let offered = |names: &[&str]| media_sorts_of(&named(names));
+        assert_eq!(offered(&["a.txt", "b.mp3", "c.pdf"]), []);
+        assert_eq!(offered(&["a.txt", "b.JPG"]), [Dimensions, Width, Height]);
+        assert_eq!(
+            offered(&["b.jpg", "a.mkv", "c.txt"]),
+            [Dimensions, Width, Height, Duration, FrameRate]
+        );
+        // A folder isn't one by its name, and nobody reads the size of a photo that is on a phone.
+        let mut photo = named(&["a.jpg"]);
+        photo[0].attrs |= attr::ON_DEVICE;
+        assert_eq!(media_sorts_of(&photo), []);
+        let mut folder = named(&["a.jpg"]);
+        folder[0].dir = true;
+        assert_eq!(media_sorts_of(&folder), []);
+        // Each has a name, and is one whose files are read before they are sorted by it.
+        for key in MEDIA_SORTS {
+            assert!(media_sort_label(key).is_some(), "{key:?}");
+        }
+        assert_eq!(media_sort_label(SortKey::Size), None);
+        assert!(
+            offered(&["a.mp4"])
+                .iter()
+                .all(|key| MEDIA_SORTS.contains(key) && DESCENDING.contains(key))
+        );
+    }
+
     #[test]
     fn an_even_sample_of_a_folder_says_the_same_kind() {
         // A thousand items, four in five of them photos: mostly pictures, whichever of them are looked at.
@@ -567,6 +681,28 @@ mod tests {
             [Modified, commit, by, Size]
         );
         assert_eq!(in_order(&[commit]), [commit]);
+        // What it takes up on the disk stands beside its size, at the end.
+        assert_eq!(
+            in_order(&[ColumnId::OnDisk, commit, Size, Modified]),
+            [Modified, commit, Size, ColumnId::OnDisk]
+        );
+    }
+
+    #[test]
+    fn the_size_on_disk_stands_beside_the_size_only_while_it_is_on() {
+        use ColumnId::{Modified, OnDisk, Size, Type};
+        let default = [Modified, Type, Size];
+        assert_eq!(with_on_disk(&default, true, true), [Modified, Type, Size, OnDisk]);
+        assert_eq!(with_on_disk(&default, true, false), default);
+        // A folder's own columns are the ones that were chosen, and a list without sizes has neither.
+        assert_eq!(with_on_disk(&default, false, true), default);
+        assert_eq!(with_on_disk(&[OnDisk, Modified], false, true), [Modified, OnDisk]);
+        assert_eq!(with_on_disk(&[OnDisk, Modified], false, false), [Modified]);
+        assert_eq!(with_on_disk(&[Modified], true, true), [Modified]);
+        // Every kind of folder shows sizes, so it is in the list of each.
+        for (kind, def) in &KINDS {
+            assert_eq!(with_on_disk(def.columns, true, true).last(), Some(&OnDisk), "{kind:?}");
+        }
     }
 
     /// An older Glint, and one without the plugin, reads what it knows.

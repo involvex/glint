@@ -1,10 +1,10 @@
 //! The calls into Windows behind thumbnails: the workers' COM apartments, the thumbnail cache, thumbnail handlers and
 //! Windows' PDF renderer.
 
-use super::{Outcome, Pixels, from_smaller_size, icon, own, straighten_alpha};
+use super::{Outcome, Pixels, from_smaller_size, icon, jpeg, own, reading, straighten_alpha};
 use crate::archive::extract;
-use crate::device;
-use crate::postscript;
+use crate::{avif, device, ocr, postscript, textenc};
+use glint_model::file_types;
 use glint_model::num::{nearest_f32, saturating_u32};
 use glint_model::paths::into_text;
 use glint_win::CallError;
@@ -13,6 +13,8 @@ use glint_win::shell::device::is_on_device;
 use glint_win::shell::{Making, PictureKind, ShellItem, ThumbnailCache, associations};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
@@ -32,6 +34,9 @@ const NOT_CACHED: [HRESULT; 3] = [STG_E_FILENOTFOUND, WTS_E_EXTRACTIONPENDING, E
 /// Worth trying again later: the handler timed out (`WTS_E_EXTRACTIONTIMEDOUT`) or its surrogate
 /// process wasn't there (`WTS_E_SURROGATEUNAVAILABLE`).
 const TRANSIENT: [HRESULT; 2] = [WTS_E_EXTRACTIONTIMEDOUT, WTS_E_SURROGATEUNAVAILABLE];
+/// Worth trying again too: the handler said that it can't read the file, but only after this long. With several videos
+/// asked for at once, by File Explorer too, Windows' process gives some of them up that it makes the next time.
+const LONGEST_NO: Duration = Duration::from_secs(2);
 /// `IThumbnailProvider`, the key a file type's thumbnail handler is registered under.
 const THUMBNAIL_PROVIDER: &str = "{e357fccd-a995-4576-b01f-234630154e96}";
 /// `IExtractImage`, the key of the kind of handler there was before, which Windows still asks.
@@ -189,8 +194,32 @@ pub(crate) fn outcome(path: &Path, size: u32, lookup: bool) -> Outcome {
             own_outcome(own, path, size)
         };
     }
-    let started = Instant::now();
+    // Windows has a wrong one in its cache, or would make it.
+    if is_misread(path) {
+        if lookup {
+            return Outcome::NotCached;
+        }
+        if let made @ Outcome::Found { .. } = own_outcome(Own::Avif, path, size) {
+            return made;
+        }
+    }
+    if !lookup && is_source(path) {
+        return Outcome::Nothing { lasting: true };
+    }
+    let mut started = Instant::now();
+    // A small part of a large photo can be enough. Windows' cache, which was asked first, doesn't get to keep this one.
+    if !lookup && let Some(pixels) = jpeg::of_a_part(path, size) {
+        return Outcome::Found {
+            pixels,
+            ms: nearest_f32(started.elapsed().as_secs_f64() * 1000.0),
+        };
+    }
     let here = photo_provider(path);
+    if !lookup {
+        reading::in_one_go(path, here);
+        // What the handler takes, without the wait for a hard disk that others read from.
+        started = Instant::now();
+    }
     let made = if lookup {
         cached(path, size)
     } else if extract::is_protected(path) {
@@ -207,20 +236,21 @@ pub(crate) fn outcome(path: &Path, size: u32, lookup: bool) -> Outcome {
             Outcome::Smaller { pixels, ms: ms() }
         }
         Ok(pixels) => Outcome::Found { pixels, ms: ms() },
-        Err(e) if lookup && (NOT_CACHED.contains(&e.code()) || own_kind(path).is_some()) => Outcome::NotCached,
+        Err(e) if lookup && (NOT_CACHED.contains(&e.code()) || after_handler(path).is_some()) => Outcome::NotCached,
         Err(e) if lookup => Outcome::Nothing {
             lasting: !TRANSIENT.contains(&e.code()),
         },
-        Err(e) => without_handler(path, size, e.code()),
+        Err(e) => without_handler(path, size, e.code(), started.elapsed()),
     }
 }
 
-/// What there is of `path` when the thumbnail handler of its type made nothing of it and said `code`: what Glint makes
-/// of it, if it can. The handler may have been left behind by a program that is gone, or not read this one file.
-pub(crate) fn without_handler(path: &Path, size: u32, code: HRESULT) -> Outcome {
-    match own_kind(path).map(|own| own_outcome(own, path, size)) {
+/// What there is of `path` when the thumbnail handler of its type made nothing of it and said `code` after it `took` so
+/// long: what Glint makes of it, if it can. The handler may have been left behind by a program that is gone, or not read
+/// this one file.
+pub(crate) fn without_handler(path: &Path, size: u32, code: HRESULT, took: Duration) -> Outcome {
+    match after_handler(path).map(|own| own_outcome(own, path, size)) {
         None | Some(Outcome::Nothing { .. }) => Outcome::Nothing {
-            lasting: !TRANSIENT.contains(&code),
+            lasting: !TRANSIENT.contains(&code) && took < LONGEST_NO,
         },
         Some(made) => made,
     }
@@ -233,6 +263,7 @@ fn own_outcome(own: Own, path: &Path, size: u32) -> Outcome {
         Own::PdfPage => pdf_page(path, size).ok(),
         Own::Photoshop => own::photoshop(path, size).ok(),
         Own::PostScript => own::postscript(path, size).ok(),
+        Own::Avif => avif::fitted(path, size),
     };
     match made {
         Some(pixels) => Outcome::Found {
@@ -335,7 +366,7 @@ pub(super) fn icon_of(item: &ShellItem, size: u32) -> Result<Pixels, Failed> {
 /// # Errors
 ///
 /// When Windows can't open the item, or its thumbnail handler can't make one.
-fn from_cache(path: &Path, size: u32, making: Making) -> Result<Pixels, Failed> {
+pub(super) fn from_cache(path: &Path, size: u32, making: Making) -> Result<Pixels, Failed> {
     thread_local! {
         /// Each thread's own, as COM objects stay on the thread that made them; `None` where COM can't make one.
         static CACHE: OnceCell<Option<ThumbnailCache>> = const { OnceCell::new() };
@@ -388,15 +419,18 @@ pub(crate) enum Own {
     Photoshop,
     /// The small picture saved in an EPS drawing.
     PostScript,
+    /// An AVIF, for which not every PC has a codec, and which that codec can get wrong.
+    Avif,
 }
 
 /// What Glint makes thumbnails of itself, where Windows has no handler for them or the one it has fails.
-const OWN: [(&str, Own); 5] = [
+const OWN: [(&str, Own); 6] = [
     (".pdf", Own::PdfPage),
     (".ai", Own::PdfPage),
     (".psd", Own::Photoshop),
     (".psb", Own::Photoshop),
     (".eps", Own::PostScript),
+    (".avif", Own::Avif),
 ];
 
 /// Where files like `path` are in `OWN`, if they are.
@@ -406,9 +440,35 @@ fn own_index(path: &Path) -> Option<usize> {
         .position(|(e, _)| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
 }
 
-/// How Glint can make the thumbnail of files like `path`, if it can, whatever handlers Windows has.
-fn own_kind(path: &Path) -> Option<Own> {
-    own_index(path).map(|at| OWN[at].1)
+/// How Glint can make the thumbnail of `path` when Windows has made nothing of it, if it can: by its type, or as an AVIF
+/// that has another picture's name, as some do that were saved from the web.
+fn after_handler(path: &Path) -> Option<Own> {
+    if let Some(at) = own_index(path) {
+        return Some(OWN[at].1);
+    }
+    let ext = path.extension()?.to_str()?;
+    let is_picture = ocr::PICTURES.iter().any(|picture| picture.eq_ignore_ascii_case(ext));
+    (is_picture && avif::is_one(path)).then_some(Own::Avif)
+}
+
+/// Whether `path` is an AVIF of which Windows' handler makes a wrong thumbnail. It is told by its name first, for no other
+/// picture to be opened for that.
+fn is_misread(path: &Path) -> bool {
+    own_index(path).is_some_and(|at| OWN[at].1 == Own::Avif) && avif::is_misread(path)
+}
+
+/// Whether the file at `path` is TypeScript, and no recording with the same extension. Windows' handler for those takes a
+/// tenth of a second to say that it can't read one, and a project has thousands.
+pub(super) fn is_source(path: &Path) -> bool {
+    /// How many of its bytes tell.
+    const START: u64 = 8000;
+    let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    if !file_types::is_source_or_video(&extension.to_ascii_lowercase()) {
+        return false;
+    }
+    let mut start = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(START).read_to_end(&mut start));
+    read.is_ok() && !textenc::decode(&start, true).binary
 }
 
 /// How Glint makes the thumbnail of files like `path`, if it does: a type in `OWN` with no thumbnail

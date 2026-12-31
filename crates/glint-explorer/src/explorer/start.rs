@@ -123,13 +123,8 @@ impl Explorer {
             self.show_on_start(last);
             Start::Tabs(self.visible_tabs())
         } else {
-            let last = self.memory.last_folder();
-            let start = match (prefs.start_folder, last) {
-                (StartFolder::ThisPc, _) => Location::Place(Place::ThisPc),
-                (StartFolder::Recent, _) => Location::Place(Place::Recent),
-                (StartFolder::Last, Some(last)) => last,
-                _ => home.clone(),
-            };
+            self.startup.start_tab = Some(self.active_tab_id());
+            let start = self.start_folder(&prefs);
             Start::Folder {
                 silent: start != home,
                 start,
@@ -140,6 +135,57 @@ impl Explorer {
         self.tell_of_keyboard(before, cx);
         cx.notify();
         start
+    }
+
+    /// The folder that Glint opens on, as Settings say.
+    fn start_folder(&self, prefs: &Prefs) -> Location {
+        match (prefs.start_folder, self.memory.last_folder()) {
+            (StartFolder::ThisPc, _) => Location::Place(Place::ThisPc),
+            (StartFolder::Recent, _) => Location::Place(Place::Recent),
+            (StartFolder::Last, Some(last)) => last,
+            _ => self.home_folder(),
+        }
+    }
+
+    /// The window was closed and Glint goes on in the tray. Unless Settings have the tabs reopened, the window comes back
+    /// as it starts (#172): with the start folder alone. Ctrl+Shift+T brings back the tabs that were open.
+    ///
+    /// Call it once the window is out of sight, or it shows the start folder as it closes.
+    pub fn start_over(&mut self, cx: &mut Context<Self>) {
+        let prefs = Prefs::read(cx);
+        if prefs.restore_tabs || !self.startup.restored || self.choosing.is_some() {
+            self.startup.start_tab = None;
+            return;
+        }
+        let before = self.before();
+        let start = self.start_folder(&prefs);
+        // Where each tab was, for Ctrl+Shift+T, which brings back the one in front first.
+        let front = self.lead_of(self.active_tab_id());
+        let mut were: Vec<(TabId, (usize, usize))> = Vec::new();
+        for (list, pane) in self.lists.iter().filter_map(|&list| self.panes.get(list)).enumerate() {
+            were.extend(pane.tabs.iter().enumerate().map(|(index, &id)| (id, (list, index))));
+        }
+        were.sort_by_key(|(id, _)| *id == front);
+        let mut sets = std::mem::take(&mut self.sets);
+
+        let id = self.new_tab_id();
+        let tab = Tab::blank(id, start.clone(), None).shown_as(self.view_setting.usual(), None);
+        self.tabs.insert(id, tab);
+        self.dual_view = DualView::default();
+        self.put_lists_back(vec![Pane::of(id)], HashMap::new(), &Session::default());
+        for (old, was) in were {
+            let set = sets.remove(&old);
+            // The new tab shows it already.
+            let is_start = set.is_none() && self.tabs.get(&old).is_some_and(|tab| tab.location.same(&start));
+            if is_start {
+                let held = self.tabs.remove(&old);
+                self.let_tab_go(old, held, cx);
+            } else {
+                self.let_listed_go(old, set, was, cx);
+            }
+        }
+        self.startup.start_tab = Some(id);
+        self.settle(&before, cx);
     }
 
     /// Puts back last time's tabs and panes; each folder opens when its tab is first shown. `false` if there's
@@ -246,11 +292,13 @@ impl Explorer {
     }
 
     /// Someone is back at the window: what is on screen is looked at again. Windows can have stopped telling of a
-    /// folder without a word, and never tells of a USB stick, which isn't watched, or the Recycle Bin.
+    /// folder without a word, and never tells of a USB stick, which isn't watched, or the Recycle Bin. Nor does anything
+    /// tell of Recent, which has what was opened in another window or another program meanwhile.
     pub fn look_again(&mut self, cx: &mut Context<Self>) {
         self.watch_shown(true);
         self.folder_icons.look_again();
         self.reload_recycle_bins(cx);
+        self.reload_recents(cx);
     }
 
     fn watch_shown(&mut self, again: bool) {
@@ -301,7 +349,7 @@ impl Explorer {
                 Location::Archive { .. } | Location::Device(_) | Location::Place(_) => None,
             })
             .collect();
-        let key = paths.join("\n");
+        let key = (paths.join("\n"), self.on_disk_wanted);
         if key == self.hinted {
             return;
         }

@@ -3,6 +3,7 @@ use crate::custom::CustomCommand;
 use crate::entries::{FoldersAt, SortKey};
 use crate::grid::TileSize;
 use crate::groups::GroupBy;
+use crate::i18n::Language;
 use crate::paths::KnownId;
 use crate::style::{BarAt, HeadSize};
 use std::ffi::OsString;
@@ -30,7 +31,7 @@ const DEFAULT_EXCLUSIONS: &str = concat!(
 fn expected_default_json() -> String {
     let settings = format!(
         concat!(
-            r#"{{"theme":"system","backdrop":"mica","accent":"glint","fontSize":"medium","#,
+            r#"{{"theme":"system","backdrop":"solid","accent":"glint","fontSize":"medium","#,
             r#""showLineNumbers":true,"maxResults":10000,"#,
             r#""editorPath":"","exclusions":{},"saveSearchHistory":true,"#,
             r#""maxHistoryItems":1000,"startFolder":"home","restoreTabs":true,"showHidden":false,"#,
@@ -208,6 +209,35 @@ fn the_order_of_the_sidebar_is_kept_once_a_section_was_moved() {
 }
 
 #[test]
+fn the_language_is_windows_own_and_kept_once_one_was_chosen() {
+    let mut state = AppState::default();
+    assert_eq!(state.settings.language, None);
+    assert!(!persisted_json(&state).unwrap().contains(r#""language""#));
+    for language in Language::OFFERED {
+        state.settings.language = Some(language);
+        let json = persisted_json(&state).unwrap();
+        assert!(json.contains(&format!(r#""language":"{}""#, language.code())), "{json}");
+        assert_eq!(load_persisted(&json), state);
+    }
+}
+
+#[test]
+fn a_language_that_isnt_offered_reads_as_windows_own() {
+    let read = |language: &str| {
+        let json = format!(r#"{{"state":{{"settings":{{"language":{language},"theme":"dark"}}}},"version":0}}"#);
+        let settings = load_persisted(&json).settings;
+        assert_eq!(settings.theme, Theme::Dark, "the rest is read: {language}");
+        settings.language
+    };
+    assert_eq!(read(r#""de""#), Some(Language::De));
+    assert_eq!(read(r#""zh-cn""#), Some(Language::ZhHans));
+    // What Glint wrote up to 0.12, what a later version may, and the language for testing.
+    for none in ["null", r#""system""#, r#""fr""#, r#""qps-ploc""#, "7"] {
+        assert_eq!(read(none), None, "{none}");
+    }
+}
+
+#[test]
 fn pictures_on_folders_stay_out_of_the_file_until_they_are_switched_off() {
     let mut state = AppState::default();
     assert!(state.settings.grid.folder_pictures);
@@ -230,6 +260,23 @@ fn folders_as_wide_as_photos_are_off_and_kept_once_they_were_chosen() {
 }
 
 #[test]
+fn labels_and_tags_have_dots_and_stay_where_they_are_until_that_was_chosen() {
+    let mut state = AppState::default();
+    assert_eq!(state.settings.marks, MarkSettings::default());
+    let json = persisted_json(&state).unwrap();
+    assert!(!json.contains("markRibbons") && !json.contains("markDrag"), "{json}");
+    state.settings.marks.ribbons = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""markRibbons":true"#), "{json}");
+    assert!(!json.contains("markDrag"), "each for itself: {json}");
+    assert_eq!(load_persisted(&json), state);
+    state.settings.marks.drag = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""markRibbons":true,"markDrag":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn a_switch_for_light_and_dark_is_off_and_kept_once_it_was_chosen() {
     let mut state = AppState::default();
     assert!(!state.settings.title_bar.mode_switch);
@@ -241,13 +288,22 @@ fn a_switch_for_light_and_dark_is_off_and_kept_once_it_was_chosen() {
 }
 
 #[test]
-fn fast_moves_stay_out_of_the_file_until_they_are_switched_off() {
+fn fast_moves_and_glints_own_progress_stay_out_of_the_file_until_they_are_switched_off() {
     let mut state = AppState::default();
-    assert!(state.settings.transfers.fast);
-    assert!(!persisted_json(&state).unwrap().contains("fastMoves"));
+    let transfers = state.settings.transfers;
+    assert!(transfers.fast && transfers.own_progress);
+    let json = persisted_json(&state).unwrap();
+    assert!(!json.contains("fastMoves") && !json.contains("ownProgress"), "{json}");
     state.settings.transfers.fast = false;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""fastMoves":false"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+    // That of other programs is off until it is switched on.
+    assert!(!transfers.others_progress && !json.contains("othersProgress"), "{json}");
+    state.settings.transfers.own_progress = false;
+    state.settings.transfers.others_progress = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""ownProgress":false,"othersProgress":true"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -259,6 +315,35 @@ fn a_double_click_that_goes_up_is_off_and_kept_once_it_was_chosen() {
     state.settings.list.double_click_up = true;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""doubleClickUp":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn sizes_on_disk_are_off_and_kept_with_their_column_once_they_were_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.list.on_disk);
+    let json = persisted_json(&state).unwrap();
+    assert!(!json.contains("sizeOnDisk") && !json.contains("ondisk"), "{json}");
+    // Turned on twice it is there once, and turned off nothing is left of it.
+    state.settings.say_on_disk(true);
+    state.settings.say_on_disk(false);
+    assert_eq!(state, AppState::default());
+    state.settings.say_on_disk(true);
+    state.settings.say_on_disk(true);
+    state.settings.columns.on_disk = Some(120.0);
+    state.settings.sort = Sort {
+        key: SortKey::OnDisk,
+        desc: true,
+    };
+    let json = persisted_json(&state).unwrap();
+    for part in [
+        r#""sizeOnDisk":true"#,
+        r#""listColumns":["modified","type","size","ondisk"]"#,
+        r#""columns":{"ondisk":120.0}"#,
+        r#""sort":{"key":"ondisk","desc":true}"#,
+    ] {
+        assert!(json.contains(part), "{part} in {json}");
+    }
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -285,6 +370,23 @@ fn a_name_that_opens_by_itself_is_on_and_kept_once_it_was_switched_off() {
 }
 
 #[test]
+fn files_stay_beside_their_archive_until_it_was_chosen_otherwise() {
+    let mut state = AppState::default();
+    assert_eq!(state.settings.archives, ArchiveSettings::default());
+    let json = persisted_json(&state).unwrap();
+    assert!(!json.contains("archives"), "{json}");
+    state.settings.archives.deletes_originals = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""archivesDeleteOriginals":true"#), "{json}");
+    assert!(!json.contains("archivesInOtherPane"), "each for itself: {json}");
+    assert_eq!(load_persisted(&json), state);
+    state.settings.archives.in_other_pane = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""archivesInOtherPane":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn a_new_tab_opens_behind_and_the_bar_says_the_times_until_that_was_chosen() {
     let mut state = AppState::default();
     assert!(!state.settings.tabs.new_in_front);
@@ -303,6 +405,30 @@ fn a_new_tab_opens_behind_and_the_bar_says_the_times_until_that_was_chosen() {
 }
 
 #[test]
+fn what_a_new_tab_opens_is_saved_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert_eq!(state.settings.tabs.opens_at, NewTabAt::Here);
+    let json = persisted_json(&state).unwrap();
+    assert!(
+        !json.contains("newTabsOpen") && !json.contains("newTabFolder"),
+        "{json}"
+    );
+    state.settings.tabs.opens_at = NewTabAt::ThisPc;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""newTabsOpen":"thispc""#), "{json}");
+    assert!(!json.contains("newTabFolder"), "{json}");
+    assert_eq!(load_persisted(&json), state);
+    // The folder stays while another answer is chosen, whatever is in its name.
+    state.settings.tabs.folder = PathBuf::from("D:\\العمل\\Projects");
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""newTabFolder":"D:\\العمل\\Projects""#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+    // An answer of a later version is none.
+    let later = json.replace("thispc", "gallery");
+    assert_eq!(load_persisted(&later).settings.tabs.opens_at, NewTabAt::Here);
+}
+
+#[test]
 fn deleting_for_good_asks_and_is_saved_once_it_doesnt() {
     let mut state = AppState::default();
     assert!(state.settings.for_good.confirm);
@@ -314,24 +440,32 @@ fn deleting_for_good_asks_and_is_saved_once_it_doesnt() {
 }
 
 #[test]
-fn what_the_list_the_tiles_quick_look_the_panes_and_this_pc_show_is_kept_once_it_was_chosen() {
+fn what_the_list_the_tiles_quick_look_properties_the_panes_and_this_pc_show_is_kept_once_it_was_chosen() {
     let mut state = AppState::default();
     let json = persisted_json(&state).unwrap();
     for key in [
         "tileNames",
         "listStripes",
         "quickLookPlays",
+        "ownProperties",
+        "videoCovers",
         "panePaths",
         "thisPcFolders",
+        "keepRecent",
     ] {
         assert!(!json.contains(key), "{key} in {json}");
     }
     let settings = &mut state.settings;
     (settings.grid.names, settings.list.stripes) = (false, true);
-    (settings.quick_look.plays, settings.panes.paths) = (false, true);
-    settings.this_pc.folders = false;
+    (settings.quick_look.plays, settings.videos.covers) = (false, true);
+    settings.properties.own_window = false;
+    (settings.panes.paths, settings.this_pc.folders) = (true, false);
+    settings.recent.keeps = false;
     let json = persisted_json(&state).unwrap();
-    let kept = r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"panePaths":true,"thisPcFolders":false,"#;
+    let kept = concat!(
+        r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"ownProperties":false,"#,
+        r#""videoCovers":true,"panePaths":true,"thisPcFolders":false,"keepRecent":false,"#
+    );
     assert!(json.contains(kept), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
@@ -381,13 +515,24 @@ fn a_sidebar_that_opens_on_hover_is_off_and_kept_once_it_was_chosen() {
 }
 
 #[test]
-fn the_sidebars_foot_is_a_row_of_icons_and_the_file_says_so_once_it_is_not() {
+fn a_file_from_before_has_a_solid_window_and_mica_stays_once_it_is_chosen() {
     let mut state = AppState::default();
-    assert!(state.settings.rail.compact_footer);
+    let solid = persisted_json(&state).unwrap();
+    let before = solid.replacen(r#""backdrop":"solid""#, r#""backdrop":"mica""#, 1);
+    assert_ne!(before, solid);
+    assert_eq!(load_persisted(&before), state);
+    state.settings.backdrop = Backdrop::Mica;
+    assert_eq!(load_persisted(&persisted_json(&state).unwrap()), state);
+}
+
+#[test]
+fn the_sidebars_foot_has_names_and_the_file_says_so_once_it_is_a_row_of_icons() {
+    let mut state = AppState::default();
+    assert!(!state.settings.rail.compact_footer);
     assert!(!persisted_json(&state).unwrap().contains("compactFooter"));
-    state.settings.rail.compact_footer = false;
+    state.settings.rail.compact_footer = true;
     let json = persisted_json(&state).unwrap();
-    assert!(json.contains(r#""compactFooter":false"#), "{json}");
+    assert!(json.contains(r#""compactFooter":true"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 

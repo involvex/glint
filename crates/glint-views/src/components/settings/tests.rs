@@ -152,7 +152,7 @@ impl Fake {
     }
 }
 
-pub(super) fn tool(id: &str, name: &str, origin: Option<Origin>) -> ToolInfo {
+pub(crate) fn tool(id: &str, name: &str, origin: Option<Origin>) -> ToolInfo {
     ToolInfo {
         id: id.into(),
         name: name.into(),
@@ -298,10 +298,11 @@ impl Backend for Fake {
     fn pick_folder(
         &self,
         title: String,
-        _start: Option<String>,
+        start: Option<String>,
         _owner: Option<Hwnd>,
     ) -> Fut<Option<String>, PickerError> {
-        self.pick(&format!("pick_folder {title}"))
+        let start = start.map(|start| format!(" from {start}")).unwrap_or_default();
+        self.pick(&format!("pick_folder {title}{start}"))
     }
 
     fn community_themes(&self) -> Fut<Vec<Listed>, glint_core::themes::Error> {
@@ -764,6 +765,22 @@ fn a_switch_and_its_label_change_the_settings(cx: &mut TestAppContext) {
         click(&mut visual, &format!("settings-choice-folder-view-{i}"));
         assert_eq!(settings(&mut visual).view, view);
     }
+}
+
+#[gpui_kit::test]
+fn the_size_on_disk_is_off_and_brings_its_column_when_it_is_switched_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, _) = open_settings(cx, &fake, None);
+    go_to(&mut visual, "files");
+    let before = settings(&mut visual);
+    assert!(!before.list.on_disk);
+    click(&mut visual, "settings-switch-size-on-disk");
+    let after = settings(&mut visual);
+    assert!(after.list.on_disk);
+    assert_eq!(after.list_columns.last(), Some(&glint_model::columns::ColumnId::OnDisk));
+    click(&mut visual, "settings-switch-size-on-disk");
+    assert_eq!(settings(&mut visual).list_columns, before.list_columns);
 }
 
 #[gpui_kit::test]

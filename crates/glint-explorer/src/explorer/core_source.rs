@@ -1,7 +1,9 @@
 //! [`CoreSource`] is the [`Source`] the app uses, which runs each call through glint-core on core's runtime.
 
 use super::actions_types::{Measured, PinState, QuarterTurn};
-use super::archive_types::{OpenHow, ProgressSink, Promise, StageProgress, StagePurpose, Staged};
+use super::archive_types::{
+    AddRequest, CompressRequest, OpenHow, Packed, ProgressSink, Promise, StageProgress, StagePurpose, Staged,
+};
 use super::errors::{
     AccessError, ArchiveError, ClipboardError, CreateError, EjectError, FileOpError, FindError, InsideError,
     MountError, NewMenuError, OpenError, OpenWithError, QueueError, ResolveError, RevealError, ShellError, SizesError,
@@ -13,7 +15,7 @@ use super::inside::InsideRequest;
 use super::ops_types::{
     ClipboardFiles, ClipboardMode, CopyingInto, FileOp, ItemResult, JobKind, MoveItem, NewItem, NewKind, Performed,
 };
-use super::source::{CompressRequest, DriveList, Effect, Fut, Resolved, Source};
+use super::source::{DriveList, Effect, Fut, Resolved, Source};
 use super::types::{KnownFolder, KnownId, ListError, Listed};
 use crate::core_bridge;
 use crate::platform::launch;
@@ -27,12 +29,13 @@ use glint_core::host::ipc::Channel;
 use glint_core::host::{AppHandle, Manager as _, Window};
 use glint_core::index::Elsewhere;
 use glint_core::plugins::{Carried, Step};
+use glint_core::recycle::Held;
 use glint_core::shell::Mover;
 use glint_core::thumbs::FolderIcon;
 use glint_core::{links, plugins};
 use glint_model::better_names::Told;
 use glint_model::covers::{self, Covers};
-use glint_model::location::{Location, Place};
+use glint_model::location::{Location, Moves, Place};
 use glint_model::paths::{THIS_PC, into_text};
 use glint_win::text::exact_path;
 use std::ffi::OsString;
@@ -238,6 +241,7 @@ impl Source for CoreSource {
             let done = running.await??;
             Ok(Performed {
                 completed: done.completed,
+                cancelled: done.cancelled,
                 items: done
                     .items
                     .into_iter()
@@ -333,6 +337,11 @@ impl Source for CoreSource {
         Box::pin(async move { Ok(running.await??) })
     }
 
+    fn recycle_held(&self) -> Fut<Option<Held>> {
+        let running = async_runtime::spawn(glint_core::recycle::held());
+        Box::pin(async move { running.await.ok()?.ok()? })
+    }
+
     fn create_entry(&self, parent: &Path, name: &str, item: NewItem) -> Fut<Result<PathBuf, CreateError>> {
         // glint-core makes the item in a folder given as text.
         let running = async_runtime::spawn(glint_core::fsx::create_entry(into_text(parent), name.to_string(), item));
@@ -379,14 +388,10 @@ impl Source for CoreSource {
         request: CompressRequest,
         lane: &str,
         progress: ProgressSink,
-    ) -> Fut<Result<Staged, ArchiveError>> {
+    ) -> Fut<Result<Packed, ArchiveError>> {
         let running = async_runtime::spawn(glint_core::archive::archive_compress(
-            request.paths,
-            request.folder,
-            request.name,
+            request,
             lane.to_string(),
-            request.format,
-            request.password,
             progress_channel(progress),
         ));
         Box::pin(async move { Ok(running.await??) })
@@ -394,14 +399,12 @@ impl Source for CoreSource {
 
     fn add_to_archive(
         &self,
-        paths: Vec<PathBuf>,
-        archive: &Path,
+        request: AddRequest,
         lane: &str,
         progress: ProgressSink,
-    ) -> Fut<Result<Staged, ArchiveError>> {
+    ) -> Fut<Result<Packed, ArchiveError>> {
         let running = async_runtime::spawn(glint_core::archive::archive_add(
-            paths,
-            archive.to_path_buf(),
+            request,
             lane.to_string(),
             progress_channel(progress),
         ));
@@ -540,8 +543,12 @@ impl Source for CoreSource {
                     }
                     _ => vec![path.as_os_str().to_owned()],
                 };
+                let file = path.to_path_buf();
                 let running = async_runtime::spawn_blocking(move || {
-                    std::process::Command::new(&editor).args(&args).spawn().map(drop)
+                    std::process::Command::new(&editor).args(&args).spawn()?;
+                    // The program has the file, which Recent lists from now on.
+                    glint_core::recent::used(&[file]);
+                    Ok(())
                 });
                 Box::pin(async move { running.await?.map_err(OpenWithError::Editor) })
             }
@@ -647,7 +654,7 @@ impl Source for CoreSource {
                             size: entry.size,
                             modified: entry.modified,
                             attrs: entry.attrs,
-                            origin: None,
+                            ..Default::default()
                         },
                         "",
                     )
@@ -743,6 +750,34 @@ impl Source for CoreSource {
         Box::pin(async move { Ok(running.await??) })
     }
 
+    fn keep_recent(&self, on: bool) {
+        glint_core::recent::keep(on);
+    }
+
+    fn want_on_disk(&self, on: bool) {
+        glint_core::fsx::want_on_disk(on);
+    }
+
+    fn count_recent(&self) -> Fut<usize> {
+        let running = async_runtime::spawn_blocking(glint_core::recent::count);
+        Box::pin(async move { running.await.unwrap_or_default() })
+    }
+
+    fn recent_follows(&self, moves: Moves) -> Fut<()> {
+        let running = async_runtime::spawn_blocking(move || glint_core::recent::follow(&moves));
+        Box::pin(async move { running.await.unwrap_or_default() })
+    }
+
+    fn clear_recent(&self) -> Fut<io::Result<Vec<u8>>> {
+        let running = async_runtime::spawn_blocking(glint_core::recent::clear);
+        Box::pin(async move { running.await.map_err(io::Error::other)? })
+    }
+
+    fn restore_recent(&self, held: Vec<u8>) -> Fut<io::Result<()>> {
+        let running = async_runtime::spawn_blocking(move || glint_core::recent::put_back(&held));
+        Box::pin(async move { running.await.map_err(io::Error::other)? })
+    }
+
     fn set_wallpaper(&self, path: &Path) -> Fut<Result<(), ShellError>> {
         let running = async_runtime::spawn(glint_core::shell::set_desktop_wallpaper(path.to_path_buf()));
         Box::pin(async move { Ok(running.await??) })
@@ -771,6 +806,7 @@ impl Source for CoreSource {
             Ok(Measured {
                 total: found.total,
                 sizes: found.sizes,
+                on_disk: found.on_disk,
                 elapsed: found.elapsed,
                 engine: found.engine.to_string(),
             })
@@ -926,16 +962,17 @@ fn known_folder(id: KnownId, path: &Path) -> Option<KnownFolder> {
 mod tests {
     use super::*;
     use glint_core::fsx::{Entry, InArchive, Listing};
+    use glint_model::entries::OnDisk;
     use glint_model::location::Place;
 
     fn entry(name: &str, dir: bool, size: u64, attrs: u32) -> Entry {
         Entry {
             name: name.into(),
-            path: None,
             dir,
             size,
             modified: 1_700_000_000_000,
             attrs,
+            ..Entry::default()
         }
     }
 
@@ -974,9 +1011,13 @@ mod tests {
     /// directory bit made beside them, whatever the names hold.
     #[test]
     fn a_folders_entries_become_rows() {
+        let taken_up = Entry {
+            on_disk: OnDisk::of(8_192),
+            ..entry("Report.PDF", false, 5_000, 0x20)
+        };
         let entries = vec![
             entry("Sub Folder", true, 0, 0),
-            entry("Report.PDF", false, 5_000, 0x20),
+            taken_up,
             entry(".gitignore", false, 12, 0x2),
             entry("تقرير \u{1F600}.TXT", false, 7, 0),
             entry("no extension", false, 1, 0),
@@ -1011,6 +1052,9 @@ mod tests {
             (5_000, 0x20, 1_700_000_000_000)
         );
         assert_eq!(shaped.entries[2].attrs, 0x2);
+        // What is taken up on the disk, where the listing says it.
+        assert_eq!(shaped.entries[1].on_disk.bytes(), Some(8_192));
+        assert_eq!(shaped.entries[3].on_disk, OnDisk::UNKNOWN);
     }
 
     #[test]

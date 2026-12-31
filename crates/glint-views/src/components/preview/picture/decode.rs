@@ -1,5 +1,6 @@
-//! Reading a picture: its format from its first bytes, then its pixels or its shapes, an EPS drawing as stet draws it,
-//! and by Windows' codecs what can't be read here: its thumbnail first, and all of it when more is wanted.
+//! Reading a picture: its format from its first bytes, then its pixels or its shapes, an EPS drawing as stet draws it, an
+//! AVIF as the core reads it, and by Windows' codecs what can't be read here: its thumbnail first, and all of it when more
+//! is wanted.
 //!
 //! A picture is read [`Whole`] and then made as large as it is drawn, which is all the GPU has to hold of it.
 
@@ -10,7 +11,7 @@ use crate::core_bridge;
 use crate::kit::Picture;
 use async_channel::{Receiver, Sender};
 use glint_core::archive::gunzip;
-use glint_core::{postscript, psd, shell};
+use glint_core::{postscript, psd, shell, thumbs};
 use glint_model::entries::FileEntry;
 use glint_model::file_types::{is_codec_picture, is_photoshop, is_postscript};
 use glint_model::num::{nearest_f32, saturating_i32, saturating_u32, usize_from_u64};
@@ -198,10 +199,10 @@ pub(crate) struct Decoded {
 }
 
 /// Reads the picture `entry` whole from `path` (a temp copy for one in an archive), off the UI thread and until the
-/// future is dropped. What can't be read here (HEIC, AVIF, RAW…), or is bigger than [`MAX_BYTES`], comes from Windows: its
-/// large thumbnail, which is there soon, or all of the picture when `all` says so and its codecs read it. A Photoshop
-/// document is read whatever its size: most of it is its layers, which are passed over. An EPS drawing is not read here:
-/// stet does that, and without it there is the small picture saved in it.
+/// future is dropped. What can't be read here (HEIC, RAW…), or is bigger than [`MAX_BYTES`], comes from Windows: its
+/// large thumbnail, which is there soon, or all of the picture when `all` says so and its codecs read it. All of an AVIF
+/// is read at once, by the core. A Photoshop document is read whatever its size: most of it is its layers, which are
+/// passed over. An EPS drawing is not read here: stet does that, and without it there is the small picture saved in it.
 ///
 /// # Errors
 ///
@@ -249,11 +250,16 @@ pub(crate) async fn open(
             Err(why) => why,
         }
     };
-    if all {
+    let is_avif = matches!(why, NoPicture::Unknown) && {
+        let path = path.to_path_buf();
+        background.spawn(async move { shell::is_avif(&path) }).await
+    };
+    if all && !is_avif {
         background.timer(PASSED_BY).await;
-        if let Some(whole) = by_codecs(path, permits, &sources.codecs, background).await {
-            return Ok(whole);
-        }
+    }
+    let all = all || is_avif;
+    if all && let Some(whole) = by_codecs(path, is_avif, permits, &sources.codecs, background).await {
+        return Ok(whole);
     }
     let own = {
         let (path, size, permits) = (path.to_path_buf(), sources.codecs.size.clone(), permits.size.clone());
@@ -281,7 +287,7 @@ pub(crate) async fn open(
     let stands_for_it = small.is_some_and(|small| own.is_none_or(|own| is_as_wide_for_its_height(small, own)));
     if !all
         && !stands_for_it
-        && let Some(whole) = by_codecs(path, permits, &sources.codecs, background).await
+        && let Some(whole) = by_codecs(path, false, permits, &sources.codecs, background).await
     {
         return Ok(whole);
     }
@@ -295,27 +301,26 @@ pub(crate) async fn open(
     })
 }
 
-/// All of the picture at `path`, by Windows' codecs. None when they don't read it.
-async fn by_codecs(path: &Path, permits: &Permits, codecs: &Codecs, background: &BackgroundExecutor) -> Option<Whole> {
-    let alone = permits.codec.take().await;
+/// All of the picture at `path`, by Windows' codecs, or by the core when it `is_avif`: that takes no longer than a photo
+/// does here. None when it isn't read.
+async fn by_codecs(
+    path: &Path,
+    is_avif: bool,
+    permits: &Permits,
+    codecs: &Codecs,
+    background: &BackgroundExecutor,
+) -> Option<Whole> {
+    let alone = if is_avif {
+        None
+    } else {
+        Some(permits.codec.take().await)
+    };
     let permit = permits.take().await;
     let (path, read) = (path.to_path_buf(), codecs.read.clone());
     let reading = background.spawn(async move {
         let _until_it_is_read = alone;
-        let shell::Decoded { own, mut pixels } = read(&path).ok()?;
-        for [blue, _, red, _] in pixels.bgra.as_chunks_mut::<4>().0 {
-            std::mem::swap(blue, red);
-        }
-        let picture = RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)?;
-        Some(Whole {
-            made_of: MadeOf::Pixels {
-                picture: picture.into(),
-                gif: None,
-                own,
-                turn: Orientation::NoTransforms,
-            },
-            permit: Some(permit),
-        })
+        let shell::Decoded { own, pixels } = read(&path).ok()?;
+        Whole::of_pixels(pixels, Some(own), permit)
     });
     reading.await
 }
@@ -339,6 +344,9 @@ impl Whole {
     /// The picture whose file is `bytes`, with the extension `ext`. Its pixels are decoded here, which is work for a
     /// background thread. None when it isn't of a kind read here, is broken, or would take more than [`MAX_DECODED`].
     pub(crate) fn of(bytes: Vec<u8>, ext: &str, renderer: SvgRenderer, permit: Permit) -> Option<Self> {
+        if let Some(pointer) = thumbs::pointer(&bytes) {
+            return Self::of_pixels(pointer, None, permit);
+        }
         let format = sniff(&bytes, ext)?;
         let made_of = if format == ImageFormat::Svg {
             MadeOf::Shapes {
@@ -365,6 +373,24 @@ impl Whole {
         };
         Some(Self {
             made_of,
+            permit: Some(permit),
+        })
+    }
+
+    /// The picture that `pixels` are, which has `own` by itself when they are fewer.
+    fn of_pixels(mut pixels: thumbs::Pixels, own: Option<(u32, u32)>, permit: Permit) -> Option<Self> {
+        for [blue, _, red, _] in pixels.bgra.as_chunks_mut::<4>().0 {
+            std::mem::swap(blue, red);
+        }
+        let own = own.unwrap_or((pixels.width, pixels.height));
+        let picture = RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)?;
+        Some(Self {
+            made_of: MadeOf::Pixels {
+                picture: picture.into(),
+                gif: None,
+                own,
+                turn: Orientation::NoTransforms,
+            },
             permit: Some(permit),
         })
     }

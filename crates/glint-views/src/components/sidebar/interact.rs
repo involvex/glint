@@ -5,11 +5,12 @@ use super::rows::{Line, Row, label_search, tag_search};
 use super::tag_dialogs::{open_rename_tag, open_take_off_tag};
 use super::{Sidebar, SidebarEvent, SidebarRequest, drop, foot, hidden, pins, row_name};
 use crate::actions;
+use crate::components::dragged_mark;
 use crate::components::file_list::lego;
 use crate::components::held_files::SPRING_DELAY;
 use crate::components::menus::{Entry, Node, SidebarSeat};
 use crate::components::preview;
-use crate::components::slim::{self, Slim};
+use crate::components::slim::Slim;
 use crate::components::tab_strip::menu as tab_menu;
 use crate::explorer::{DropAction, Explorer, NavOptions};
 use crate::kit::prelude::*;
@@ -588,7 +589,7 @@ impl Sidebar {
         let Some(key) = self.rows.get(ix).map(Row::key) else {
             return;
         };
-        let is_under = slim::is_at(self.slim.get(), event.bounds, at, cx);
+        let is_under = drops::are_over(event);
         let is_here = self.over.is_on(&key, at, is_under);
         if is_here {
             self.over.stand_on(&key, at);
@@ -610,7 +611,7 @@ impl Sidebar {
         let files = drops::dragged(event);
         let pins = matches!(drop::target_of(row), Some(drop::Target::Pins(_)));
         let row = row.clone();
-        let accepted = if let Some(file) = row.file() {
+        let accepted = if let Some(file) = row.opener() {
             let opens = self.opens_in(&file.location, files, cx);
             if let Some(opens) = &opens {
                 lego::accept(name, opens, cx);
@@ -618,7 +619,7 @@ impl Sidebar {
             opens.is_some()
         } else {
             let pins = pins && self.has_pins(files, cx);
-            let accepted = drop::under(&row, &name, files, pins);
+            let accepted = drop::under(&row, &name, files, pins, cx);
             if let Some(under) = &accepted {
                 drops::answer(cx, Answer::Accept(under.clone()));
             }
@@ -734,7 +735,8 @@ impl Sidebar {
     }
 
     /// Files dropped where row `ix` is: copied, moved or linked into the folder by the explorer (the Recycle Bin recycles
-    /// them, a section's title pins them, and a pinned program opens them). They go to the row they were `Over`.
+    /// them, a section's title pins them, a label or a tag marks them, and a pinned program opens them). They go to the row
+    /// they were `Over`.
     pub(super) fn drop_on(&mut self, ix: usize, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_hover = None;
         self.held_over = None;
@@ -745,7 +747,7 @@ impl Sidebar {
         let Some(ix) = (0..self.rows.len()).find(|&row| over.is_on(&self.rows[row].key(), at, row == ix)) else {
             return;
         };
-        if let Some(file) = self.rows.get(ix).and_then(Row::file) {
+        if let Some(file) = self.rows.get(ix).and_then(Row::opener) {
             let program = file.location.clone();
             self.open_dropped(&program, files.paths(), window, cx);
             return;
@@ -759,6 +761,7 @@ impl Sidebar {
         }
         match target {
             drop::Target::Pins(section) => self.pin_dropped(&paths, section, window, cx),
+            drop::Target::Mark(mark) => dragged_mark::give_files(&mark, &paths, window, cx),
             drop::Target::Folder(dest) => {
                 let Some(action) = drops::action(&paths, &dest, cx) else {
                     return;

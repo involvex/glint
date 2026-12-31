@@ -10,7 +10,7 @@ use crate::actions::QuickLook;
 use crate::components::shortened::drawn_instead;
 use crate::core_bridge::CallError;
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{FileOp, LaunchTarget, NavOptions, ViewMode};
+use crate::explorer::{AddRequest, FileOp, LaunchTarget, NavOptions, ViewMode};
 use crate::platform::dragdrop::{Answer, DropAnswers, DropEffect, DropEvent, DropPlace};
 use crate::plugins::fake::{fake, fake_with_marks};
 use crate::plugins::look_again;
@@ -143,9 +143,13 @@ impl Env {
     }
 
     fn wheel(&mut self, lines: f32, modifiers: Modifiers) {
+        let at = testing::bounds_of(&mut self.visual, "file-grid-body").center();
+        self.wheel_at(at, lines, modifiers);
+    }
+
+    fn wheel_at(&mut self, at: Point<Pixels>, lines: f32, modifiers: Modifiers) {
         self.visual.update(|window, cx| {
             window.render_frame(cx);
-            let at = window.find("file-grid-body").bounds().center();
             window.dispatch_event(
                 ScrollEvent {
                     position: at,
@@ -302,6 +306,30 @@ fn tiles_are_options_of_a_named_list_with_the_files_names(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn the_header_sorts_by_the_size_on_disk_where_settings_has_it_said(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.frame();
+    let has = |env: &mut Env| {
+        env.visual
+            .update(|window, _| window.try_find_by_label("Size on disk").is_some())
+    };
+    assert!(!has(&mut env));
+    env.visual
+        .update(|_, cx| state::update(cx, |settings| settings.say_on_disk(true)));
+    env.visual.run_until_parked();
+    env.frame();
+    assert!(has(&mut env));
+    env.visual
+        .update(|window, cx| window.click(("file-grid-sort", 8usize), cx));
+    let sort = env
+        .explorer
+        .read_with(&env.visual, |e, _| e.pane_tab(0).map(|t| t.sort));
+    let key = SortKey::OnDisk;
+    assert_eq!(sort, Some(Sort { key, desc: true }));
+}
+
+#[gpui_kit::test]
 fn the_header_names_the_sorts_and_a_click_sorts_by_it(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut env = env(cx, &disk(0), plain());
@@ -316,8 +344,14 @@ fn the_header_names_the_sorts_and_a_click_sorts_by_it(cx: &mut TestAppContext) {
             "Tags",
             "Comment",
             "Size",
+            "Dimensions",
+            "Width",
+            "Height",
         ] {
             assert_eq!(window.find_by_label(name).role(), Some(Role::Button), "{name}");
+        }
+        for of_videos in ["Duration", "Frame rate"] {
+            assert!(window.try_find_by_label(of_videos).is_none(), "there is no video");
         }
         assert_eq!(window.find_by_label("Sort by").role(), Some(Role::Toolbar));
     });
@@ -339,6 +373,52 @@ fn the_header_names_the_sorts_and_a_click_sorts_by_it(cx: &mut TestAppContext) {
     env.visual
         .update(|window, cx| window.click(("file-grid-sort", 7usize), cx));
     assert_eq!(sort(&env).map(|s| s.desc), Some(false));
+}
+
+/// Issue #152: what the pictures and videos say is offered where there are some, and the sort in force always.
+#[gpui_kit::test]
+fn the_header_offers_how_large_pictures_are_where_there_are_some(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk(0);
+    disk.folder("C:\\text", vec![file("C:\\text", "a.txt", 1, 1)]);
+    disk.folder("C:\\films", vec![file("C:\\films", "a.mkv", 1, 1)]);
+    let mut env = env(cx, &disk, plain());
+    let sorts = ["Dimensions", "Width", "Height", "Duration", "Frame rate"];
+    let offered = |env: &mut Env, folder: &str| {
+        env.go(folder);
+        env.frame();
+        env.visual
+            .update(|window, _| sorts.map(|name| window.try_find_by_label(name).is_some()))
+    };
+    assert_eq!(offered(&mut env, "C:\\films"), [true; 5]);
+    assert_eq!(offered(&mut env, "C:\\text"), [false; 5]);
+    env.go("C:\\films");
+    env.frame();
+    // The largest first, as with every sort by a size.
+    env.visual
+        .update(|window, cx| window.click(("file-grid-sort", 9usize), cx));
+    let sort = env
+        .explorer
+        .read_with(&env.visual, |e, _| e.pane_tab(0).map(|t| t.sort));
+    assert_eq!(
+        sort,
+        Some(Sort {
+            key: SortKey::Width,
+            desc: true
+        })
+    );
+    // Sorted so by the list's header, a folder of texts says it.
+    env.go("C:\\text");
+    let by_height = Sort {
+        key: SortKey::Height,
+        desc: true,
+    };
+    env.explorer.update(&mut env.visual, |e, cx| e.set_sort(by_height, cx));
+    env.frame();
+    let shown = env
+        .visual
+        .update(|window, _| sorts.map(|name| window.try_find_by_label(name).is_some()));
+    assert_eq!(shown, [false, false, true, false, false]);
 }
 
 /// Issue #114: the row over the tiles gives its room to them.
@@ -415,7 +495,7 @@ fn the_header_has_the_plugins_column_that_the_tiles_are_sorted_by(cx: &mut TestA
     sort(&mut env, true);
     assert_eq!(testing::role_of(&mut env.visual, "Commits"), Some(Role::Button));
     env.visual
-        .update(|window, cx| window.click(("file-grid-sort", 8usize), cx));
+        .update(|window, cx| window.click(("file-grid-sort", 11usize), cx));
     let order = env
         .explorer
         .read_with(&env.visual, |e, _| e.pane_tab(0).map(|t| (t.sort.key, t.sort.desc)));
@@ -1265,6 +1345,12 @@ fn right_click_and_the_menu_key_ask_for_the_menu_and_a_drag_starts_after_six_pix
     // A press on a tile that moves 6 px with the button down is a drag of the selection.
     env.click(1);
     events.borrow_mut().clear();
+    let tile = testing::by_id(&mut env.visual, ("file-grid-tile", 1usize)).bounds();
+    assert!(testing::drags_out(&mut env.visual, tile.center()));
+    assert!(!testing::drags_out(
+        &mut env.visual,
+        tile.center() + point(px(0.), px(400.))
+    ));
     env.visual.update(|window, cx| {
         window.render_frame(cx);
         let from = window.find(("file-grid-tile", 1usize)).bounds().center();
@@ -1802,6 +1888,101 @@ fn a_drop_that_would_do_nothing_or_that_nothing_can_take_is_refused(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn files_dropped_on_an_archive_or_in_an_open_one_are_added_to_it_and_no_new_one_is_made(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = FakeDisk::new();
+    let (zip, report) = (r"C:\x\photos.zip", r"C:\x\report.pdf");
+    disk.folder(
+        r"C:\x",
+        vec![file(r"C:\x", "photos.zip", 300, 0), file(r"C:\x", "report.pdf", 50, 0)],
+    );
+    disk.archive_folder(zip, zip, vec![folder(zip, "2024"), file(zip, "readme.txt", 1, 0)]);
+    let mut env = env(cx, &disk, plain());
+    let files = Dragging::new(&[report]);
+    // On its tile, after the pointer has rested there.
+    let (tile, _) = spots(&mut env, 0);
+    files.over(&mut env, tile, true);
+    env.visual.executor().advance_clock(Duration::from_millis(300));
+    env.frame();
+    files.drop_at(&mut env, tile, DropEffect::Copy);
+    // In its window: on a folder in it, and on the empty part.
+    env.go(zip);
+    let (inner, below) = spots(&mut env, 0);
+    for (at, name) in [(inner, "2024"), (below, "photos.zip")] {
+        let answer = files.over(&mut env, at, true);
+        assert!(
+            matches!(&answer, Answer::Accept(under) if under.name == name && under.copy == "Add to %1"),
+            "{answer:?}"
+        );
+        files.drop_at(&mut env, at, DropEffect::Copy);
+    }
+    let added = disk.additions();
+    let folders: Vec<&str> = added.iter().map(|(request, _)| request.folder.as_str()).collect();
+    assert_eq!(folders, ["", "2024", ""]);
+    let is_the_zip = |request: &AddRequest| request.archive == Path::new(zip) && request.paths == [Path::new(report)];
+    assert!(added.iter().all(|(request, _)| is_the_zip(request)), "{added:?}");
+    assert!(disk.compressions().is_empty());
+    assert_eq!(disk.ops(), []);
+}
+
+/// Issue #158: with the pointer where the notice of a delete comes up, the wheel did nothing any more.
+#[gpui_kit::test]
+fn the_wheel_scrolls_the_tiles_under_a_notice(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(300), plain());
+    env.visual
+        .update(|window, cx| window.push_notification(Notification::info("1 item moved to the Recycle Bin"), cx));
+    testing::settle_notifications(&mut env.visual);
+    let notice = testing::bounds_of(&mut env.visual, "notification").center();
+    let top = |env: &Env| env.grid.read_with(&env.visual, |grid, _| grid.scroll_top());
+    env.wheel_at(notice, -3., Modifiers::default());
+    env.frame();
+    assert!((top(&env) - 100.).abs() < 1., "{}", top(&env));
+    // It is still the notice that a click there is for.
+    env.visual.update(|window, cx| {
+        window.pointer_move(notice, None, cx);
+        window.pointer_down(notice, MouseButton::Left, cx);
+        window.pointer_up(notice, MouseButton::Left, cx);
+    });
+    assert_eq!(env.selected(), [""; 0]);
+}
+
+/// Bug: the dragged picture named the folder, and the files that were let go stayed where they were.
+#[gpui_kit::test]
+fn a_notice_over_the_grid_lets_files_through_and_a_dialog_does_not(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = disk(0);
+    let mut env = env(cx, &disk, plain());
+    let outside = r"C:\other\ملف.txt";
+    let files = Dragging::new(&[outside]);
+    env.visual
+        .update(|window, cx| window.push_notification(Notification::info("Moved 1 item"), cx));
+    testing::settle_notifications(&mut env.visual);
+    let notice = testing::bounds_of(&mut env.visual, "notification").center();
+    files.over(&mut env, notice, true);
+    assert_eq!(files.over(&mut env, notice, false), under("x"));
+    files.drop_at(&mut env, notice, DropEffect::Move);
+    assert_eq!(
+        disk.ops(),
+        [FileOp::Move {
+            sources: vec![outside.into()],
+            dest: r"C:\x".into()
+        }]
+    );
+    // Held there, they don't keep it up.
+    files.over(&mut env, notice, true);
+    env.visual.executor().advance_clock(Duration::from_secs(6));
+    testing::settle_notifications(&mut env.visual);
+    assert!(!testing::has_id(&mut env.visual, "notification"));
+
+    env.visual
+        .update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
+    let (docs, _) = spots(&mut env, 0);
+    assert_eq!(files.over(&mut env, docs, true), Answer::Refuse);
+    assert_eq!(drop_over(&env), None);
+}
+
+#[gpui_kit::test]
 fn the_recycle_bin_is_told_from_a_folder_whose_own_name_is_on_the_drag(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let env = env(cx, &disk(0), plain());
@@ -2091,6 +2272,7 @@ mod scrubbing {
             open: Rc::new(|_, _| unreachable!("a grid tile never plays")),
             peaks: Rc::new(|_| Box::pin(async { None })),
             cover: Rc::new(|_| Box::pin(async { None })),
+            still: Rc::new(|_| Box::pin(async { None })),
             extract: Rc::new(|_| {
                 Box::pin(async {
                     Err(crate::components::preview::sources::ArchiveError::Archive(
@@ -2102,6 +2284,7 @@ mod scrubbing {
                 asked.set(asked.get() + 1);
                 Box::pin(async { None })
             }),
+            tools: None,
         }
     }
 

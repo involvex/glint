@@ -180,7 +180,7 @@ const CODE_EXTS: &str = "js mjs cjs ts mts cts tsx jsx rs go py rb java kt kts c
 // For translators: the Type column's words; % is the file's extension in capitals ("% image" reads "PNG image").
 static KINDS: &[(&str, Kind)] = &[
     (
-        "png jpg jpeg jpe jfif gif webp bmp dib ico svg svgz tif tiff pnm ppm pgm pbm",
+        "png jpg jpeg jpe jfif gif webp bmp dib ico cur ani svg svgz tif tiff pnm ppm pgm pbm",
         kind(
             Icon::FileImage,
             crate::english!("% image"),
@@ -220,10 +220,10 @@ static KINDS: &[(&str, Kind)] = &[
             "text-sky-500",
         ),
     ),
-    // What Windows can't play among these two kinds, the player has a copy made of. A .ts or .mts file is TypeScript
-    // here, though a camcorder's videos have those names too.
+    // What Windows can't play among these two kinds, the player has a copy made of. A small .ts or .mts file is TypeScript
+    // here, though a camcorder's videos have those names too ([`is_large_video`]).
     (
-        "mp4 webm m4v mov ogv mkv avi wmv flv mpg mpeg 3gp 3g2 m2ts",
+        "mp4 webm m4v mov ogv mkv avi wmv flv mpg mpeg 3gp 3g2 m2ts m2t tp trp",
         kind(
             Icon::FileVideo,
             crate::english!("% video"),
@@ -518,7 +518,27 @@ pub fn kind_of(entry: &FileEntry) -> &'static Kind {
     if entry.dir {
         return &FOLDER;
     }
+    if is_large_video(entry.ext(), entry.size) {
+        return kind_of_lower("", TRANSPORT_STREAM);
+    }
     kind_of_lower(&entry.lower, entry.ext())
+}
+
+/// The extensions of TypeScript's files that videos have too: a broadcast's `.ts`, and a camcorder's `.mts`.
+#[must_use]
+pub fn is_source_or_video(extension: &str) -> bool {
+    matches!(extension, "ts" | "mts")
+}
+
+/// The extension that has no other meaning of those that a video of that kind has.
+const TRANSPORT_STREAM: &str = "m2ts";
+
+/// Whether a file with this `extension`, in lower case, is a video by its size alone, where its name could be a source
+/// file's too. What is in a smaller one tells.
+fn is_large_video(extension: &str, bytes: u64) -> bool {
+    /// No source file is this large. A minute of a broadcast is.
+    const LARGEST_SOURCE: u64 = 16 << 20;
+    bytes > LARGEST_SOURCE && is_source_or_video(extension)
 }
 
 /// What kind of file one called `name` is, for a file that isn't there yet.
@@ -578,12 +598,13 @@ pub fn preview_kind(entry: &FileEntry) -> Option<PreviewKind> {
     kind_of(entry).preview
 }
 
-/// The extensions of the pictures that only Windows' codecs read: some come with Windows, the others from its Store.
+/// The extensions of the pictures that are left to Windows' codecs: some come with Windows, the others from its Store. An
+/// AVIF is read without them.
 const CODEC_PICTURES: &str =
     "avif heic heif hif jxl jxr wdp raw dng cr2 cr3 nef nrw arw srf sr2 raf orf rw2 pef iiq srw eps";
 
-/// A picture that only Windows' codecs read (HEIC, AVIF, JPEG XL, a camera's RAW), or an EPS drawing
-/// ([`is_postscript`]). The preview asks them for it; what reads a picture's pixels itself can't read this one.
+/// A picture that is left to Windows' codecs (HEIC, JPEG XL, a camera's RAW), an AVIF, or an EPS drawing
+/// ([`is_postscript`]). The preview asks the core for it; what reads a picture's pixels itself can't read this one.
 #[must_use]
 pub fn is_codec_picture(entry: &FileEntry) -> bool {
     !entry.dir && CODEC_PICTURES.split(' ').any(|ext| ext == entry.ext())
@@ -656,6 +677,18 @@ pub fn type_group(entry: &FileEntry) -> &'static TypeGroup {
     kind_of(entry).group
 }
 
+/// [`type_group`] of a file called `name` with so many `bytes`.
+#[must_use]
+pub fn group_of_name(name: &str, bytes: u64) -> &'static TypeGroup {
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if is_large_video(ext, bytes) {
+        &G.video
+    } else {
+        kind_of_lower(&lower, ext).group
+    }
+}
+
 /// Pictures and videos: what a thumbnail in the list's icon column tells apart better than an icon.
 #[must_use]
 pub fn is_picture_or_video(entry: &FileEntry) -> bool {
@@ -690,6 +723,12 @@ pub fn is_video_entry(entry: &FileEntry) -> bool {
     !entry.dir && *kind_of(entry).group == G.video
 }
 
+/// Whether a file with this `extension`, in lower case, and so many `bytes` is a video.
+#[must_use]
+pub fn is_video(extension: &str, bytes: u64) -> bool {
+    is_large_video(extension, bytes) || *kind_of_lower("", extension).group == G.video
+}
+
 /// Filter string (`ext:png;jpg;...`) for all extensions belonging to `group`.
 #[must_use]
 pub fn group_filter(group: &TypeGroup) -> String {
@@ -713,6 +752,30 @@ pub fn group_filter(group: &TypeGroup) -> String {
 mod tests {
     use super::*;
     use crate::entries::entry;
+
+    /// A recording has a name of TypeScript's, and is larger than any source.
+    #[test]
+    fn a_large_file_named_as_typescript_is_a_video() {
+        for name in ["show.ts", "SHOW.TS", "00001.mts"] {
+            let of = |size| FileEntry { size, ..entry(name) };
+            assert_eq!(preview_kind(&of(2 << 20)), Some(PreviewKind::Text), "{name}");
+            assert!(!is_video_entry(&of(2 << 20)), "{name}");
+            assert_eq!(preview_kind(&of(300 << 20)), Some(PreviewKind::Video), "{name}");
+            assert!(is_video_entry(&of(300 << 20)), "{name}");
+        }
+        assert!(is_video("ts", 300 << 20) && !is_video("ts", 2 << 20));
+        let recording = FileEntry {
+            size: 300 << 20,
+            ..entry("show.ts")
+        };
+        assert_eq!(type_label(&recording), "TS video");
+        // Nothing else is told by its size.
+        let source = FileEntry {
+            size: 300 << 20,
+            ..entry("dump.sql")
+        };
+        assert_eq!(preview_kind(&source), Some(PreviewKind::Text));
+    }
 
     // Type groups
     #[test]
@@ -836,6 +899,7 @@ mod tests {
     fn preview_kind_by_type() {
         for picture in [
             "a.png", "a.tif", "a.jfif", "a.dib", "a.ppm", "a.svgz", "a.heic", "a.nef", "a.psd", "a.PSB", "a.eps",
+            "a.cur", "a.ANI",
         ] {
             assert_eq!(preview_kind(&entry(picture)), Some(PreviewKind::Image), "{picture}");
         }
@@ -850,6 +914,7 @@ mod tests {
         }
         // TypeScript, not a camcorder's video.
         assert_eq!(preview_kind(&entry("a.ts")), Some(PreviewKind::Text));
+        assert_eq!(preview_kind(&entry("a.tp")), Some(PreviewKind::Video));
         for sound in ["a.mp3", "a.wma", "a.aiff", "a.m4b", "a.ape"] {
             assert_eq!(preview_kind(&entry(sound)), Some(PreviewKind::Audio), "{sound}");
         }
@@ -920,6 +985,7 @@ mod tests {
         assert!(is_video_entry(&entry("a.mkv")));
         assert!(!is_video_entry(&entry("a.png")));
         assert!(!is_video_entry(&entry("clips.mp4/")));
+        assert!(is_video("mkv", 0) && !is_video("png", 0) && !is_video("", 0));
     }
 
     #[test]
@@ -934,6 +1000,28 @@ mod tests {
         assert!(!has_own_icon(&entry("exe")));
         let in_rows = ["a.png", "a.mp4", "a.exe", "a.lnk", "a.mp3", "a.png/"].map(|name| has_row_picture(&entry(name)));
         assert_eq!(in_rows, [true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_name_and_a_size_have_the_group_that_their_file_has() {
+        for name in [
+            "a.png",
+            "A.MP4",
+            "setup.exe",
+            "Makefile",
+            "noext",
+            ".gitignore",
+            "a.tar.gz",
+            "a.ts",
+        ] {
+            for bytes in [100, 20 << 20] {
+                let mut file = entry(name);
+                file.size = bytes;
+                assert_eq!(group_of_name(name, bytes), type_group(&file), "{name}, {bytes} bytes");
+            }
+        }
+        assert_eq!(group_of_name("a.ts", 20 << 20), &TYPE_GROUPS.video);
+        assert_eq!(group_of_name("a.ts", 100), &TYPE_GROUPS.code);
     }
 
     #[test]

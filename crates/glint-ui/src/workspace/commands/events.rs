@@ -206,7 +206,7 @@ impl Workspace {
             FileListEvent::OpenInFileExplorer { folder } => {
                 crate::platform::launch::hand_to_explorer(&[folder.os_text()]);
             }
-            FileListEvent::ShowProperties { path } => menus::show_properties(vec![path.clone()], window, cx),
+            FileListEvent::ShowProperties { path } => menus::show_windows_properties(vec![path.clone()], window, cx),
             FileListEvent::SignInToShare { path } => dialogs::remote::sign_in_to_share(window, cx, path),
             FileListEvent::WakeServer { path } => Self::wake_server(path, window, cx),
             FileListEvent::ContextMenu { target, at, shift } => self.menus.update(cx, |menus, cx| {
@@ -254,8 +254,8 @@ impl Workspace {
             FileGridEvent::ContextMenu { path, position, shift } => self.menus.update(cx, |menus, cx| {
                 menus.open_list_menu(pane, Some(path), Some(*position), *shift, window, cx);
             }),
-            FileGridEvent::BackgroundContextMenu { position } => self.menus.update(cx, |menus, cx| {
-                menus.open_background_menu(pane, Some(*position), window, cx);
+            FileGridEvent::BackgroundContextMenu { position, shift } => self.menus.update(cx, |menus, cx| {
+                menus.open_background_menu(pane, Some(*position), *shift, window, cx);
             }),
             FileGridEvent::DragStart { paths, from_archive } => {
                 let Some(grid) = self.views(pane).map(|views| views.grid.clone()) else {
@@ -308,9 +308,8 @@ impl Workspace {
                 // The compare dialog holds its two sides as text.
                 dialogs::compare_files::open(window, cx, into_text(left), into_text(right));
             }
-            LegoAction::PackArchive { files, target_archive } => {
-                Self::explorer(cx, |e, cx| e.add_to_archive(files, target_archive, cx).detach());
-            }
+            // The list and the grid add the files themselves, as only the drop tells whether they are moved.
+            LegoAction::PackArchive { .. } => {}
             LegoAction::OpenIn { files, program } => {
                 let failed = t!("Couldn't open it in {name}", name = isolate(program_name(&program)));
                 notices::report(failed, glint_core::shell::drop_on(program, files), window, cx);

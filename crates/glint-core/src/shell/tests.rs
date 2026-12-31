@@ -273,6 +273,32 @@ fn a_photo_is_copied_the_way_up_it_is_shown() {
     assert_eq!(shown.bgra, [0, 0, 255, 255, 255, 0, 0, 255], "red is above blue");
 }
 
+/// Windows' codec for it comes with extensions that not every PC has, and gets 10 bits and what is see-through wrong.
+#[test]
+fn an_avif_is_read_in_its_own_colors_with_windows_codec_and_without_it() {
+    use crate::avif::testing::{QUARTERS, SEE_THROUGH, TEN_BITS, quarters};
+    let folder = crate::testing::Scratch::new("decoded-avif");
+    for (name, file) in [
+        ("photo.avif", QUARTERS),
+        ("ten bits.avif", TEN_BITS),
+        ("ten bits.jpg", TEN_BITS),
+    ] {
+        let path = folder.path().join(name);
+        std::fs::write(&path, file).unwrap();
+        assert_eq!(decoded_size(&path).unwrap(), (48, 32), "{name}");
+        let Decoded { own, pixels } = decoded(&path).unwrap();
+        assert_eq!((own, pixels.width, pixels.height), ((48, 32), 48, 32), "{name}");
+        assert_eq!(quarters(&pixels, 2), "rgby", "{name}");
+    }
+    let half = folder.path().join("half.avif");
+    std::fs::write(&half, SEE_THROUGH).unwrap();
+    let pixels = decoded(&half).unwrap().pixels;
+    assert_eq!([pixels.bgra[3], pixels.bgra[47 * 4 + 3]], [255, 0]);
+    let cut = folder.path().join("cut.avif");
+    std::fs::write(&cut, &QUARTERS[..200]).unwrap();
+    assert!(decoded(&cut).is_err());
+}
+
 /// The sweep of extracted copies deletes by the answer, so a clipboard it can't read may not pass for an empty one.
 #[test]
 fn a_busy_clipboard_is_not_taken_for_an_empty_one() {
@@ -308,10 +334,21 @@ fn the_clipboards_kind_is_what_a_paste_would_make_a_file_of() {
     assert!(copied_hash(md5).is_some());
     assert_eq!(kind(&[], Some(md5)), Clip::Text(copied_hash(md5)));
     assert_eq!(kind(&[], Some("\"C:\\a b\"\r\n")), Clip::Path("C:\\a b".into()));
-    assert_eq!(
-        kind(&[], Some(r"This PC\Pixel 8\DCIM")),
-        Clip::Path(r"This PC\Pixel 8\DCIM".into())
-    );
+}
+
+/// Of a phone: from File Explorer's address box, by its Copy as path, and from Glint.
+#[test]
+fn a_copied_path_of_something_on_a_phone_is_a_path() {
+    use glint_model::aware::Clip;
+    let kind = |text: &str| imp::clipboard::kind_of(|_| false, Some(text));
+    for path in [
+        r"This PC\Pixel 8\DCIM",
+        r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#1a2b#{6ac27878-a6fa-4155-ba85-f98f491d4f33}\SID-{10001}",
+        r"shell:Devices\Pixel 8\DCIM",
+    ] {
+        assert_eq!(kind(&format!("\"{path}\"\r\n")), Clip::Path(path.into()));
+    }
+    assert_eq!(kind("this and/or that"), Clip::Text(None));
 }
 
 /// A cloud file whose attributes can't be read fails with Windows' error as the cause, under its exact path, a name

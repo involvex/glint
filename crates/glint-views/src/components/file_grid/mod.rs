@@ -30,6 +30,7 @@ pub use folder_picture::FolderPicture;
 #[cfg(test)]
 pub(crate) use folder_picture::labeled_in;
 pub(crate) use folder_picture::{SmallFolders, folder_at, given_icon, label_read, labeled_folder, open_folder};
+pub(crate) use header::media_sorts_named;
 pub(crate) use tile::faded;
 
 #[cfg(test)]
@@ -37,6 +38,7 @@ mod tests;
 
 use crate::actions::{GridLarger, GridReset, GridSmaller, OpenInNewTab, OpenItem, QuickLook, SelectAll, ShowItemMenu};
 use crate::components::autoscroll::{self, Autoscroll, Autoscrolls};
+use crate::components::dragged_mark::{self, Onto};
 use crate::components::file_list::calm::{self, Eased};
 use crate::components::file_list::lego;
 use crate::components::file_list::name_click::NameClick;
@@ -92,8 +94,9 @@ pub enum FileGridEvent {
         position: Point<Pixels>,
         shift: bool,
     },
-    /// A right-click on the empty part, or the menu key with no tile focused: the folder's own menu.
-    BackgroundContextMenu { position: Point<Pixels> },
+    /// A right-click on the empty part, or the menu key with no tile focused: the folder's own menu. `shift` was held for
+    /// the right-click: Windows' own at once.
+    BackgroundContextMenu { position: Point<Pixels>, shift: bool },
     /// A press on a tile moved far enough to be a drag: drag these out of the window (or into the other pane).
     /// `from_archive` says they are inside an archive and must be extracted first, and dragged as copies.
     DragStart { paths: Vec<PathBuf>, from_archive: bool },
@@ -102,7 +105,8 @@ pub enum FileGridEvent {
     ZoomOut { anchor: Option<crate::stage::Anchor> },
     /// The zoom has nowhere to go: the tiles are at their biggest. The pane's stage gives a little, to say so.
     Limit { inward: bool },
-    /// Contextual file-on-file drop ("File Lego") was dropped onto a target file tile.
+    /// Contextual file-on-file drop ("File Lego") was dropped onto a target file tile. Never one for an archive, which has
+    /// its files already.
     FileLego(glint_model::file_lego::LegoAction),
 }
 
@@ -218,6 +222,8 @@ struct SortScope {
     in_search: bool,
     /// The folder is inside an archive.
     in_archive: bool,
+    /// What is taken up on the disk is said here.
+    on_disk: bool,
 }
 
 /// The special place a tab is on, if it is one.
@@ -348,6 +354,8 @@ pub struct FileGrid {
     dragging: Option<Arc<HashSet<PathBuf>>>,
     /// What a drop at the pointer would go into, while files are dragged over the grid.
     drop_over: Option<DropOver>,
+    /// What a label or a tag held over the tiles would be put on.
+    onto: Option<((), Onto)>,
     /// File-on-file dwell state while dragging over a non-folder tile.
     lego_hover: Option<lego::Hover>,
     /// What the files held over it do.
@@ -374,6 +382,8 @@ pub struct FileGrid {
     /// the first frame is laid out before the window has its size, where every key may fit).
     sort_bar: ScrollHandle,
     sort_bar_shows: Option<(SortKey, Pixels)>,
+    /// The sorts of pictures and videos that the bar has, and the rows they are for ([`Rows::id`]).
+    media_sorts: Option<(u64, &'static [SortKey])>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -457,6 +467,7 @@ impl FileGrid {
             autoscroll: None,
             dragging: None,
             drop_over: None,
+            onto: None,
             lego_hover: None,
             held: HeldFiles::default(),
             wheel: crate::stage::Notches::default(),
@@ -469,6 +480,7 @@ impl FileGrid {
             room: None,
             sort_bar: ScrollHandle::new(),
             sort_bar_shows: None,
+            media_sorts: None,
             _subscriptions: subscriptions,
         };
         grid.follow(window, cx);
@@ -749,6 +761,8 @@ struct PaneView {
     names: bool,
     flashed: Arc<HashSet<PathBuf>>,
     cut: Arc<HashSet<PathBuf>>,
+    /// The names Do the rest offers the tab's items.
+    rest: Option<Arc<explorer::Rest>>,
     /// Where the tab was scrolled to when it was last left.
     saved: f32,
     sizes: Option<Arc<HashMap<String, u64>>>,
@@ -831,8 +845,8 @@ impl FileGrid {
         let Some(mut pane) = self.pane_view(cx) else {
             return div().size_full().into_any_element();
         };
-        if let Some(empty::Empty::Recent { off }) = &mut pane.empty {
-            *off = crate::components::file_list::asks::recent_is_off(cx);
+        if let Some(empty::Empty::Recent { from }) = &mut pane.empty {
+            *from = crate::components::file_list::asks::recent_from(cx);
         }
         let mut measured = self.measure(&pane, wide, window, cx);
         self.settle_tiles(&pane, &measured, window, cx);
@@ -860,7 +874,7 @@ impl FileGrid {
                     )
                 });
         let is_headed = !state::settings(cx).hides.column_heads;
-        let header = is_headed.then(|| self.header(sort, scope, cx).into_any_element());
+        let header = is_headed.then(|| self.header(sort, scope, &pane.rows, cx).into_any_element());
         let frame = self.frame(pane, &measured, drop_over.as_ref(), window, cx);
         let body = self.body(&frame, empty, &measured, sort.key, window, cx);
         let body = col()
@@ -874,8 +888,7 @@ impl FileGrid {
             });
 
         // It has the keyboard: with a role, a screen reader hears of the tile that the arrows are on.
-        col()
-            .id(("file-grid-pane", self.pane))
+        dragged_mark::takes(col().id(("file-grid-pane", self.pane)), (), cx)
             .role(Role::Group)
             .aria_label(scope.name())
             .relative()

@@ -604,6 +604,7 @@ fn three_quick_clicks_open_a_file_once_and_so_do_three_on_a_line_found_in_it(cx:
     ui.visual
         .update(|_, cx| state::update(cx, |s| s.editor_path = "C:\\Code\\code.exe".into()));
     let line = testing::by_id(&mut ui.visual, ("file-hit", 4usize)).bounds().center();
+    assert!(testing::drags_out(&mut ui.visual, line), "it is dragged as its file");
     quick_presses(&mut ui, line, 3, Modifiers::none());
     assert_eq!(disk.opened().len(), 1);
 
@@ -706,14 +707,34 @@ fn the_context_menu_is_asked_for_with_the_item_selected(cx: &mut TestAppContext)
         "{events:?}"
     );
     // On the empty part of the list: the folder's menu, nothing selected.
-    ui.visual.update(|window, cx| {
-        window.right_click("file-list-area", cx);
-    });
+    let area = ui
+        .visual
+        .update(|window, cx| {
+            window.right_click("file-list-area", cx);
+            window.find("file-list-area").bounds()
+        })
+        .center();
     ui.frame();
     assert_eq!(ui.selected(), Vec::<String>::new());
     assert!(matches!(
         ui.events().last(),
-        Some(FileListEvent::ContextMenu { target: None, .. })
+        Some(FileListEvent::ContextMenu {
+            target: None,
+            shift: false,
+            ..
+        })
+    ));
+    // With Shift it says so, as on an item.
+    ui.visual.simulate_mouse_down(area, MouseButton::Right, shift());
+    ui.visual.simulate_mouse_up(area, MouseButton::Right, shift());
+    ui.frame();
+    assert!(matches!(
+        ui.events().last(),
+        Some(FileListEvent::ContextMenu {
+            target: None,
+            shift: true,
+            ..
+        })
     ));
 }
 
@@ -2029,6 +2050,12 @@ fn the_headers_menu_chooses_columns_group_by_and_what_to_sort_by(cx: &mut TestAp
     ui.header_menu(&["Sort by", "Type"]);
     let sort = ui.explorer.read_with(&ui.visual, |e, _| e.active_tab().map(|t| t.sort));
     assert_eq!(sort.map(|s| (s.key, s.desc)), Some((SortKey::Type, false)));
+    // One side of the pictures has no column of its own: the one of both shows (#152).
+    ui.header_menu(&["Sort by", "Width"]);
+    let sort = ui.explorer.read_with(&ui.visual, |e, _| e.active_tab().map(|t| t.sort));
+    assert_eq!(sort.map(|s| (s.key, s.desc)), Some((SortKey::Width, true)));
+    let columns = vec![ColumnId::Modified, ColumnId::Type, ColumnId::Dimensions, ColumnId::Size];
+    assert_eq!(ui.events().last(), Some(&FileListEvent::SetColumns { columns }));
     // Under what to sort by: where the folders are.
     ui.header_menu(&["Sort by", "Files first"]);
     let place = ui
@@ -3094,11 +3121,14 @@ mod added;
 mod facts;
 mod find_states;
 mod held;
+mod into_archive;
 mod marks;
 mod name_click;
 mod name_line;
+mod on_disk;
 mod open_in;
 mod rename_ideas;
+mod rest;
 mod sweep;
 mod titles;
 mod whereabouts;
@@ -4211,7 +4241,7 @@ fn file_lego_dwell_fills_a_ring_then_arms_with_the_cue_and_names_what_it_fills(c
         Some((PathBuf::from(r"C:\pack\bundle.zip"), words.to_string()))
     );
     assert!(
-        matches!(&answers.get(), Answer::Accept(u) if u.copy == words),
+        matches!(&answers.get(), Answer::Accept(u) if u.copy == "Add to %1" && u.name == "bundle.zip"),
         "{:?}",
         answers.get()
     );

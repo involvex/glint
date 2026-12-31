@@ -1,11 +1,17 @@
 //! The cells that say what an item's marks are: its label, tags and comment, and what a screen reader hears of them.
 
 use super::{
-    AnyElement, FileEntry, Hsla, IconName, InteractiveElement as _, IntoElement, Label, Logical as _, Marks,
+    AnyElement, App, FileEntry, Hsla, IconName, InteractiveElement as _, IntoElement, Label, Logical as _, Marks,
     MediaCells, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledText, TestSupportExt as _, Tokens, comment_brief, div, icon, isolate, label_color, nearest_f32,
-    push_type_label, rems, row_start, shown, space, t, tag_color, text_cell, theme, tooltip_if_cut, tooltip_under,
+    push_type_label, rems, row_start, shown, space, t, text_cell, theme, tooltip_if_cut, tooltip_under,
 };
+use crate::actions;
+use crate::components::keyed::keyed;
+use crate::components::mark_sign::mark_sign;
+use crate::dialogs::tags::tag_sign;
+use crate::kit::forward_icon;
+use std::sync::Arc;
 
 /// "Document, 12 KB, Today 9:31 PM": what a row says besides its name, for a screen reader: its kind, size and date,
 /// then what its file says of itself, in the columns of that (a screen reader hears them as the cells are drawn).
@@ -43,6 +49,7 @@ pub(in crate::components::file_list) fn describe_marked(
         media.taken.as_str(),
         media.dimensions.as_str(),
         media.duration.as_str(),
+        media.frame_rate.as_str(),
         media.artist.as_str(),
         media.album.as_str(),
         label.as_deref().unwrap_or_default(),
@@ -102,7 +109,7 @@ pub(in crate::components::file_list) fn first_line(comment: &str) -> &str {
 /// `MOST_CHIPS`). The width of a chip is estimated from its characters: text is not measured on the UI thread
 /// for every row.
 pub(in crate::components::file_list) fn chips_fit(tags: &[String], width: f32, rem: f32) -> usize {
-    // A chip: its dot, the gap after it and its letters; the gap between chips; what "+N" takes.
+    // A chip: its sign, the gap after it and its letters; the gap between chips; what "+N" takes.
     const BETWEEN: f32 = 0.375;
     const MORE: f32 = 1.75;
     let chip = |tag: &String| 1. + 0.45 * nearest_f32(tag.chars().count());
@@ -144,8 +151,30 @@ pub(super) fn note_mark(i: usize, comment: SharedString, t: &Tokens) -> impl Int
         .test_support()
 }
 
-/// The Label column: a pill with the label's name on its wash, a dot of its color at its start; empty for none.
-pub(super) fn label_cell(i: usize, width: Pixels, marked: Option<&RowMarks>, t: &Tokens) -> AnyElement {
+/// The name Do the rest offers an item, after the name it has: an arrow the way the text runs, then the name in the
+/// accent color. The name it has gives way first, as this one is the one to look at.
+pub(super) fn ghost_name(i: usize, name: &Arc<str>, t: &Tokens) -> impl IntoElement {
+    let name = SharedString::from(name.clone());
+    row_start()
+        .id(("file-list-rest", i))
+        .role(Role::Note)
+        // For translators: said of a file whose new name is offered and shown after its name. {name} is that name.
+        .aria_label(t!("New name: {name}", name = name.clone()))
+        .min_w_0()
+        .flex_shrink(0.25)
+        .gap(space(1.5))
+        .text_color(t.primary)
+        .child(icon(forward_icon()).size(rems(0.75)).text_color(t.muted_foreground))
+        .child(div().min_w_0().truncate().child(isolate(name)))
+        .tooltip(|window, cx| {
+            let how = keyed("Rename the rest the same way ({0})", &[&actions::DoTheRest]);
+            tooltip_under(how, window, cx)
+        })
+        .test_support()
+}
+
+/// The Label column: a pill with the label's name on its wash, its sign at the start; empty for none.
+pub(super) fn label_cell(i: usize, width: Pixels, marked: Option<&RowMarks>, t: &Tokens, cx: &App) -> AnyElement {
     let Some(label) = marked.and_then(|marked| marked.label.as_ref()) else {
         return text_cell(width, String::new(), false, t);
     };
@@ -170,12 +199,8 @@ pub(super) fn label_cell(i: usize, width: Pixels, marked: Option<&RowMarks>, t: 
                 .bg(label.wash)
                 .text_color(t.foreground)
                 .child(
-                    div()
+                    mark_sign(label.tone, space(2.), cx)
                         .id(("file-list-label-dot", i))
-                        .flex_none()
-                        .size(rems(0.5))
-                        .rounded_full()
-                        .bg(label.tone)
                         .test_support(),
                 )
                 .child(div().min_w_0().truncate().child(isolate(name)))
@@ -185,9 +210,16 @@ pub(super) fn label_cell(i: usize, width: Pixels, marked: Option<&RowMarks>, t: 
         .into_any_element()
 }
 
-/// The Tags column: a chip for each tag (its dot in `tag_color`, its name) as many as fit, then "+N"; all of them
+/// The Tags column: a chip for each tag (its sign in `tag_color`, its name) as many as fit, then "+N"; all of them
 /// in the tooltip.
-pub(super) fn tags_cell(i: usize, width: Pixels, marked: Option<&RowMarks>, rem: f32, t: &Tokens) -> AnyElement {
+pub(super) fn tags_cell(
+    i: usize,
+    width: Pixels,
+    marked: Option<&RowMarks>,
+    rem: f32,
+    t: &Tokens,
+    cx: &App,
+) -> AnyElement {
     let Some(marked) = marked.filter(|marked| !marked.tags.is_empty()) else {
         return text_cell(width, String::new(), false, t);
     };
@@ -213,15 +245,7 @@ pub(super) fn tags_cell(i: usize, width: Pixels, marked: Option<&RowMarks>, rem:
                 .items_center()
                 .min_w_0()
                 .gap(space(1.))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(space(2.))
-                        .rounded_full()
-                        .bg(tag_color(tag))
-                        .border_1()
-                        .border_color(t.background),
-                )
+                .child(tag_sign(tag, t.background, cx))
                 .child(div().min_w_0().truncate().child(isolate(tag.clone())))
                 .test_support()
         }))

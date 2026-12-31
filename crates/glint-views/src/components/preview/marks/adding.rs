@@ -3,6 +3,7 @@
 //! what is typed once something is ([#49](https://github.com/shadijhade/glint/issues/49)).
 
 use super::marks_id;
+use crate::components::mark_sign::mark_sign;
 use crate::components::preview::cover::Cover;
 use crate::components::suggestion_list::{self, Place, suggestion};
 use crate::dialogs::tags::suggest::{MOST_SUGGESTED, Suggesting, step};
@@ -70,7 +71,7 @@ impl EventEmitter<Add> for AddTag {}
 
 impl AddTag {
     pub(super) fn new(prefix: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Add a tag")));
+        let input = cx.new(|cx| text_box(|| t!("Add a tag"), window, cx));
         let heard = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Focus => this.look_for_tags(window, cx),
             InputEvent::Change => this.typed(window, cx),
@@ -306,7 +307,7 @@ impl AddTag {
             .test_support()
             .h(space(ROW))
             .on_click(cx.listener(move |this, _, window, cx| this.add(vec![chosen.clone()], window, cx)))
-            .child(div().flex_none().size(space(2.)).rounded_full().bg(tag_color(tag)))
+            .child(mark_sign(tag_color(tag), space(2.), cx))
             .child(one_line((marks_id(&self.prefix, "suggestion-name"), at), isolate(name)))
             .into_any_element()
     }

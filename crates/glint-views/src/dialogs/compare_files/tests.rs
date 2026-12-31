@@ -13,7 +13,7 @@ use super::dialog::{CompareDialog, View, open_with};
 use super::pictures::{PictureMode, PicturesPane, bmp_of, decode, is_sequence, pixel_diff, same_pixels};
 use super::text::{TextModel, TextPane};
 use crate::kit::prelude::*;
-use crate::testing::pictures::{gif, gzip, of_every_kind, webp};
+use crate::testing::pictures::{AVIF, gif, gzip, of_every_kind, webp};
 use crate::testing::{self, Scratch, has, role_of, settle, window};
 use glint_core::filediff::{self, CompareOptions, IgnoreWhitespace, TextCompare, TextEngine};
 use glint_model::cut::Cut;
@@ -1314,6 +1314,27 @@ fn two_pictures_open_in_the_pictures_view_and_the_pixel_diff_counts_what_differs
     );
 }
 
+/// A screen reader is told of each side that has no picture, though both say the same.
+#[gpui_kit::test]
+fn both_sides_say_why_they_show_no_picture(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let dir = Scratch::new("compare-no-pictures");
+    let mut visual = window(cx);
+    let [left, right] = ["a.bmp", "b.bmp"].map(|name| {
+        let path = dir.join(name);
+        std::fs::write(&path, "no picture").expect("the file is written");
+        Side::new(path.to_string_lossy())
+    });
+    open_fake(&mut visual, &Fake::with(&[]), left, right);
+    testing::heard(&mut visual);
+    settle(&mut visual, "both reasons", |cx| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find_all_by_role(Role::Alert).len() == 2
+        })
+    });
+}
+
 /// The pictures view on two pictures of 8 x 4 pixels, `first` and `second` their colors.
 fn two_pictures(cx: &mut VisualTestContext, dir: &Path, first: [u8; 4], second: [u8; 4]) -> Entity<PicturesPane> {
     let sides = [("first.bmp", first), ("second.bmp", second)].map(|(name, bgra)| write_bmp(dir, name, 8, 4, bgra));
@@ -1596,6 +1617,16 @@ fn a_photo_for_windows_codecs_is_decoded_by_them() {
     let misnamed = decoded("photo.heic", &kinds["png"]).expect("a PNG by its first bytes");
     assert_eq!(misnamed.size(0).map(|side| side.0), size(6, 4));
     assert!(decoded("broken.heic", b"no photo").is_none());
+}
+
+/// An AVIF needs no codec, and some that were saved from the web have another picture's name.
+#[test]
+fn an_avif_is_decoded_whatever_its_name_says() {
+    for name in ["photo.avif", "photo.jpg", "photo.webp"] {
+        let image = decoded(name, AVIF).unwrap_or_else(|| panic!("{name} decodes"));
+        assert_eq!(image.size(0).map(|side| side.0), size(48, 32), "{name}");
+    }
+    assert!(decoded("cut.jpg", &AVIF[..200]).is_none());
 }
 
 #[test]

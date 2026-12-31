@@ -2,20 +2,23 @@
 
 use super::rows::{self, Glyph, Label, LabelRow, Line, Place, Row, Why};
 use super::{Shift, Sidebar, TREE_INDENT, TREE_STEP, TREE_TEXT, drop, ring, row_pad, shown_here};
+use crate::components::dragged_mark::{self, DraggedMark};
 use crate::components::file_grid::{given_icon, labeled_folder};
 use crate::components::held_files::spring_bar;
+use crate::components::mark_sign::mark_sign;
+use crate::components::shortened::Shortened;
 use crate::components::slim::{self, Along, Slim};
 use crate::components::this_pc;
 use crate::dialogs::tags;
 use crate::kit::prelude::*;
-use crate::kit::{isolate_name, spoken};
-use crate::{t, theme};
+use crate::kit::{isolate_name, ltr_unit, spoken};
+use crate::{state, t, theme};
 use glint_model::format::{format_size, plural};
 use glint_model::location::Location;
 use glint_model::sidebar::SidebarSection;
 use theme::{Region, Tokens, region};
 
-/// How wide and high the place of a label's dot is (`space`).
+/// How wide and high the place of a label's sign is (`space`).
 const DOT: f32 = 5.;
 
 /// The room over a section's title: the one at the rail's top has less than one between two sections.
@@ -211,8 +214,16 @@ impl Sidebar {
             Row::Folder(f) => self.draw_folder(ix, f, &t, look, cx),
             Row::Note { depth, reason } => Self::draw_note(ix, *depth, reason, look.slim, &t, cx),
             Row::Search(s) => Self::draw_search(ix, s, &t, look, cx),
-            Row::Label(label) => Self::draw_label(ix, label, &t, focused, cx),
-            Row::Tag(tag) => Self::draw_tag(ix, tag, &t, focused, cx),
+            Row::Label(label) => {
+                let mark = DraggedMark::label(&label.name, label.color);
+                let dot = Self::draw_label(ix, label, &t, focused, cx);
+                self.marks_files(dot, (ix, mark), look, cx).into_any_element()
+            }
+            Row::Tag(tag) => {
+                let mark = DraggedMark::tag(&tag.name);
+                let chip = Self::draw_tag(ix, tag, &t, focused, cx);
+                self.marks_files(chip, (ix, mark), look, cx).into_any_element()
+            }
             Row::AddConnection => Self::draw_add(ix, &t, look, cx),
             Row::Workspaces | Row::Foot(_) => div().into_any_element(),
             Row::Edit(edit) => self.draw_edit(ix, edit, &t, look, cx),
@@ -578,7 +589,7 @@ impl Sidebar {
         emblem(mark, across, tone, active || nearly, cx)
     }
 
-    /// A place's name, how much room a drive has left, and the bar of it.
+    /// A place's name, how much room a drive has left, and the bar of it. For the Recycle Bin, how much is in it.
     fn place_text(&self, p: &Place, label: &SharedString, t: &Tokens, cx: &App) -> Div {
         // A drive whose size isn't known this moment (a refresh in between) keeps the bar's place as an empty
         // track, so the row doesn't shrink and grow back.
@@ -591,24 +602,26 @@ impl Sidebar {
             .capacity
             .and_then(|(total, free)| capacity_bar(total, free, space(1.), CapacityTone::Quiet, cx))
             .or_else(|| holds_place.then(|| div().h(space(1.)).w_full().rounded_full().bg(t.pressed)));
-        // A drive says how much room it has left at the end of its line, where the rail is wide enough for its
-        // name too (one that can be ejected keeps that end for its button).
-        let free = p
-            .capacity
-            .filter(|_| self.frame.roomy && p.eject.is_none() && matches!(p.glyph, Glyph::Drive(_)))
-            .map(|(_, free)| {
-                div()
-                    .flex_none()
-                    .text_size(theme::size::XS)
-                    .text_color(t.muted_foreground)
-                    .child(t!("{size} free", size = format_size(free)))
-            });
         let name = Self::place_name(label, p.tile);
-        col()
-            .flex_1()
-            .min_w_0()
-            .child(row_start().items_center().gap(space(2.)).child(name).children(free))
-            .children(bar.map(|b| div().mt(space(0.75)).child(b)))
+        let quiet = div().text_size(theme::size::XS).text_color(t.muted_foreground);
+        let line = row_start().items_center().gap(space(2.));
+        let line = match (&p.glyph, p.capacity, self.bin.held) {
+            // A drive says how much room it has left at the end of its line, where the rail is wide enough for its
+            // name too (one that can be ejected keeps that end for its button).
+            (Glyph::Drive(_), Some((_, free)), _) if self.frame.roomy && p.eject.is_none() => line
+                .child(name)
+                .child(quiet.flex_none().child(t!("{size} free", size = format_size(free)))),
+            // Where the whole name leaves too little room for all of the size, that isn't there.
+            (Glyph::RecycleBin, _, Some(held)) if held.bytes > 0 => {
+                let size = ltr_unit(format_size(held.bytes));
+                let size = Shortened::new(size, |_, _, _| Some(SharedString::default()));
+                line.child(name.flex_auto().flex_shrink_0().max_w_full())
+                    .child(quiet.min_w_0().truncate().child(size))
+            }
+            _ => line.child(name),
+        };
+        let bar = bar.map(|bar| div().mt(space(0.75)).child(bar));
+        col().flex_1().min_w_0().child(line).children(bar)
     }
 
     /// A place's name, as wide as there is room. A tile's of two words or more ("Zuletzt verwendet", "مقاطع الفيديو")
@@ -1021,9 +1034,42 @@ impl Sidebar {
         )
     }
 
-    /// A label: its dot, in the line of them after their title. Its name and how many items have it are its tooltip
+    /// Has `sign`, which draws the label or the tag of row `ix`, take files, which get that mark, and be what it is dragged
+    /// by onto files. Only while the settings have that on, and not beside a program's dialog.
+    pub(super) fn marks_files<E: StatefulInteractiveElement + Styled + FluentBuilder>(
+        &self,
+        sign: E,
+        (ix, mark): (usize, DraggedMark),
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> E {
+        if !state::settings(cx).marks.drag || self.offer.is_some() {
+            return sign;
+        }
+        let tone = mark.tone();
+        let lit = tone.opacity(0.25);
+        dragged_mark::drags(sign, mark)
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                move |this, event: &DragMoveEvent<ExternalPaths>, window, cx| this.drag_over(ix, event, window, cx),
+            ))
+            .on_drop::<ExternalPaths>(
+                cx.listener(move |this, files: &ExternalPaths, window, cx| this.drop_on(ix, files, window, cx)),
+            )
+            .when(look.dropping, move |sign| {
+                sign.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(lit).border_color(tone))
+            })
+            .when(look.shifted, move |sign| sign.bg(lit).border_color(tone))
+    }
+
+    /// A label: its sign, in the line of them after their title. Its name and how many items have it are its tooltip
     /// and what a screen reader says; a press finds what has it, on every drive.
-    fn draw_label(ix: usize, label: &LabelRow, t: &Tokens, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_label(
+        ix: usize,
+        label: &LabelRow,
+        t: &Tokens,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl StatefulInteractiveElement + Styled + FluentBuilder + IntoElement + use<> {
         let named = match label.count {
             Some(n) => t!("Label {name}, {n}", name = label.name.clone(), n = n),
             None => t!("Label {name}", name = label.name.clone()),
@@ -1056,13 +1102,19 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
             .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
             .tooltip(tooltip_of(label.name.clone().into(), &how_many))
-            .child(div().size(space(3.)).rounded_full().bg(theme::label_tone(label.color)));
-        Self::hop(dot, ix, label.name.clone(), cx).into_any_element()
+            .child(mark_sign(theme::label_tone(label.color), space(3.), cx));
+        Self::hop(dot, ix, label.name.clone(), cx)
     }
 
-    /// A tag: a chip with its color's dot, its name, and how many items have it where instant search says. A click
+    /// A tag: a chip with the sign in its color, its name, and how many items have it where instant search says. A click
     /// finds what has it, on every drive.
-    fn draw_tag(ix: usize, tag: &rows::Tag, t: &Tokens, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_tag(
+        ix: usize,
+        tag: &rows::Tag,
+        t: &Tokens,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl StatefulInteractiveElement + Styled + FluentBuilder + IntoElement + use<> {
         let name = SharedString::from(tag.name.clone());
         let tagged = t!("What's tagged “{tag}”", tag = tag.name.clone());
         let title: SharedString = match tag.count {
@@ -1094,13 +1146,7 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _, window, cx| this.click(ix, window, cx)))
             .on_mouse_up(MouseButton::Right, Self::menu_at(ix, cx))
             .tooltip(tooltip_of(title, ""))
-            .child(
-                div()
-                    .size(space(2.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(tags::tag_color(&tag.name)),
-            )
+            .child(mark_sign(tags::tag_color(&tag.name), space(2.), cx))
             .child(div().min_w_0().truncate().child(isolate(name)))
             .children(tag.count.map(|count| {
                 div()
@@ -1108,7 +1154,7 @@ impl Sidebar {
                     .text_color(t.muted_foreground)
                     .child(SharedString::from(count.to_string()))
             }));
-        Self::hop(chip, ix, tag.name.clone(), cx).into_any_element()
+        Self::hop(chip, ix, tag.name.clone(), cx)
     }
 
     fn draw_add(ix: usize, t: &Tokens, look: Look, cx: &mut Context<Self>) -> AnyElement {

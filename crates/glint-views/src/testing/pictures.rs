@@ -9,6 +9,9 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// An AVIF of 48 x 32 pixels, which the core reads.
+pub const AVIF: &[u8] = include_bytes!("../../../glint-core/src/avif/fixtures/quarters.avif");
+
 /// A stand-in for stet. Every drawing is 300 x 150 points, and white.
 #[derive(Default)]
 pub struct Stet {
@@ -112,6 +115,11 @@ pub fn of_every_kind(width: u32, height: u32) -> Vec<(&'static str, Vec<u8>)> {
     let written = |kind| written_of(&picture, kind);
     // An icon's pixels each have an opacity, which a JPEG's can't have.
     let with_opacity = DynamicImage::ImageRgba8(picture.to_rgba8());
+    let icon = written_of(&with_opacity, Kind::Ico);
+    // A pointer is laid out as an icon is, and says where it points where that says how many colors it has.
+    let mut pointer = icon.clone();
+    pointer[2] = 2;
+    pointer[10..14].copy_from_slice(&[3, 0, 2, 0]);
     let mut pixmap = format!("P6\n{width} {height}\n255\n").into_bytes();
     pixmap.extend_from_slice(picture.as_bytes());
     vec![
@@ -119,7 +127,8 @@ pub fn of_every_kind(width: u32, height: u32) -> Vec<(&'static str, Vec<u8>)> {
         ("jpg", written(Kind::Jpeg)),
         ("bmp", written(Kind::Bmp)),
         ("tif", written(Kind::Tiff)),
-        ("ico", written_of(&with_opacity, Kind::Ico)),
+        ("ico", icon),
+        ("cur", pointer),
         ("gif", written(Kind::Gif)),
         ("webp", written(Kind::WebP)),
         ("ppm", pixmap),

@@ -500,7 +500,7 @@ pub enum Notice {
     },
     /// `In the Recycle Bin`: restore an item to use it again.
     InRecycleBin,
-    /// `Archives are read-only`.
+    /// `Not possible in an archive`: files can only be added there, and only to a zip or a 7z.
     ReadOnly,
     /// `Shared by {server}`: only the server adds, renames and removes the folders it shares.
     SharedBy {
@@ -600,6 +600,9 @@ pub enum ExplorerEvent {
     /// Glint forgot the passwords of these archives. What a view made of one of them, or of something in it, was made with
     /// its password, and is to be made again.
     Locked(Vec<String>),
+    /// What the Recycle Bin holds may have changed: something was recycled, restored or deleted for good, the window is back
+    /// in front, or F5 was pressed in the bin.
+    BinChanged,
     /// A tab's rows (sorted, filtered, grouped) were rebuilt: a new listing, a new sort, a setting.
     RowsChanged(TabId),
     /// A tab's selection, focus or anchor changed.
@@ -616,7 +619,8 @@ pub enum ExplorerEvent {
     PrefetchReady,
     /// The drives were read again.
     DrivesChanged,
-    /// The known folders (Home, Desktop…) were found.
+    /// The known folders (Home, Desktop…) were found, or Glint speaks another language, in which they and the drives
+    /// have other names.
     KnownFoldersChanged,
     /// The set of briefly highlighted paths changed.
     FlashChanged,
@@ -666,6 +670,9 @@ pub enum ExplorerEvent {
     CutChanged,
     /// What Ctrl+Z would take back changed: [`Explorer::next_undo`](super::Explorer::next_undo).
     UndoChanged,
+    /// What Do the rest offers in a tab changed, or it offers nothing there any more:
+    /// [`Explorer::rest_of`](super::Explorer::rest_of).
+    RestChanged(TabId),
     /// A copy or move went to the copy queue: show its panel.
     QueueOpened,
     /// The New menu's kinds were read: [`Explorer::new_kinds`](super::Explorer::new_kinds).

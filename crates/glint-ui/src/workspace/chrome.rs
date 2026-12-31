@@ -6,6 +6,7 @@ mod escape;
 mod gallery;
 mod handlers;
 mod layout;
+mod paste;
 mod sheet;
 mod slim;
 mod staging;
@@ -281,6 +282,7 @@ impl Render for Workspace {
         let _span = crate::perf::span("workspace");
         parts::begin(window);
         self.cue_stages(window, cx);
+        self.follow_window_title(window, cx);
         self.follow_active_pane(cx);
         self.follow_slim(window, cx);
         // Its room changes with the window's width and with what else is in it.
@@ -337,6 +339,7 @@ impl Render for Workspace {
             Self::tool_actions(root, cx)
         };
         let root = Self::escape_fallback(root, cx);
+        let root = Self::paste_fallback(root, cx);
         let root = self.trial_keys(root, cx);
         root.child(self.bar(window, cx))
             // Under tabs in the bar, the address and what else is over all of the window.

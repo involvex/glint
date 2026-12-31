@@ -13,13 +13,14 @@ use glint_model::marks::Label;
 use glint_model::rank::Visit;
 use glint_model::shortcuts::Shortcuts;
 use glint_model::store::{
-    Accent, AppSettings, AppState, Backdrop, CleanupSettings, CloudSettings, ColumnWidths, CompareSettings,
-    FileOpSettings, FolderSettings, FolderView, FontSize, ForGoodSettings, GridSettings, HiddenSettings, HistoryItem,
-    InterfaceSize, ListSettings, MatchOptions, Mode, NamingSettings, OrderedMap, PanesSettings, PinnedSettings,
-    PreviewPlace, PreviewSettings, QuickLookSettings, RailSettings, RemoteConnection, SavedSearch, SearchOptions,
-    Session, SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings, StatusSettings, StripSettings,
-    TabScroll, TabSettings, TextSearchSettings, TextWeight, Theme, ThisPcSettings, TitleBarSettings, TransferSettings,
-    TraySettings, TreeSettings, ViewMode, WindowsIcons, Workspace, parse_persisted, persisted_json,
+    Accent, AppSettings, AppState, ArchiveSettings, Backdrop, CleanupSettings, CloudSettings, ColumnWidths,
+    CompareSettings, FileOpSettings, FolderSettings, FolderView, FontSize, ForGoodSettings, GridSettings,
+    HiddenSettings, HistoryItem, InterfaceSize, ListSettings, MarkSettings, MatchOptions, Mode, NamingSettings,
+    OrderedMap, PanesSettings, PinnedSettings, PreviewPlace, PreviewSettings, PropertiesSettings, QuickLookSettings,
+    RailSettings, RecentSettings, RemoteConnection, SavedSearch, SearchOptions, Session, SessionPane, Settings,
+    SidebarSettings, StartFolder, StartupSettings, StatusSettings, StripSettings, TabScroll, TabSettings,
+    TextSearchSettings, TextWeight, Theme, ThisPcSettings, TitleBarSettings, TransferSettings, TraySettings,
+    TreeSettings, VideoSettings, ViewMode, WindowsIcons, Workspace, parse_persisted, persisted_json,
 };
 use glint_model::{Location, Place};
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,8 @@ fn expected() -> AppState {
             ocr: true,
         },
         settings: Settings {
+            // Newer than the file.
+            language: None,
             theme: Theme::Dark,
             backdrop: Backdrop::Solid,
             accent: Accent::Windows,
@@ -199,6 +202,7 @@ fn expected() -> AppState {
                 details_open: false,
                 labels_open: false,
             },
+            marks: MarkSettings::default(),
             grid: GridSettings {
                 folder_pictures: true,
                 names: true,
@@ -209,10 +213,15 @@ fn expected() -> AppState {
                 new_archives: true,
                 slow_click: true,
             },
+            archives: ArchiveSettings::default(),
             quick_look: QuickLookSettings { plays: true },
+            // Newer than the file.
+            properties: PropertiesSettings { own_window: true },
+            videos: VideoSettings::default(),
             panes: PanesSettings::default(),
             tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
+            recent: RecentSettings { keeps: true },
             folder: FolderSettings {
                 per_folder_views: false,
                 show_readme: false,
@@ -240,7 +249,11 @@ fn expected() -> AppState {
             title_bar: TitleBarSettings::default(),
             windows_icons: WindowsIcons::default(),
             pinned: PinnedSettings::default(),
-            transfers: TransferSettings { fast: true },
+            transfers: TransferSettings {
+                fast: true,
+                own_progress: true,
+                others_progress: false,
+            },
             file_ops: FileOpSettings {
                 copy_queue: true,
                 verify_copies: false,
@@ -527,7 +540,12 @@ fn no_field_of_the_saved_state_has_its_default() {
     for name in STATE_FIELDS {
         assert_ne!(saved.get(name), default.get(name), "{name}");
     }
-    for name in keys(&default["settings"]).filter(|name| NEWER.iter().all(|(newer, _)| newer != name)) {
+    let older = |name: &&str| NEWER.iter().all(|(newer, _)| newer != name);
+    // A solid window is the default since, and what the only other one of 0.21.0 is read as.
+    for name in keys(&default["settings"])
+        .filter(older)
+        .filter(|name| *name != "backdrop")
+    {
         assert_ne!(
             saved["settings"].get(name),
             default["settings"].get(name),

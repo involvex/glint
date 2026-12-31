@@ -1,6 +1,6 @@
 //! Messages: hidden windows of this process's own, which get the messages an app defines and the bytes other programs
 //! copy to them, posting messages and jobs to such windows and sending to them, posting Enter to any window, a
-//! thread's timers, and handling a thread's messages.
+//! thread's timers, and handling a thread's messages or waiting for one.
 
 use crate::error::{CallError, Named};
 use crate::window::{Hwnd, register_class};
@@ -410,6 +410,31 @@ pub enum ThreadMessage {
     Other,
 }
 
+/// Handles the calling thread's messages, as its message loop, until one comes that was posted to the thread itself, or
+/// `within` has passed. Windows calls the thread's hooks, such as a [`ChangeHook`](crate::window::ChangeHook)'s, while
+/// this waits.
+///
+/// # Errors
+///
+/// When Windows has no timer for it.
+pub fn wait(within: Duration) -> Result<(), CallError> {
+    let _timer = ThreadTimer::start(within)?;
+    let mut message = MSG::default();
+    loop {
+        // SAFETY: `message` is a local the call writes, for the calling thread's own queue.
+        let got = unsafe { GetMessageW(&raw mut message, None, 0, 0) };
+        // GetMessageW gives 0 for WM_QUIT, and -1 for an error.
+        if got.0 <= 0 || message.hwnd.0.is_null() {
+            return Ok(());
+        }
+        // SAFETY: `message` is the message GetMessageW wrote, for a window of this thread.
+        unsafe {
+            let _ = TranslateMessage(&raw const message);
+            DispatchMessageW(&raw const message);
+        }
+    }
+}
+
 /// Handles the calling thread's messages as [`run`] does, until [`quit`] is called on the thread, and calls `each` with
 /// each message posted to the thread itself. Windows calls the thread's hooks, such as a
 /// [`FrontHook`](crate::window::FrontHook)'s, while this waits.
@@ -486,6 +511,16 @@ pub fn post_enter(window: Hwnd) -> Result<(), CallError> {
     // A key-up has a repeat count of 1, and its previous-state and transition bits set.
     // SAFETY: Windows checks the handle, and the message carries no pointers.
     unsafe { PostMessageW(Some(window.get()), WM_KEYUP, enter, LPARAM(0xC000_0001)) }.named("PostMessageW")
+}
+
+/// Posts to `window` what a press of its close button does.
+///
+/// # Errors
+///
+/// When the handle has no window, or the window's queue is full.
+pub fn post_close(window: Hwnd) -> Result<(), CallError> {
+    // SAFETY: Windows checks the handle, and the message carries no pointers.
+    unsafe { PostMessageW(Some(window.get()), WM_CLOSE, WPARAM(0), LPARAM(0)) }.named("PostMessageW")
 }
 
 /// Sends `window` what a press of its close button does, and waits until it has handled that.

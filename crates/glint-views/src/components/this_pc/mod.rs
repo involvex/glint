@@ -459,12 +459,13 @@ impl ThisPc {
         event: &DragMoveEvent<ExternalPaths>,
         cx: &mut Context<Self>,
     ) {
-        if !drops::are_over(event, cx) {
+        if !drops::are_over(event) {
             self.drop_over.leave(index, cx);
             return;
         }
         if model::drop_accepted(drops::dragged(event), dest, disc) {
-            drops::answer(cx, Answer::Accept(drops::into_folder(name, &dest.to_path_buf())));
+            let under = drops::into_folder(name, &dest.to_path_buf(), cx);
+            drops::answer(cx, Answer::Accept(under));
             self.drop_over.enter(index, cx);
         } else {
             drops::answer(cx, Answer::Refuse);

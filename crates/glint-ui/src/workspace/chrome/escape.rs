@@ -27,8 +27,7 @@ impl Fallback {
         if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() || event.is_held {
             return None;
         }
-        // A dialog, a menu (or one on its way) and a drag are over the window even when the keyboard is still in it.
-        if window.has_active_dialog(cx) || menus::showing(cx) || cx.has_active_drag() {
+        if is_covered(window, cx) {
             return None;
         }
         let searching = explorer::explorer(cx)
@@ -47,6 +46,19 @@ impl Fallback {
     }
 }
 
+/// Whether a dialog, a menu (or one on its way) or a drag is over the window, even when the keyboard is still in it.
+pub(super) fn is_covered(window: &mut Window, cx: &mut App) -> bool {
+    window.has_active_dialog(cx) || menus::showing(cx) || cx.has_active_drag()
+}
+
+/// Whether the keyboard is in the sidebar or the preview, from where Escape goes back to the files first.
+fn is_beside_the_files(window: &Window) -> bool {
+    let parts = window.context_stack();
+    parts
+        .iter()
+        .any(|part| part.contains("Sidebar") || part.contains("Preview"))
+}
+
 impl Workspace {
     /// The window's own Escape, for when every view has passed the key on.
     ///
@@ -63,10 +75,8 @@ impl Workspace {
                 // Safe in a listener, where `ShowWindow` is not: GPUI uses `ShowWindowAsync`, which only posts, so
                 // Windows sends the window nothing before this returns.
                 Some(Fallback::Minimize) if this.take_off(window, cx) || this.close_docked(window, cx) => {}
-                // From the sidebar it goes back to the files first, as from the one that opens under the pointer.
-                Some(Fallback::Minimize) if window.context_stack().iter().any(|part| part.contains("Sidebar")) => {
-                    this.focus_files(window, cx);
-                }
+                // As from the sidebar that opens under the pointer.
+                Some(Fallback::Minimize) if is_beside_the_files(window) => this.focus_files(window, cx),
                 Some(Fallback::Minimize) => window.minimize_window(),
                 None => return,
             }
@@ -79,10 +89,11 @@ impl Workspace {
 /// have minimized it, and that one would is asked of [`Fallback`].
 #[cfg(test)]
 mod tests {
-    use super::Fallback;
+    use super::{Fallback, is_beside_the_files};
     use crate::explorer;
     use crate::kit::prelude::*;
     use crate::notices::corner;
+    use crate::state;
     use crate::testing;
     use crate::workspace::Workspace;
     use crate::workspace::pane_tests::open_workspace;
@@ -198,6 +209,37 @@ mod tests {
         let files = visual.update(|window, cx| window.focused(cx));
         testing::click_label(&mut visual, "Recycle Bin");
         assert_ne!(visual.update(|window, cx| window.focused(cx)), files);
+        testing::press(&mut visual, "escape");
+        assert_eq!(visual.update(|window, cx| window.focused(cx)), files);
+        assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::Minimize));
+    }
+
+    /// What is in the preview pane takes the keyboard too: a text, a list of what is in an archive, a button.
+    #[gpui_kit::test]
+    fn escape_goes_from_the_preview_to_the_files_first(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let (mut visual, workspace) = open_workspace(cx);
+        visual.update(|window, cx| {
+            state::update(cx, |settings| settings.preview.show_preview_pane = true);
+            workspace.update(cx, |workspace, cx| workspace.focus_files(window, cx));
+            Workspace::explorer(cx, |e, cx| {
+                e.select_only(Some("C:\\Work\\notes.txt".as_ref()), cx);
+            });
+        });
+        visual.run_until_parked();
+        let files = visual.update(|window, cx| window.focused(cx));
+        let mut is_there = false;
+        for _ in 0..60 {
+            testing::press(&mut visual, "tab");
+            is_there = visual.update(|window, _| {
+                let is_in = |name| window.context_stack().iter().any(|part| part.contains(name));
+                is_beside_the_files(window) && !is_in("Sidebar")
+            });
+            if is_there {
+                break;
+            }
+        }
+        assert!(is_there, "Tab comes to the preview");
         testing::press(&mut visual, "escape");
         assert_eq!(visual.update(|window, cx| window.focused(cx)), files);
         assert_eq!(fallback(&mut visual, &pressed("escape")), Some(Fallback::Minimize));

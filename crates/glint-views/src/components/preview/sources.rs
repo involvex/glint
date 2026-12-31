@@ -42,7 +42,8 @@ pub type TextFn = Rc<dyn Fn(&Path, usize, Option<String>) -> Fut<Result<TextRead
 /// Windows' thumbnail of a picture, as core answers: the path, its date and its size.
 pub type ThumbFn = Rc<dyn Fn(&Path, i64, u64) -> Fut<Result<glint_core::thumbs::Thumbnail, ThumbnailError>>>;
 
-/// Windows' codecs, which read pictures the preview can't decode itself. Both are work for a background thread.
+/// Windows' codecs, which read pictures the preview can't decode itself. An AVIF is read by the core, and by them only
+/// when that fails. Both are work for a background thread.
 #[derive(Clone)]
 pub struct Codecs {
     /// How many pixels the picture at a path has each way.
@@ -128,8 +129,8 @@ impl Unread {
     pub fn wants_password(&self) -> bool {
         match self {
             Unread::Read(error) => error.wants_password(),
-            Unread::Copy(ArchiveError::Archive(archive::Error::Failure(failure))) => failure.wants_password(),
-            Unread::Copy(_) | Unread::Document(_) | Unread::Task(_) => false,
+            Unread::Copy(error) => error.wants_password(),
+            Unread::Document(_) | Unread::Task(_) => false,
         }
     }
 }
@@ -151,6 +152,14 @@ pub enum ArchiveError {
     Task(#[from] TaskError),
     #[error(transparent)]
     Archive(#[from] archive::Error),
+}
+
+impl ArchiveError {
+    /// The archive wants a password: none yet, or the one given doesn't open it.
+    #[must_use]
+    pub fn wants_password(&self) -> bool {
+        matches!(self, Self::Archive(archive::Error::Failure(failure)) if failure.wants_password())
+    }
 }
 
 /// Why Windows gave no thumbnail of a picture.

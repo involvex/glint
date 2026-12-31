@@ -114,6 +114,10 @@ msgid "the compressor failed"
 msgstr "kompresor napotkał błąd"
 
 #: crates/glint-core/src/archive/compress.rs
+msgid "The new archive didn't read back as it was written"
+msgstr "Nowe archiwum nie zostało odczytane tak, jak je zapisano"
+
+#: crates/glint-core/src/archive/compress.rs
 #: crates/glint-core/src/data_folder.rs
 msgid "Couldn't read “{path}”: {error}"
 msgstr "Nie można odczytać „{path}”: {error}"
@@ -713,6 +717,7 @@ msgstr "Nie udało się przywrócić ({items}): {names}."
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/copy_queue/job.rs
+#: crates/glint-views/src/components/dragged_mark.rs
 #: crates/glint-views/src/components/file_list/cells/values.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/gallery_months/mod.rs
@@ -720,11 +725,14 @@ msgstr "Nie udało się przywrócić ({items}): {names}."
 #: crates/glint-views/src/components/menus/item/submenus.rs
 #: crates/glint-views/src/components/menus/opening.rs
 #: crates/glint-views/src/components/miniature/world.rs
+#: crates/glint-views/src/components/operations/words.rs
 #: crates/glint-views/src/components/pane_head/mod.rs
 #: crates/glint-views/src/components/preview/cards.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/components/settings/instant.rs
 #: crates/glint-views/src/components/settings/labels.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
+#: crates/glint-views/src/components/sidebar/rows.rs
 #: crates/glint-views/src/components/sidebar/tag_dialogs.rs
 #: crates/glint-views/src/components/status_bar/summary.rs
 #: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
@@ -751,6 +759,7 @@ msgstr "{n} element"
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/copy_queue/job.rs
+#: crates/glint-views/src/components/dragged_mark.rs
 #: crates/glint-views/src/components/file_list/cells/values.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/gallery_months/mod.rs
@@ -758,11 +767,14 @@ msgstr "{n} element"
 #: crates/glint-views/src/components/menus/item/submenus.rs
 #: crates/glint-views/src/components/menus/opening.rs
 #: crates/glint-views/src/components/miniature/world.rs
+#: crates/glint-views/src/components/operations/words.rs
 #: crates/glint-views/src/components/pane_head/mod.rs
 #: crates/glint-views/src/components/preview/cards.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/components/settings/instant.rs
 #: crates/glint-views/src/components/settings/labels.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
+#: crates/glint-views/src/components/sidebar/rows.rs
 #: crates/glint-views/src/components/sidebar/tag_dialogs.rs
 #: crates/glint-views/src/components/status_bar/summary.rs
 #: crates/glint-views/src/dialogs/batch_rename/dialog/chrome.rs
@@ -976,11 +988,11 @@ msgstr "Nie udało się znaleźć wolnej nazwy"
 
 #: crates/glint-core/src/fsx.rs
 msgid ""
-"Archives open read-only in Glint. Copy items out of the archive to change "
+"Glint can't change what's in this archive. Copy items out of it to change "
 "them."
 msgstr ""
-"Archiwa otwierają się w Glint w trybie tylko do odczytu. Skopiuj elementy "
-"poza archiwum, aby je zmienić."
+"Glint nie może zmienić zawartości tego archiwum. Skopiuj elementy poza "
+"archiwum, aby je zmienić."
 
 #: crates/glint-core/src/fsx.rs crates/glint-views/src/notices.rs
 msgid "Shared folders are added, renamed and removed on {server} itself"
@@ -1212,6 +1224,7 @@ msgstr ""
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
@@ -1227,6 +1240,7 @@ msgstr "{n} folder"
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/lines.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
@@ -1267,6 +1281,20 @@ msgstr "Nie udało się odczytać pliku, w którym są przechowywane: {error}"
 msgid "Place"
 msgstr "Miejsce"
 
+#. how long a video or song plays, under its preview: "3:07".
+#: crates/glint-core/src/media.rs
+msgid "Length"
+msgstr "Długość"
+
+#: crates/glint-core/src/media.rs crates/glint-model/src/columns.rs
+msgid "Dimensions"
+msgstr "Wymiary"
+
+#. how many pictures a second a video shows, as the name of a column and of a sort.
+#: crates/glint-core/src/media.rs crates/glint-model/src/columns.rs
+msgid "Frame rate"
+msgstr "Klatki na sekundę"
+
 #: crates/glint-core/src/media.rs
 #: crates/glint-views/src/components/copy_queue/job.rs
 #: crates/glint-views/src/components/disk_usage/view.rs
@@ -1306,15 +1334,6 @@ msgstr "Ekspozycja"
 #: crates/glint-core/src/media.rs
 msgid "Recorded"
 msgstr "Nagrano"
-
-#. how long a video or song plays, under its preview: "3:07".
-#: crates/glint-core/src/media.rs
-msgid "Length"
-msgstr "Długość"
-
-#: crates/glint-core/src/media.rs crates/glint-model/src/columns.rs
-msgid "Dimensions"
-msgstr "Wymiary"
 
 #. a lens's focal length and the one a full-frame camera needs for the same view, in a photo's Exposure row: "4 mm (26 mm full-frame)".
 #: crates/glint-core/src/media.rs
@@ -1663,6 +1682,11 @@ msgstr "Wtyczki nie mogą użyć elementu o takiej nazwie: {name}"
 #: crates/glint-core/src/proc.rs
 msgid "{exe} is missing next to the app; reinstall the app"
 msgstr "Brak pliku {exe} obok aplikacji; zainstaluj aplikację ponownie"
+
+#. how a video or a song is compressed, as "H.264" or "MP3".
+#: crates/glint-core/src/properties.rs
+msgid "Codec"
+msgstr "Kodek"
 
 #. after the name of a file that was to be copied. {error} is why, in Windows' words.
 #: crates/glint-core/src/queue/copy.rs
@@ -2469,6 +2493,7 @@ msgstr "Niedostępne podczas wyświetlania wyników wyszukiwania"
 
 #: crates/glint-explorer/src/explorer/into_folder.rs
 #: crates/glint-views/src/components/file_list/calm.rs
+#: crates/glint-views/src/components/preview/archive.rs
 msgid "This folder is empty"
 msgstr "Ten folder jest pusty"
 
@@ -2645,6 +2670,14 @@ msgid ""
 msgstr ""
 "Moduły podglądu systemu Windows są wyłączone dla Eksploratora plików, więc "
 "Glint też z nich nie korzysta."
+
+#: crates/glint-explorer/src/platform/preview_host.rs
+msgid ""
+"This kind of file's previewer is busy. Its app may be waiting for your "
+"answer in another window."
+msgstr ""
+"Moduł podglądu dla tego typu pliku jest zajęty. Powiązana aplikacja może "
+"czekać na Twoją odpowiedź w innym oknie."
 
 #: crates/glint-explorer/src/platform/preview_host.rs
 msgid "Its rights management keeps Windows' previewer from showing it."
@@ -2850,6 +2883,10 @@ msgstr "Zmień nazwę (przy zaznaczeniu wielu: zbiorczo)"
 msgid "Rename several, with find and replace"
 msgstr "Zmień nazwy wielu elementów z wyszukiwaniem i zamianą"
 
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Rename the rest the same way"
+msgstr "Zmień nazwy pozostałych w ten sam sposób"
+
 #: crates/glint-kit/src/actions.rs
 msgid "To the Recycle Bin"
 msgstr "Do Kosza"
@@ -2953,6 +2990,8 @@ msgstr "Menu zaznaczenia"
 #: crates/glint-views/src/components/menus/item/more.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
+#: crates/glint-views/src/components/properties/mod.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Properties"
 msgstr "Właściwości"
 
@@ -3154,6 +3193,12 @@ msgstr "Drugi panel"
 msgid "Swap the panes"
 msgstr "Zamień panele"
 
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Show this folder in the other pane"
+msgstr "Pokaż ten folder w drugim panelu"
+
 #: crates/glint-kit/src/actions.rs
 msgid "The pane on that side"
 msgstr "Panel po tej stronie"
@@ -3260,6 +3305,7 @@ msgstr "„{name}”"
 #: crates/glint-views/src/components/pane_bars/mod.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
 #: crates/glint-views/src/components/preview/frame.rs
+#: crates/glint-views/src/components/properties/mod.rs
 #: crates/glint-views/src/dialogs/marks_export.rs
 #: crates/glint-views/src/dialogs/marks_import/happened.rs
 #: crates/glint-views/src/dialogs/marks_import.rs
@@ -3464,7 +3510,10 @@ msgstr ""
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
 #: crates/glint-views/src/components/disk_usage/view.rs
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/menus/item/more.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "Disk usage"
 msgstr "Użycie dysku"
 
@@ -3506,6 +3555,12 @@ msgstr "Panel poniżej"
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Swap panes"
 msgstr "Zamień panele"
+
+#: crates/glint-kit/src/shortcuts/commands.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Open the other pane's folder here"
+msgstr "Otwórz tutaj folder z drugiego panelu"
 
 #: crates/glint-kit/src/shortcuts/commands.rs
 msgid "Move the pane to the left"
@@ -3615,15 +3670,31 @@ msgid "Type"
 msgstr "Typ"
 
 #: crates/glint-model/src/columns.rs crates/glint-model/src/groups.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/file_grid/header.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/details.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/components/style/stick.rs
 #: crates/glint-views/src/dialogs/cleanup/rules.rs
 msgid "Size"
 msgstr "Rozmiar"
+
+#. how much of the disk a file or a folder takes up, beside "Size". Windows calls it the same in a file's properties.
+#. a row of a file's properties: how much of the drive it takes, which can be more or less than its size.
+#: crates/glint-model/src/columns.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
+#: crates/glint-views/src/components/file_grid/header.rs
+#: crates/glint-views/src/components/menus/folder.rs
+#: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/preview/details.rs
+#: crates/glint-views/src/components/properties/rows.rs
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Size on disk"
+msgstr "Rozmiar na dysku"
 
 #: crates/glint-model/src/columns.rs
 msgid "Duration"
@@ -3653,6 +3724,16 @@ msgstr "Tagi"
 #: crates/glint-views/src/dialogs/comment.rs
 msgid "Comment"
 msgstr "Komentarz"
+
+#. pictures and videos are sorted by how wide they are.
+#: crates/glint-model/src/columns.rs
+msgid "Width"
+msgstr "Szerokość"
+
+#. pictures and videos are sorted by how high they are.
+#: crates/glint-model/src/columns.rs
+msgid "Height"
+msgstr "Wysokość"
 
 #: crates/glint-model/src/columns.rs
 msgid "Any folder"
@@ -3714,7 +3795,9 @@ msgstr "Obrazy"
 msgid "Audio"
 msgstr "Audio"
 
+#. the title of the settings about zip and 7z files.
 #: crates/glint-model/src/file_types.rs
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Archives"
@@ -3979,6 +4062,7 @@ msgstr "Nieznany"
 #: crates/glint-model/src/groups.rs
 #: crates/glint-views/src/components/pane_head/head.rs
 #: crates/glint-views/src/components/preview/cards.rs
+#: crates/glint-views/src/components/sidebar/rows.rs
 msgid "Empty"
 msgstr "Pusty"
 
@@ -4550,6 +4634,7 @@ msgstr "Przestronne"
 
 #: crates/glint-model/src/style.rs
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "Hidden"
 msgstr "Ukryty"
 
@@ -5558,6 +5643,7 @@ msgstr "Skopiuj i uruchom ponownie"
 
 #: crates/glint-ui/src/data_folder/dialog.rs
 #: crates/glint-views/src/components/menus/send_to.rs
+#: crates/glint-views/src/components/settings/files.rs
 msgid "Choose a folder…"
 msgstr "Wybierz folder…"
 
@@ -5835,15 +5921,15 @@ msgstr "W Koszu"
 
 #: crates/glint-ui/src/startup/toasts.rs
 msgid ""
-"Glint opens archives to look inside and copy out. To change what's in one, "
-"copy it out first."
+"Files can be added to a zip or a 7z. To change what's in an archive, copy it "
+"out first."
 msgstr ""
-"Glint otwiera archiwa do podglądu i kopiowania zawartości. Aby zmienić "
-"zawartość archiwum, najpierw ją skopiuj na zewnątrz."
+"Pliki można dodawać do archiwów zip i 7z. Aby zmienić zawartość archiwum, "
+"najpierw skopiuj ją poza archiwum."
 
 #: crates/glint-ui/src/startup/toasts.rs
-msgid "Archives are read-only"
-msgstr "Archiwa są tylko do odczytu"
+msgid "Not possible in an archive"
+msgstr "Niemożliwe w archiwum"
 
 #. the items are on a phone, a camera or a player that is plugged in.
 #: crates/glint-ui/src/startup/toasts.rs
@@ -6377,6 +6463,7 @@ msgstr "{name} nie zgadza się z sumą kontrolną {algo}"
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/components/preview/text/convert.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/components/status_bar/activity.rs
 #: crates/glint-views/src/components/status_bar/sentence.rs
 #: crates/glint-views/src/dialogs/check_sums.rs
@@ -6402,6 +6489,7 @@ msgstr "{n} plik"
 #: crates/glint-views/src/components/preview/cards.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/components/preview/text/convert.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/components/status_bar/activity.rs
 #: crates/glint-views/src/components/status_bar/sentence.rs
 #: crates/glint-views/src/dialogs/check_sums.rs
@@ -6536,6 +6624,7 @@ msgstr "Inny program może teraz używać schowka. Spróbuj ponownie za chwilę.
 #: crates/glint-views/src/components/address_bar/mod.rs
 #: crates/glint-views/src/components/menus/running.rs
 #: crates/glint-views/src/components/preview/data.rs
+#: crates/glint-views/src/components/properties/mod.rs
 #: crates/glint-views/src/components/quick_search/mod.rs
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Couldn't copy the path"
@@ -6633,8 +6722,8 @@ msgid "Copy folder path ({0})"
 msgstr "Kopiuj ścieżkę folderu ({0})"
 
 #: crates/glint-views/src/components/address_bar/field.rs
-msgid "An archive, opened like a folder (read-only)"
-msgstr "Archiwum otwarte jak folder (tylko do odczytu)"
+msgid "An archive, opened like a folder"
+msgstr "Archiwum otwarte jak folder"
 
 #: crates/glint-views/src/components/address_bar/field.rs
 msgid "What you deleted, to restore or delete for good"
@@ -7009,6 +7098,8 @@ msgstr "Więcej"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/asked.rs
+#: crates/glint-views/src/components/operations/mod.rs
 #: crates/glint-views/src/components/settings/keyboard.rs
 #: crates/glint-views/src/components/settings/transfer.rs
 #: crates/glint-views/src/dialogs/mod.rs
@@ -7054,6 +7145,7 @@ msgid "Keep both"
 msgstr "Zachowaj oba"
 
 #: crates/glint-views/src/components/answer_bar/draw.rs
+#: crates/glint-views/src/components/operations/asked.rs
 #: crates/glint-views/src/dialogs/plugin/market/model.rs
 #: crates/glint-views/src/dialogs/versions.rs
 msgid "Replace"
@@ -7162,6 +7254,7 @@ msgstr "Najpierw otwórz tutaj folder — trafią do niego elementy z koszyka"
 
 #: crates/glint-views/src/components/basket_drawer.rs
 #: crates/glint-views/src/components/command_bar/groups.rs
+#: crates/glint-views/src/components/operations/asked.rs
 #: crates/glint-views/src/components/preview/pane/several.rs
 #: crates/glint-views/src/components/time_machine/draw.rs
 #: crates/glint-views/src/dialogs/versions.rs
@@ -7216,6 +7309,7 @@ msgstr "{name}, w zaznaczonym folderze"
 
 #: crates/glint-views/src/components/columns_view/columns.rs
 #: crates/glint-views/src/components/file_list/states.rs
+#: crates/glint-views/src/components/preview/archive.rs
 #: crates/glint-views/src/components/preview/trouble.rs
 msgid "Can't open this folder"
 msgstr "Nie można otworzyć tego folderu"
@@ -7410,6 +7504,15 @@ msgstr ""
 "można tu otworzyć ani zmienić. Uzyskaj dostęp z samego folderu lub z jego "
 "menu kontekstowego."
 
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/command_bar/groups.rs
+msgid ""
+"Paste ({0}) or drop files to add them to the archive. To rename, change or "
+"delete what's in it, copy it out first."
+msgstr ""
+"Wklej ({0}) lub upuść pliki, aby dodać je do archiwum. Aby zmienić nazwę, "
+"zmodyfikować lub usunąć jego zawartość, najpierw skopiuj ją poza archiwum."
+
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid "Read-only archive"
 msgstr "Archiwum tylko do odczytu"
@@ -7417,12 +7520,12 @@ msgstr "Archiwum tylko do odczytu"
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
 msgid ""
-"Glint opens archives read-only. Copy ({0}), copy to the other pane or drag "
+"Glint can't change this archive. Copy ({0}), copy to the other pane or drag "
 "items to get them out; to change what's in the archive, copy it out first."
 msgstr ""
-"Glint otwiera archiwa w trybie tylko do odczytu. Skopiuj ({0}), skopiuj do "
-"drugiego panelu lub przeciągnij elementy, aby je wydobyć; aby zmienić "
-"zawartość archiwum, najpierw skopiuj ją poza archiwum."
+"Glint nie może zmienić tego archiwum. Skopiuj ({0}), skopiuj do drugiego "
+"panelu lub przeciągnij elementy, aby je wydobyć; aby zmienić zawartość "
+"archiwum, najpierw skopiuj ją poza archiwum."
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/command_bar/groups.rs
@@ -7437,6 +7540,7 @@ msgstr "Kolumny: folder nadrzędny, bieżący oraz zawartość zaznaczonego ({0}
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
 msgstr "Powrót do listy plików"
@@ -7936,6 +8040,7 @@ msgid "Checking the copy"
 msgstr "Sprawdzanie kopii"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
+#: crates/glint-views/src/components/operations/words.rs
 msgid "Paused"
 msgstr "Wstrzymano"
 
@@ -8000,6 +8105,8 @@ msgstr "sprawdzono: {n}"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
 #: crates/glint-views/src/components/disk_usage/words.rs
+#: crates/glint-views/src/components/operations/mod.rs
+#: crates/glint-views/src/components/operations/words.rs
 #: crates/glint-views/src/components/preview/player/draw.rs
 #: crates/glint-views/src/components/preview/toolbar.rs
 #: crates/glint-views/src/components/settings/appearance.rs
@@ -8013,11 +8120,13 @@ msgid "{n}%"
 msgstr "{n}%"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
+#: crates/glint-views/src/components/operations/words.rs
 #: crates/glint-views/src/dialogs/plugin/market/about.rs
 msgid "{done} of {total}"
 msgstr "{done} z {total}"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
+#: crates/glint-views/src/components/operations/words.rs
 msgid "{speed}/s"
 msgstr "{speed}/s"
 
@@ -8028,14 +8137,6 @@ msgstr "Nie powiodło się: {what}"
 #: crates/glint-views/src/components/copy_queue/job.rs
 msgid "{what} went without marks"
 msgstr "Ukończono bez oznaczeń: {what}"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Moving “{name}” to “{dest}”"
-msgstr "Przenoszenie „{name}” do „{dest}”"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Copying “{name}” to “{dest}”"
-msgstr "Kopiowanie „{name}” do „{dest}”"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Moved “{name}” to “{dest}”"
@@ -8060,14 +8161,6 @@ msgstr "Nie udało się przenieść „{name}” do „{dest}”"
 #: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Couldn't copy “{name}” to “{dest}”"
 msgstr "Nie udało się skopiować „{name}” do „{dest}”"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Moving {what} to “{dest}”"
-msgstr "Przenoszenie do „{dest}”: {what}"
-
-#: crates/glint-views/src/components/copy_queue/job.rs
-msgid "Copying {what} to “{dest}”"
-msgstr "Kopiowanie do „{dest}”: {what}"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
 #: crates/glint-views/src/notices.rs
@@ -8098,6 +8191,22 @@ msgid "Couldn't copy {what} to “{dest}”"
 msgstr "Nie udało się skopiować do „{dest}”: {what}"
 
 #: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Moving “{name}” to “{dest}”"
+msgstr "Przenoszenie „{name}” do „{dest}”"
+
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Copying “{name}” to “{dest}”"
+msgstr "Kopiowanie „{name}” do „{dest}”"
+
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Moving {what} to “{dest}”"
+msgstr "Przenoszenie do „{dest}”: {what}"
+
+#: crates/glint-views/src/components/copy_queue/job.rs
+msgid "Copying {what} to “{dest}”"
+msgstr "Kopiowanie do „{dest}”: {what}"
+
+#: crates/glint-views/src/components/copy_queue/job.rs
 msgid "Nothing was copied to “{dest}”"
 msgstr "Nic nie skopiowano do „{dest}”"
 
@@ -8120,27 +8229,27 @@ msgid "From {from} to {to}"
 msgstr "Z {from} do {to}"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/mod.rs
 msgid "Resume"
 msgstr "Wznów"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/mod.rs
 #: crates/glint-views/src/components/preview/picture/playback.rs
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Pause"
 msgstr "Wstrzymaj"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/mod.rs
 msgid "Pause: a file half-copied waits where it is"
 msgstr "Wstrzymaj: częściowo skopiowany plik pozostaje w miejscu"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/mod.rs
 msgid "Cancel: what's copied stays, a file half-copied goes"
 msgstr ""
 "Anuluj: skopiowane pliki zostają, częściowo skopiowany zostanie usunięty"
-
-#: crates/glint-views/src/components/copy_queue/mod.rs
-msgid "{title}: {n}%"
-msgstr "{title}: {n}%"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
 msgid "The copy queue asks you"
@@ -8155,6 +8264,7 @@ msgid "All done"
 msgstr "Wszystko gotowe"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/words.rs
 msgid "Waiting for your answer"
 msgstr "Czeka na Twoją odpowiedź"
 
@@ -8179,6 +8289,7 @@ msgid "Hide the copy queue"
 msgstr "Ukryj kolejkę kopiowania"
 
 #: crates/glint-views/src/components/copy_queue/mod.rs
+#: crates/glint-views/src/components/operations/mod.rs
 msgid "Jobs"
 msgstr "Zadania"
 
@@ -8245,8 +8356,8 @@ msgid "Frozen (>1y)"
 msgstr "Zamrożone (>1 rok)"
 
 #: crates/glint-views/src/components/disk_usage/mod.rs
-msgid "pdu · measuring…"
-msgstr "pdu · mierzenie…"
+msgid "{engine} · measuring…"
+msgstr "{engine} · mierzenie…"
 
 #: crates/glint-views/src/components/disk_usage/mod.rs
 msgid "{engine} · mapping…"
@@ -8321,6 +8432,24 @@ msgstr ""
 "podstawie dziennych pomiarów indeksu natychmiastowego wyszukiwania (T)"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Tiles as big as the space their files take up on the disk"
+msgstr "Kafelki tak duże jak miejsce, które ich pliki zajmują na dysku"
+
+#. what the tiles of the disk map are sized by: "Size" or "On disk".
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Map by"
+msgstr "Mapa według"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Tiles as big as their files"
+msgstr "Kafelki tak duże jak ich pliki"
+
+#. short for "Size on disk", beside "Size".
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "On disk"
+msgstr "Na dysku"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
 msgid "tiles"
 msgstr "kafelków"
 
@@ -8360,6 +8489,10 @@ msgid "Measuring “{title}” with pdu…"
 msgstr "Mierzenie „{title}” za pomocą pdu…"
 
 #: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Measuring “{title}”…"
+msgstr "Mierzenie „{title}”…"
+
+#: crates/glint-views/src/components/disk_usage/view.rs
 msgid "Mapping “{title}”…"
 msgstr "Mapowanie „{title}”…"
 
@@ -8370,6 +8503,20 @@ msgid ""
 msgstr ""
 "Duże foldery wymagają chwili. Z włączonym natychmiastowym wyszukiwaniem (w "
 "Ustawieniach) foldery na indeksowanych dyskach są mapowane w milisekundach."
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid ""
+"What these files take up is still being read from the disk. The first time, "
+"that can take a while."
+msgstr ""
+"Trwa jeszcze odczytywanie z dysku, ile miejsca zajmują te pliki. Za "
+"pierwszym razem może to chwilę potrwać."
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid "What grew is known by size, not by what is taken up on the disk."
+msgstr ""
+"To, co urosło, jest znane według rozmiaru, a nie według miejsca zajmowanego "
+"na dysku."
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 msgid ""
@@ -8445,6 +8592,7 @@ msgstr "Nie udało się zmapować „{title}”"
 #: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/file_grid/empty.rs
 #: crates/glint-views/src/components/file_list/states.rs
+#: crates/glint-views/src/components/operations/asked.rs
 #: crates/glint-views/src/components/preview/marks/draw.rs
 #: crates/glint-views/src/components/preview/pdf/draw.rs
 #: crates/glint-views/src/components/preview/plugin.rs
@@ -8471,8 +8619,34 @@ msgstr ""
 "Żaden element w tym folderze nie jest wystarczająco duży, aby go wyświetlić."
 
 #: crates/glint-views/src/components/disk_usage/view.rs
+msgid "Nothing in this folder takes up space on the disk."
+msgstr "Nic w tym folderze nie zajmuje miejsca na dysku."
+
+#: crates/glint-views/src/components/disk_usage/view.rs
 msgid "This folder is empty."
 msgstr "Ten folder jest pusty."
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid ""
+"pdu measured this map: the instant search service running is a version from "
+"before maps. Updated (Windows asks for administrator approval), it maps "
+"folders on indexed drives in milliseconds."
+msgstr ""
+"Tę mapę zmierzyło pdu: działająca usługa natychmiastowego wyszukiwania "
+"pochodzi z wersji sprzed obsługi map. Po aktualizacji (Windows poprosi o "
+"zgodę administratora) mapuje foldery na indeksowanych dyskach w "
+"milisekundach."
+
+#: crates/glint-views/src/components/disk_usage/view.rs
+msgid ""
+"Glint measured this map itself: the instant search service running is a "
+"version from before sizes on disk. Updated (Windows asks for administrator "
+"approval), it maps folders on indexed drives in milliseconds."
+msgstr ""
+"Tę mapę zmierzył sam Glint: działająca usługa natychmiastowego wyszukiwania "
+"pochodzi z wersji sprzed obsługi rozmiarów na dysku. Po aktualizacji "
+"(Windows poprosi o zgodę administratora) mapuje foldery na indeksowanych "
+"dyskach w milisekundach."
 
 #: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/item/rows.rs
@@ -8488,17 +8662,6 @@ msgstr ""
 "Oczyszczanie: pliki kompilacji i pamięć podręczna pakietów w tym folderze, "
 "które narzędzia projektów odtworzą ponownie"
 
-#: crates/glint-views/src/components/disk_usage/view.rs
-msgid ""
-"pdu measured this map: the instant search service running is a version from "
-"before maps. Updated (Windows asks for administrator approval), it maps "
-"folders on indexed drives in milliseconds."
-msgstr ""
-"Tę mapę zmierzyło pdu: działająca usługa natychmiastowego wyszukiwania "
-"pochodzi z wersji sprzed obsługi map. Po aktualizacji (Windows poprosi o "
-"zgodę administratora) mapuje foldery na indeksowanych dyskach w "
-"milisekundach."
-
 #: crates/glint-views/src/components/disk_usage/words.rs
 msgid "0%"
 msgstr "0%"
@@ -8506,6 +8669,13 @@ msgstr "0%"
 #: crates/glint-views/src/components/disk_usage/words.rs
 msgid "<{n}%"
 msgstr "<{n}%"
+
+#: crates/glint-views/src/components/disk_usage/words.rs
+#: crates/glint-views/src/components/file_grid/tile.rs
+#: crates/glint-views/src/components/file_list/cells.rs
+#: crates/glint-views/src/components/preview/cards.rs
+msgid "{size} on disk"
+msgstr "{size} na dysku"
 
 #: crates/glint-views/src/components/disk_usage/words.rs
 msgid "on {when}"
@@ -8604,6 +8774,32 @@ msgstr "Użycie dysku: {title}"
 msgid "Disk usage of {title}: {items}"
 msgstr "Użycie dysku ({title}): {items}"
 
+#. said beside files held over a label in the sidebar, %1 being its name, such as "Red".
+#: crates/glint-views/src/components/dragged_mark.rs
+msgid "Label as %1"
+msgstr "Nadaj etykietę %1"
+
+#. said beside files held over a tag in the sidebar, %1 being its name, such as "work".
+#: crates/glint-views/src/components/dragged_mark.rs
+msgid "Tag as %1"
+msgstr "Nadaj tag %1"
+
+#: crates/glint-views/src/components/dragged_mark.rs
+#: crates/glint-views/src/dialogs/tags.rs
+msgid "Couldn't mark “{name}”"
+msgstr "Nie udało się oznaczyć „{name}”"
+
+#: crates/glint-views/src/components/dragged_mark.rs
+#: crates/glint-views/src/dialogs/tags.rs
+msgid "Couldn't mark {n}"
+msgstr "Nie udało się oznaczyć: {n}"
+
+#: crates/glint-views/src/components/dragged_mark.rs
+msgid "Online-only files can't be marked. Download them first."
+msgstr ""
+"Plików dostępnych tylko w trybie online nie można oznaczyć. Najpierw je "
+"pobierz."
+
 #: crates/glint-views/src/components/file_grid/empty.rs
 #: crates/glint-views/src/components/file_list/states.rs
 #: crates/glint-views/src/components/palette/mod.rs
@@ -8670,37 +8866,6 @@ msgid "Add a folder"
 msgstr "Dodaj folder"
 
 #: crates/glint-views/src/components/file_grid/empty.rs
-#: crates/glint-views/src/components/file_list/states.rs
-msgid "Windows doesn't keep recently opened items"
-msgstr "Windows nie zapisuje ostatnio otwieranych elementów"
-
-#: crates/glint-views/src/components/file_grid/empty.rs
-#: crates/glint-views/src/components/file_list/states.rs
-msgid "Nothing opened lately"
-msgstr "Nic ostatnio nie otwierano"
-
-#: crates/glint-views/src/components/file_grid/empty.rs
-#: crates/glint-views/src/components/file_list/states.rs
-msgid ""
-"It's set not to, in Settings → Personalization → Start: Show recently opened "
-"items in Start, Jump Lists and File Explorer. Turned on, the files you open "
-"in any app come here."
-msgstr ""
-"Wyłączono to w opcji Ustawienia → Personalizacja → Start: Pokaż ostatnio "
-"otwierane elementy w menu Start, na listach szybkiego dostępu i w "
-"Eksploratorze plików. Po jej włączeniu będą tu trafiać pliki otwierane w "
-"dowolnej aplikacji."
-
-#: crates/glint-views/src/components/file_grid/empty.rs
-#: crates/glint-views/src/components/file_list/states.rs
-msgid ""
-"The files and folders you open, here or in any app, come here, newest first. "
-"What is on a network drive isn't listed."
-msgstr ""
-"Otwierane tutaj lub w dowolnej aplikacji pliki i foldery pojawiają się w tym "
-"miejscu, od najnowszych. Elementy z dysku sieciowego nie są wyświetlane."
-
-#: crates/glint-views/src/components/file_grid/empty.rs
 msgid "Nothing in {place} matches “{filter}”."
 msgstr "Nic w {place} nie pasuje do „{filter}”."
 
@@ -8742,6 +8907,11 @@ msgstr "Data"
 
 #: crates/glint-views/src/components/file_grid/header.rs
 #: crates/glint-views/src/components/file_list/header.rs
+msgid "Last used"
+msgstr "Ostatnie użycie"
+
+#: crates/glint-views/src/components/file_grid/header.rs
+#: crates/glint-views/src/components/file_list/header.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog/chrome.rs
 msgid "Sort by"
@@ -8777,6 +8947,12 @@ msgstr "usunięto z: {place}"
 #: crates/glint-views/src/components/file_list/cells/values.rs
 msgid "Deleted {date}"
 msgstr "Usunięto: {date}"
+
+#. said of a file whose new name is offered and shown after its name. {name} is that name.
+#: crates/glint-views/src/components/file_grid/tile.rs
+#: crates/glint-views/src/components/file_list/cells/marks.rs
+msgid "New name: {name}"
+msgstr "Nowa nazwa: {name}"
 
 #: crates/glint-views/src/components/file_grid/tile.rs
 #: crates/glint-views/src/components/file_list/cells/marks.rs
@@ -8828,6 +9004,47 @@ msgstr "Skompresowane w sposób, którego Glint nie potrafi odczytać"
 msgid "A folder for the gallery"
 msgstr "Folder do galerii"
 
+#: crates/glint-views/src/components/file_list/asks.rs
+msgid "Nothing opened lately"
+msgstr "Nic ostatnio nie otwierano"
+
+#: crates/glint-views/src/components/file_list/asks.rs
+msgid ""
+"The files and folders you open, here or in any app, come here, newest first. "
+"What is on a network drive isn't listed."
+msgstr ""
+"Otwierane tutaj lub w dowolnej aplikacji pliki i foldery pojawiają się w tym "
+"miejscu, od najnowszych. Elementy z dysku sieciowego nie są wyświetlane."
+
+#: crates/glint-views/src/components/file_list/asks.rs
+msgid ""
+"The files you open in Glint come here, newest first, and so do the ones that "
+"other programs open or save while Settings → Windows → Use Glint in Open and "
+"Save dialogs is on. What is on a network drive isn't listed."
+msgstr ""
+"Pliki otwierane w Glint pojawiają się w tym miejscu, od najnowszych, tak "
+"samo jak pliki otwierane lub zapisywane w innych programach, gdy włączono "
+"Ustawienia → Windows → „Używaj Glint w oknach dialogowych otwierania i "
+"zapisywania”. Elementy z dysku sieciowego nie są wyświetlane."
+
+#: crates/glint-views/src/components/file_list/asks.rs
+msgid "Recent is turned off"
+msgstr "Widok „Ostatnie” jest wyłączony"
+
+#: crates/glint-views/src/components/file_list/asks.rs
+msgid ""
+"Glint is set not to remember recent files, and Windows is set not to keep "
+"recently opened items."
+msgstr ""
+"Glint ma nie zapamiętywać ostatnich plików, a Windows ma nie zapisywać "
+"ostatnio otwieranych elementów."
+
+#: crates/glint-views/src/components/file_list/asks.rs
+#: crates/glint-views/src/components/settings/general.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Remember recent files"
+msgstr "Zapamiętuj ostatnie pliki"
+
 #: crates/glint-views/src/components/file_list/calm.rs
 msgid "No files of this kind"
 msgstr "Brak plików tego typu"
@@ -8861,6 +9078,11 @@ msgstr ""
 #: crates/glint-views/src/components/file_list/calm.rs
 msgid "Drop files here, or paste them with {0}."
 msgstr "Upuść pliki tutaj lub wklej je za pomocą {0}."
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/file_list/cells/marks.rs
+msgid "Rename the rest the same way ({0})"
+msgstr "Zmień nazwy pozostałych w ten sam sposób ({0})"
 
 #: crates/glint-views/src/components/file_list/cells/marks.rs
 #: crates/glint-views/src/dialogs/tags.rs
@@ -9023,6 +9245,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/file_list/header.rs
 #: crates/glint-views/src/components/plugin_pages.rs
+#: crates/glint-views/src/components/preview/player/draw.rs
 #: crates/glint-views/src/components/preview/states.rs
 msgid "Loading {name}"
 msgstr "Wczytywanie {name}"
@@ -9663,12 +9886,6 @@ msgstr "Gwiazdka"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/menus/item.rs
 #: crates/glint-views/src/components/menus/mod.rs
-msgid "Nothing changes inside an archive"
-msgstr "Zawartości archiwum nie można zmieniać"
-
-#: crates/glint-views/src/components/menus/folder.rs
-#: crates/glint-views/src/components/menus/item.rs
-#: crates/glint-views/src/components/menus/mod.rs
 msgid "Windows keeps this folder closed"
 msgstr "Windows ogranicza dostęp do tego folderu"
 
@@ -9709,6 +9926,7 @@ msgstr "Ukryj na pasku bocznym"
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/preview/frame/menu.rs
+#: crates/glint-views/src/components/properties/mod.rs
 #: crates/glint-views/src/dialogs/cleanup/dialog.rs
 #: crates/glint-views/src/plugins/page/menu.rs
 msgid "Copy path"
@@ -9873,10 +10091,12 @@ msgid "In use by {app}"
 msgstr "W użyciu przez {app}"
 
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "From the internet"
 msgstr "Z internetu"
 
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "From {host}"
 msgstr "Z {host}"
 
@@ -9885,14 +10105,17 @@ msgid "Windows marked it as downloaded"
 msgstr "Windows oznaczył ten plik jako pobrany"
 
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/properties/rows.rs
 msgid "Not signed"
 msgstr "Niepodpisany"
 
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/properties/rows.rs
 msgid "Signature is broken"
 msgstr "Podpis jest uszkodzony"
 
 #: crates/glint-views/src/components/menus/head.rs
+#: crates/glint-views/src/components/properties/rows.rs
 msgid "Signature was revoked"
 msgstr "Podpis został unieważniony"
 
@@ -9961,6 +10184,7 @@ msgstr "Zawsze na tym komputerze"
 
 #: crates/glint-views/src/components/menus/head.rs
 #: crates/glint-views/src/components/menus/mod.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "Read-only"
 msgstr "Tylko do odczytu"
 
@@ -10033,10 +10257,6 @@ msgstr "Zmień nazwy elementów w tym folderze…"
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Check files in this folder"
 msgstr "Sprawdź pliki w tym folderze"
-
-#: crates/glint-views/src/components/menus/item/more.rs
-msgid "Show more options"
-msgstr "Pokaż więcej opcji"
 
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/palette/commands/files.rs
@@ -10165,6 +10385,7 @@ msgstr "Odblokuj {n} pliki"
 
 #: crates/glint-views/src/components/menus/item/rows.rs
 #: crates/glint-views/src/components/preview/shell.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "Unblock"
 msgstr "Odblokuj"
 
@@ -10232,6 +10453,20 @@ msgstr "Plik tar.zst"
 #: crates/glint-views/src/components/menus/item/rows.rs
 msgid "With a password…"
 msgstr "Z hasłem…"
+
+#: crates/glint-views/src/components/menus/item/rows.rs
+msgid "Delete the originals afterwards"
+msgstr "Potem usuń oryginały"
+
+#. turned on and off in the menu "Compress to". "It" is the new archive.
+#: crates/glint-views/src/components/menus/item/rows.rs
+msgid "Save it in the other pane"
+msgstr "Zapisz je w drugim panelu"
+
+#: crates/glint-views/src/components/menus/item/rows.rs
+#: crates/glint-views/src/notices.rs
+msgid "Open a folder in the other pane first"
+msgstr "Najpierw otwórz folder w drugim panelu"
 
 #. a count of one: {n} is 1
 #: crates/glint-views/src/components/menus/item/rows.rs
@@ -10316,8 +10551,17 @@ msgid "Import marks…"
 msgstr "Importuj oznaczenia…"
 
 #: crates/glint-views/src/components/menus/item.rs
+#: crates/glint-views/src/components/menus/mod.rs
+msgid "Nothing changes inside an archive"
+msgstr "Zawartości archiwum nie można zmieniać"
+
+#: crates/glint-views/src/components/menus/item.rs
 msgid "Read-only: inside an archive"
 msgstr "Tylko do odczytu: wewnątrz archiwum"
+
+#: crates/glint-views/src/components/menus/item.rs
+msgid "Show more options"
+msgstr "Pokaż więcej opcji"
 
 #: crates/glint-views/src/components/menus/item.rs
 msgid "Read-only: Windows keeps this folder closed"
@@ -10378,6 +10622,7 @@ msgid "Couldn't run it as administrator"
 msgstr "Nie udało się uruchomić jako administrator"
 
 #: crates/glint-views/src/components/menus/running.rs
+#: crates/glint-views/src/components/properties/mod.rs
 msgid "Couldn't show the properties"
 msgstr "Nie udało się wyświetlić właściwości"
 
@@ -10439,6 +10684,72 @@ msgstr "wyświetlono w {time}"
 #: crates/glint-views/src/components/mosaic/mod.rs
 msgid "Resize the panes"
 msgstr "Zmień rozmiar paneli"
+
+#. a button that leaves out a file whose name is taken, or that another program has open.
+#: crates/glint-views/src/components/operations/asked.rs
+msgid "Skip"
+msgstr "Pomiń"
+
+#. a box to tick beside the answers to a question about a file, such as Skip.
+#: crates/glint-views/src/components/operations/asked.rs
+msgid "Do this for all"
+msgstr "Zrób to dla wszystkich"
+
+#. asked when someone closes the window that shows several copies, moves and deletes.
+#: crates/glint-views/src/components/operations/mod.rs
+msgid "Cancel all of them?"
+msgstr "Anulować wszystkie?"
+
+#. the other answer to "Cancel all of them?".
+#: crates/glint-views/src/components/operations/mod.rs
+msgid "Keep going"
+msgstr "Kontynuuj"
+
+#: crates/glint-views/src/components/operations/mod.rs
+msgid "Cancel all"
+msgstr "Anuluj wszystkie"
+
+#: crates/glint-views/src/components/operations/words.rs
+#: crates/glint-views/src/notices.rs
+msgid "Copying {what}…"
+msgstr "Kopiowanie: {what}…"
+
+#: crates/glint-views/src/components/operations/words.rs
+#: crates/glint-views/src/notices.rs
+msgid "Moving {what}…"
+msgstr "Przenoszenie: {what}…"
+
+#: crates/glint-views/src/components/operations/words.rs
+msgid "Deleting “{name}”…"
+msgstr "Usuwanie „{name}”…"
+
+#: crates/glint-views/src/components/operations/words.rs
+#: crates/glint-views/src/notices.rs
+msgid "Deleting {what}…"
+msgstr "Usuwanie: {what}…"
+
+#: crates/glint-views/src/components/operations/words.rs
+msgid "Restoring “{name}”…"
+msgstr "Przywracanie „{name}”…"
+
+#: crates/glint-views/src/components/operations/words.rs
+#: crates/glint-views/src/notices.rs
+msgid "Restoring {what}…"
+msgstr "Przywracanie: {what}…"
+
+#: crates/glint-views/src/components/operations/words.rs
+msgid "Counting the items…"
+msgstr "Liczenie elementów…"
+
+#: crates/glint-views/src/components/operations/words.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
+msgid "Stopping…"
+msgstr "Zatrzymywanie…"
+
+#: crates/glint-views/src/components/operations/words.rs
+#: crates/glint-views/src/components/sliding_bar.rs
+msgid "{title}: {n}%"
+msgstr "{title}: {n}%"
 
 #: crates/glint-views/src/components/palette/commands/files.rs
 msgid "Compress the selection to a zip file"
@@ -10621,18 +10932,8 @@ msgid "Compare panes: highlight differences between both panes"
 msgstr "Porównaj panele: wyróżnij różnice między oboma panelami"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Show this folder in the other pane"
-msgstr "Pokaż ten folder w drugim panelu"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Show this folder side by side"
 msgstr "Pokaż ten folder obok siebie"
-
-#: crates/glint-views/src/components/palette/commands/groups.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Open the other pane's folder here"
-msgstr "Otwórz tutaj folder z drugiego panelu"
 
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Extract the file next to the archive"
@@ -11100,6 +11401,24 @@ msgstr "„{name}” otworzy się tutaj, gdy na to zezwolisz."
 msgid "Can't show this page"
 msgstr "Nie można wyświetlić tej strony"
 
+#: crates/glint-views/src/components/preview/archive.rs
+msgid "Open like a folder"
+msgstr "Otwórz jak folder"
+
+#: crates/glint-views/src/components/preview/archive.rs
+msgid "{size} as a {format} file"
+msgstr "{size} jako plik {format}"
+
+#: crates/glint-views/src/components/preview/archive.rs
+msgid "Opening it reads it from start to end once, to list what's in it."
+msgstr ""
+"Otwarcie odczytuje archiwum raz od początku do końca, aby wyświetlić jego "
+"zawartość."
+
+#: crates/glint-views/src/components/preview/archive.rs
+msgid "{size} when extracted"
+msgstr "{size} po rozpakowaniu"
+
 #: crates/glint-views/src/components/preview/cards.rs
 msgid "This file is online-only. Opening it downloads it."
 msgstr ""
@@ -11137,24 +11456,6 @@ msgstr "{size} w plikach bezpośrednio wewnątrz"
 #: crates/glint-views/src/components/preview/pane.rs
 msgid "{size} in total"
 msgstr "Łącznie {size}"
-
-#: crates/glint-views/src/components/preview/cards.rs
-msgid "Open like a folder"
-msgstr "Otwórz jak folder"
-
-#: crates/glint-views/src/components/preview/cards.rs
-msgid "{size} as a {format} file"
-msgstr "{size} jako plik {format}"
-
-#: crates/glint-views/src/components/preview/cards.rs
-msgid "Opening it reads it from start to end once, to list what's in it."
-msgstr ""
-"Otwarcie odczytuje archiwum raz od początku do końca, aby wyświetlić jego "
-"zawartość."
-
-#: crates/glint-views/src/components/preview/cards.rs
-msgid "{size} when extracted"
-msgstr "{size} po rozpakowaniu"
 
 #: crates/glint-views/src/components/preview/cards.rs
 msgid "Glint can't read this file from the archive."
@@ -11226,6 +11527,23 @@ msgstr ""
 #: crates/glint-views/src/components/preview/choose.rs
 msgid "Previewer"
 msgstr "Moduł podglądu"
+
+#: crates/glint-views/src/components/preview/choose.rs
+msgid "Video"
+msgstr "Wideo"
+
+#: crates/glint-views/src/components/preview/choose.rs
+msgid "The video itself"
+msgstr "Samo wideo"
+
+#: crates/glint-views/src/components/preview/choose.rs
+#: crates/glint-views/src/components/preview/player/draw.rs
+msgid "Cover"
+msgstr "Okładka"
+
+#: crates/glint-views/src/components/preview/choose.rs
+msgid "The cover in the file, or a picture from the video, as in File Explorer"
+msgstr "Okładka zapisana w pliku lub kadr z wideo, jak w Eksploratorze plików"
 
 #: crates/glint-views/src/components/preview/choose.rs
 msgid "The file as it is"
@@ -11410,6 +11728,8 @@ msgid "Show the details"
 msgstr "Pokaż szczegóły"
 
 #: crates/glint-views/src/components/preview/details/card.rs
+#: crates/glint-views/src/components/properties/mod.rs
+#: crates/glint-views/src/components/properties/rows.rs
 msgid "Details"
 msgstr "Szczegóły"
 
@@ -11442,11 +11762,14 @@ msgid "Deleted"
 msgstr "Usunięto"
 
 #: crates/glint-views/src/components/preview/details.rs
+#: crates/glint-views/src/components/properties/rows.rs
 #: crates/glint-views/src/components/time_machine/draw.rs
 msgid "Modified"
 msgstr "Zmodyfikowano"
 
+#. said in place of the folder that several items are in.
 #: crates/glint-views/src/components/preview/details.rs
+#: crates/glint-views/src/components/properties/rows.rs
 msgid "Location"
 msgstr "Lokalizacja"
 
@@ -11616,6 +11939,16 @@ msgstr "Skopiowano nazwę"
 msgid "Couldn't copy the name"
 msgstr "Nie udało się skopiować nazwy"
 
+#: crates/glint-views/src/components/preview/frame/walked.rs
+#: crates/glint-views/src/components/preview/look.rs
+msgid "Previous item"
+msgstr "Poprzedni element"
+
+#: crates/glint-views/src/components/preview/frame/walked.rs
+#: crates/glint-views/src/components/preview/look.rs
+msgid "Next item"
+msgstr "Następny element"
+
 #: crates/glint-views/src/components/preview/frame.rs
 msgid "Hide “{name}” overlay"
 msgstr "Ukryj nakładkę „{name}”"
@@ -11699,18 +12032,10 @@ msgstr "Przejdź do przesunięcia"
 msgid "Bytes"
 msgstr "Bajty"
 
-#: crates/glint-views/src/components/preview/look.rs
-msgid "Previous item"
-msgstr "Poprzedni element"
-
 #. the arrow key that points as the button does: Right in a right-to-left language.
 #: crates/glint-views/src/components/preview/look.rs
 msgid "Previous item (Left)"
 msgstr "Poprzedni element (Left)"
-
-#: crates/glint-views/src/components/preview/look.rs
-msgid "Next item"
-msgstr "Następny element"
 
 #. the arrow key that points as the button does: Left in a right-to-left language.
 #: crates/glint-views/src/components/preview/look.rs
@@ -11764,6 +12089,7 @@ msgstr "Otwórz w przeglądarce"
 
 #. {name} is the document with the link that was followed.
 #: crates/glint-views/src/components/preview/markdown/trail.rs
+#: crates/glint-views/src/components/preview/walk.rs
 msgid "Back to {name}"
 msgstr "Wróć do: {name}"
 
@@ -12199,24 +12525,12 @@ msgid "Picture of {name}"
 msgstr "Obraz pliku {name}"
 
 #: crates/glint-views/src/components/preview/player/draw.rs
-msgid "Cover"
-msgstr "Okładka"
-
-#: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Waveform: click to play from there"
 msgstr "Przebieg fali: kliknij, aby odtwarzać od tego miejsca"
 
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "{time} of {total}"
 msgstr "{time} z {total}"
-
-#: crates/glint-views/src/components/preview/player/draw.rs
-msgid "Unmute"
-msgstr "Wyłącz wyciszenie"
-
-#: crates/glint-views/src/components/preview/player/draw.rs
-msgid "Mute"
-msgstr "Wycisz"
 
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Playback speed: {speed}"
@@ -12229,6 +12543,14 @@ msgstr "Prędkość odtwarzania"
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Player controls"
 msgstr "Sterowanie odtwarzaczem"
+
+#: crates/glint-views/src/components/preview/player/draw.rs
+msgid "Unmute"
+msgstr "Wyłącz wyciszenie"
+
+#: crates/glint-views/src/components/preview/player/draw.rs
+msgid "Mute"
+msgstr "Wycisz"
 
 #: crates/glint-views/src/components/preview/player/draw.rs
 msgid "Seek"
@@ -12262,6 +12584,18 @@ msgstr "Nie można tu odtworzyć tego nagrania"
 #: crates/glint-views/src/components/preview/player/scrub.rs
 msgid "At {time}"
 msgstr "Pozycja {time}"
+
+#: crates/glint-views/src/components/preview/player/silent.rs
+msgid "Windows has no device to play sound on right now."
+msgstr "System Windows nie ma teraz urządzenia do odtwarzania dźwięku."
+
+#: crates/glint-views/src/components/preview/player/silent.rs
+msgid "Windows can't play this video's sound. FFmpeg can."
+msgstr "System Windows nie może odtworzyć dźwięku tego wideo. FFmpeg może."
+
+#: crates/glint-views/src/components/preview/player/silent.rs
+msgid "This video's sound can't be played here."
+msgstr "Nie można tu odtworzyć dźwięku tego wideo."
 
 #: crates/glint-views/src/components/preview/plugin.rs
 msgid "The plugin “{name}” shows this file once you allow it."
@@ -12635,6 +12969,165 @@ msgstr "Ten dokument jest uszkodzony lub w rzeczywistości nim nie jest."
 #: crates/glint-views/src/components/preview/trouble.rs
 msgid "Error details"
 msgstr "Szczegóły błędu"
+
+#. the title of a notice, when a file couldn't be made read-only or hidden.
+#: crates/glint-views/src/components/properties/mod.rs
+msgid "Couldn't change the attributes"
+msgstr "Nie udało się zmienić atrybutów"
+
+#. a box that some of the selected files have checked, as "Hidden (2 of 5)".
+#: crates/glint-views/src/components/properties/mod.rs
+msgid "{box} ({n} of {all})"
+msgstr "{box} ({n} z {all})"
+
+#. the tooltip of "Unblock", on a file that was downloaded.
+#: crates/glint-views/src/components/properties/mod.rs
+msgid "Windows no longer warns before it opens"
+msgstr "System Windows nie ostrzega już przed otwarciem"
+
+#. how much of a folder one kind of file is, as "Images 2.9 KB".
+#: crates/glint-views/src/components/properties/mod.rs
+msgid "{kind} {size}"
+msgstr "{kind} {size}"
+
+#. a heading over the kinds of files in a folder, with how much each of them is.
+#: crates/glint-views/src/components/properties/mod.rs
+msgid "What fills it"
+msgstr "Co zajmuje miejsce"
+
+#. a button that opens Windows' own window with a file's properties.
+#: crates/glint-views/src/components/properties/mod.rs
+msgid "Windows' Properties"
+msgstr "Właściwości systemu Windows"
+
+#: crates/glint-views/src/components/properties/mod.rs
+#: crates/glint-views/src/dialogs/xray.rs
+msgid "Checksums"
+msgstr "Sumy kontrolne"
+
+#. a row of a file's properties: the app that opens such files, as "Photos".
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Opens with"
+msgstr "Otwierany za pomocą"
+
+#. a row of a file's properties: where a symbolic link leads.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Points to"
+msgstr "Wskazuje na"
+
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Different folders"
+msgstr "Różne foldery"
+
+#. how large a folder is as far as it was counted, as "3.9 GB so far…".
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "{size} so far…"
+msgstr "{size} jak dotąd…"
+
+#. a row of a folder's properties, as "Contains: 4,178 files and 480 folders".
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Contains"
+msgstr "Zawiera"
+
+#. a count of one: {n} is 1
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "{n} folder that can't be opened"
+msgstr "{n} folder, którego nie można otworzyć"
+
+#. a count other than one: {n} is the number
+#. and in this language 0, 5 to 21, 25 to 31…, and the next form if left empty
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "{n} folders that can't be opened"
+msgstr "{n} folderów, których nie można otworzyć"
+
+#. the count is 2 to 4, 22 to 24…: it ends in 2, 3 or 4, but not in 12, 13 or 14
+msgctxt "few"
+msgid "{n} folders that can't be opened"
+msgstr "{n} foldery, których nie można otworzyć"
+
+#. a row of a folder's properties, as "Not counted: 3 folders that can't be opened".
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Not counted"
+msgstr "Nie policzono"
+
+#. when a file was made.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Created"
+msgstr "Utworzono"
+
+#. when a file was last opened.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Accessed"
+msgstr "Ostatni dostęp"
+
+#. a row of a program's properties: who signed it, as "Microsoft Corporation".
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Signature"
+msgstr "Podpis"
+
+#. a row of a file's properties: the account whose file it is.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Owner"
+msgstr "Właściciel"
+
+#. what an account may not do with a file, as "Denied: Write".
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Denied: {what}"
+msgstr "Odmowa: {what}"
+
+#. said of a file that has no permissions, with which everyone may do everything.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Everyone"
+msgstr "Wszyscy"
+
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Permissions"
+msgstr "Uprawnienia"
+
+#. what an account may do with a file, as Windows' Security tab calls it.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Full control"
+msgstr "Pełna kontrola"
+
+#. what an account may do with a file, as Windows' Security tab calls it: change and delete it.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Modify"
+msgstr "Modyfikacja"
+
+#. what an account may do with a file, as Windows' Security tab calls it.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Read & execute"
+msgstr "Odczyt i wykonanie"
+
+#. what an account may do with a file.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Read & write"
+msgstr "Odczyt i zapis"
+
+#. what an account may do with a file.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Read"
+msgstr "Odczyt"
+
+#. what an account may do with a file.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Write"
+msgstr "Zapis"
+
+#. what an account may do with a file, as Windows' Security tab calls it: something that has no name of its own.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "Special permissions"
+msgstr "Uprawnienia specjalne"
+
+#. a heading over the data that programs keep beside a file's own, which NTFS calls streams.
+#: crates/glint-views/src/components/properties/rows.rs
+msgid "NTFS streams"
+msgstr "Strumienie NTFS"
+
+#. the title of a window with a file's properties, on the taskbar.
+#: crates/glint-views/src/components/properties/window.rs
+msgid "Properties: {name}"
+msgstr "Właściwości: {name}"
 
 #: crates/glint-views/src/components/quick_search/mod.rs
 msgid "Search every drive…"
@@ -13192,6 +13685,32 @@ msgid "Open and Save dialogs"
 msgstr "Okna dialogowe otwierania i zapisywania"
 
 #: crates/glint-views/src/components/settings/file_dialogs.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Use Glint for other programs' copies and deletes"
+msgstr "Używaj Glint przy kopiowaniu i usuwaniu w innych programach"
+
+#: crates/glint-views/src/components/settings/file_dialogs.rs
+msgid ""
+"While Glint is running, its window shows how far copies, moves and deletes "
+"of other programs are, File Explorer's too, and asks what to do when a name "
+"is taken or a file is in use. Glint also asks before they delete files for "
+"good. For any other question, such as when an administrator has to agree, "
+"Windows' window comes instead. Programs that run as administrator keep "
+"Windows' windows."
+msgstr ""
+"Gdy Glint działa, jego okno pokazuje, ile już zrobiono podczas kopiowania, "
+"przenoszenia i usuwania w innych programach, także w Eksploratorze plików, i "
+"pyta, co zrobić, gdy nazwa jest już zajęta lub plik jest w użyciu. Glint "
+"pyta też, zanim te programy trwale usuną pliki. Przy każdym innym pytaniu, "
+"na przykład gdy potrzebna jest zgoda administratora, pojawia się zamiast "
+"tego okno systemu Windows. Programy uruchomione jako administrator zachowują "
+"okna systemu Windows."
+
+#: crates/glint-views/src/components/settings/file_dialogs.rs
+msgid "Copies and deletes"
+msgstr "Operacje kopiowania i usuwania"
+
+#: crates/glint-views/src/components/settings/file_dialogs.rs
 msgid "Use Glint's dialog again"
 msgstr "Ponownie używaj okna dialogowego Glint"
 
@@ -13286,6 +13805,19 @@ msgstr "Obok plików, na liście i w siatce. {0} robi to samo"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "A folder's README above the list"
+msgstr "Plik README folderu nad listą"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Its README.md, folded to its title until you open it"
+msgstr "Jego plik README.md, zwinięty do tytułu, dopóki go nie rozwiniesz"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "The list"
+msgstr "Lista"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Thumbnails in the list"
 msgstr "Miniatury na liście"
 
@@ -13310,17 +13842,14 @@ msgid "A light shade on every other row"
 msgstr "Delikatne cieniowanie co drugiego wiersza"
 
 #: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
-msgid "A folder's README above the list"
-msgstr "Plik README folderu nad listą"
-
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Its README.md, folded to its title until you open it"
-msgstr "Jego plik README.md, zwinięty do tytułu, dopóki go nie rozwiniesz"
-
-#: crates/glint-views/src/components/settings/files.rs
-msgid "The list"
-msgstr "Lista"
+msgid ""
+"What files and folders really take up, beside their size: a column, a sort "
+"and a choice in the Disk usage map. Compressed files and files in the cloud "
+"can take up less"
+msgstr ""
+"Ile miejsca pliki i foldery naprawdę zajmują, obok ich rozmiaru: kolumna, "
+"sortowanie i wybór na mapie użycia dysku. Pliki skompresowane i pliki w "
+"chmurze mogą zajmować mniej"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
@@ -13551,6 +14080,26 @@ msgstr "Przypina je także do paska bocznego, za Twoimi"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "New tabs open"
+msgstr "Nowe karty otwierają"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "With {0}, or the + beside the tabs"
+msgstr "Skrótem {0} lub przyciskiem + obok kart"
+
+#. a new tab opens the folder that is open already.
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Same folder"
+msgstr "Ten sam folder"
+
+#. a new tab opens a folder that you pick.
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Another folder"
+msgstr "Inny folder"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Switch to new tabs"
 msgstr "Przechodź do nowych kart"
 
@@ -13570,6 +14119,18 @@ msgid "Tabs"
 msgstr "Karty"
 
 #: crates/glint-views/src/components/settings/files.rs
+msgid "None yet, so they open the same folder"
+msgstr "Jeszcze żaden, więc otwierają ten sam folder"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "A folder for new tabs"
+msgstr "Folder dla nowych kart"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Folder for new tabs"
+msgstr "Folder nowych kart"
+
+#: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
 msgid "A path over each pane"
 msgstr "Ścieżka nad każdym panelem"
@@ -13581,6 +14142,38 @@ msgid ""
 msgstr ""
 "Gdy foldery są obok siebie, każdy ma własny wiersz ścieżki folderów do "
 "kliknięcia, niezależnie od aktywnego panelu"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Tag icons instead of dots"
+msgstr "Ikony tagów zamiast kropek"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A small ribbon in the color of the label or the tag, in the sidebar, beside "
+"the files, in the menus and in the preview"
+msgstr ""
+"Mała wstążka w kolorze etykiety lub tagu: na pasku bocznym, obok plików, w "
+"menu i w podglądzie"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Drag labels and tags"
+msgstr "Przeciąganie etykiet i tagów"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files dropped on a label or a tag in the sidebar get it, and so does a file "
+"or a folder that one is dragged onto. With a selected item, all that is "
+"selected gets it"
+msgstr ""
+"Pliki upuszczone na etykietę lub tag na pasku bocznym otrzymują je, podobnie "
+"jak plik lub folder, na który przeciągnięto etykietę lub tag. Jeśli element "
+"jest zaznaczony, otrzymują je wszystkie zaznaczone"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Labels and tags"
+msgstr "Etykiety i tagi"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -13636,6 +14229,19 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Show covers for videos"
+msgstr "Pokazuj okładki wideo"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"The cover in the file, or a picture from the video, as in File Explorer. "
+"Press it to play the video"
+msgstr ""
+"Okładka zapisana w pliku lub kadr z wideo, jak w Eksploratorze plików. "
+"Kliknij okładkę, aby odtworzyć wideo"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 #: crates/glint-views/src/components/style/knobs.rs
 msgid "Preview"
 msgstr "Podgląd"
@@ -13653,6 +14259,22 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "Show Properties in Glint's own window"
+msgstr "Pokazuj właściwości we własnym oknie Glint"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"It opens at once, says what fills a folder and who may change a file, and "
+"has a button for Windows' own window. Shortcuts, drives and files on a phone "
+"always open that one. Off, everything does"
+msgstr ""
+"Otwiera się od razu, pokazuje, co zajmuje miejsce w folderze i kto może "
+"zmienić plik, i ma przycisk do okna systemu Windows. Skróty, dyski i pliki w "
+"telefonie zawsze otwierają okno systemu Windows. Po wyłączeniu otwiera się "
+"ono dla wszystkiego"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Copy and move faster"
 msgstr "Szybsze kopiowanie i przenoszenie"
 
@@ -13667,6 +14289,22 @@ msgstr ""
 "kilka naraz, i od razu przenosi pliki w inne miejsce na tym samym dysku. "
 "Duże kopie, przenoszenie folderów i operacje wymagające pytania pozostawia "
 "systemowi Windows. Po wyłączeniu wszystkim zajmuje się Windows"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Show progress in Glint's own window"
+msgstr "Pokazuj postęp we własnym oknie Glint"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"A copy, move or delete that takes a while says how far it is, with Pause and "
+"Cancel. Off, Windows' own window does. It also does when a name is taken, as "
+"Windows then asks what to keep"
+msgstr ""
+"Kopiowanie, przenoszenie lub usuwanie, które trwa dłużej, pokazuje, ile już "
+"zrobiono, z przyciskami Wstrzymaj i Anuluj. Po wyłączeniu robi to okno "
+"systemu Windows. Pojawia się ono też, gdy nazwa jest już zajęta, bo Windows "
+"pyta wtedy, co zachować"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -13722,6 +14360,33 @@ msgstr ""
 #: crates/glint-views/src/components/settings/files.rs
 msgid "Deleting"
 msgstr "Usuwanie"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Delete the originals after archiving"
+msgstr "Usuwaj oryginały po zarchiwizowaniu"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Items that are compressed or dropped on an archive go to the Recycle Bin "
+"once the archive is checked to hold all of them. Undo brings them back"
+msgstr ""
+"Elementy skompresowane lub upuszczone na archiwum trafiają do Kosza, gdy "
+"sprawdzono, że archiwum zawiera je w całości. „Cofnij” je przywraca"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Save new archives in the other pane"
+msgstr "Zapisuj nowe archiwa w drugim panelu"
+
+#. "Compress to" is a menu's name.
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"With two panes, Compress to makes the archive in the folder of the other "
+"pane instead of beside the items"
+msgstr ""
+"Przy dwóch panelach „Kompresuj do” tworzy archiwum w folderze drugiego "
+"panelu zamiast obok elementów"
 
 #: crates/glint-views/src/components/settings/files.rs
 msgid "File Explorer"
@@ -13783,6 +14448,18 @@ msgstr "Wyczyszczono historię wyszukiwania"
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Cleared the folders remembered"
 msgstr "Wyczyszczono zapamiętane foldery"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Couldn't clear the list of recent files"
+msgstr "Nie udało się wyczyścić listy ostatnich plików"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Cleared the list of recent files"
+msgstr "Wyczyszczono listę ostatnich plików"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Couldn't put back the list of recent files"
+msgstr "Nie udało się przywrócić listy ostatnich plików"
 
 #: crates/glint-views/src/components/settings/general.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -14028,6 +14705,43 @@ msgstr "Paleta poleceń ({0}) podpowiada najpierw najczęściej używane foldery
 #: crates/glint-views/src/components/settings/general.rs
 msgid "Clear folders"
 msgstr "Wyczyść foldery"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid ""
+"Recent lists the files you open in Glint, and the ones that other programs "
+"open or save through Glint's dialog. Off, it lists only what Windows keeps"
+msgstr ""
+"Widok „Ostatnie” pokazuje pliki otwierane w Glint oraz te, które inne "
+"programy otwierają lub zapisują w oknie dialogowym Glint. Po wyłączeniu "
+"pokazuje tylko to, co zapisuje Windows"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid "Clear recent files"
+msgstr "Wyczyść listę plików"
+
+#. a count of one: {n} is 1
+#: crates/glint-views/src/components/settings/general.rs
+msgid "{n} remembered file"
+msgstr "{n} zapamiętany plik"
+
+#. a count other than one: {n} is the number
+#. and in this language 0, 5 to 21, 25 to 31…, and the next form if left empty
+#: crates/glint-views/src/components/settings/general.rs
+msgid "{n} remembered files"
+msgstr "{n} zapamiętanych plików"
+
+#. the count is 2 to 4, 22 to 24…: it ends in 2, 3 or 4, but not in 12, 13 or 14
+msgctxt "few"
+msgid "{n} remembered files"
+msgstr "{n} zapamiętane pliki"
+
+#: crates/glint-views/src/components/settings/general.rs
+msgid ""
+"The files themselves stay. Windows' own list is cleared in File Explorer's "
+"options"
+msgstr ""
+"Same pliki pozostają. Listę systemu Windows czyści się w opcjach "
+"Eksploratora plików"
 
 #: crates/glint-views/src/components/settings/instant.rs
 #: crates/glint-views/src/notices.rs
@@ -14535,6 +15249,16 @@ msgstr ""
 msgid "Take back the last import"
 msgstr "Cofnij ostatni import"
 
+#: crates/glint-views/src/components/settings/language.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Interface language"
+msgstr "Język interfejsu"
+
+#. the language of Glint's own words is Windows'. {language} is what that is ("English").
+#: crates/glint-views/src/components/settings/language.rs
+msgid "System ({language})"
+msgstr "Systemowy ({language})"
+
 #: crates/glint-views/src/components/settings/mixer.rs
 msgid "{name}: saturation and brightness"
 msgstr "{name}: nasycenie i jasność"
@@ -14558,18 +15282,6 @@ msgstr "{name} jako #rrggbb"
 #: crates/glint-views/src/components/settings/mod.rs
 msgid "Remove all"
 msgstr "Usuń wszystko"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Add a folder or pattern, e.g. node_modules or *.tmp"
-msgstr "Dodaj folder lub wzorzec, np. node_modules lub *.tmp"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Add a pattern: folder, *.log, or file name"
-msgstr "Dodaj wzorzec: folder, *.log lub nazwę pliku"
-
-#: crates/glint-views/src/components/settings/mod.rs
-msgid "Add types, e.g. docx, xlsx, zip"
-msgstr "Dodaj typy, np. docx, xlsx, zip"
 
 #: crates/glint-views/src/components/settings/mod.rs
 msgid "A program's name or path"
@@ -15286,6 +15998,18 @@ msgstr "Dodaj szybki folder"
 #: crates/glint-views/src/components/settings/pattern.rs
 msgid "Add types of files"
 msgstr "Dodaj typy plików"
+
+#: crates/glint-views/src/components/settings/pattern.rs
+msgid "Add a folder or pattern, e.g. node_modules or *.tmp"
+msgstr "Dodaj folder lub wzorzec, np. node_modules lub *.tmp"
+
+#: crates/glint-views/src/components/settings/pattern.rs
+msgid "Add a pattern: folder, *.log, or file name"
+msgstr "Dodaj wzorzec: folder, *.log lub nazwę pliku"
+
+#: crates/glint-views/src/components/settings/pattern.rs
+msgid "Add types, e.g. docx, xlsx, zip"
+msgstr "Dodaj typy, np. docx, xlsx, zip"
 
 #: crates/glint-views/src/components/settings/pattern.rs
 msgid "Skipped by name searches"
@@ -16270,6 +16994,14 @@ msgstr ""
 msgid "Your photos and videos, newest first by when each was taken"
 msgstr "Twoje zdjęcia i filmy, od najnowszych według daty wykonania"
 
+#: crates/glint-views/src/components/sidebar/rows.rs
+msgid ""
+"What you deleted, to restore or delete for good. Files dropped here are "
+"deleted."
+msgstr ""
+"Usunięte elementy — do przywrócenia lub trwałego usunięcia. Upuszczone tutaj "
+"pliki są usuwane."
+
 #: crates/glint-views/src/components/sidebar/tag_dialogs.rs
 msgid "Give the tag another name"
 msgstr "Nadaj tagowi inną nazwę"
@@ -16789,21 +17521,20 @@ msgstr "{format} · {items}, odczytano w {time} ·"
 msgid ""
 "Glint already had the list of what's in {name} ({items}) in memory, and "
 "listed this folder from it in {read}; it was on screen {shown} after the "
-"click. The archive is read-only."
+"click."
 msgstr ""
 "Glint miał już w pamięci spis zawartości archiwum {name} ({items}) i na jego "
 "podstawie odczytał ten folder w {read}; na ekranie pojawił się {shown} po "
-"kliknięciu. Archiwum jest tylko do odczytu."
+"kliknięciu."
 
 #: crates/glint-views/src/components/status_bar/summary.rs
 msgid ""
 "Glint read the list of what's in {name} ({items}) in {archive_read}, without "
-"extracting anything; this folder was on screen {shown} after the click. The "
-"archive is read-only."
+"extracting anything; this folder was on screen {shown} after the click."
 msgstr ""
 "Glint odczytał spis zawartości archiwum {name} ({items}) w {archive_read}, "
 "bez rozpakowywania plików; ten folder pojawił się na ekranie {shown} po "
-"kliknięciu. Archiwum jest tylko do odczytu."
+"kliknięciu."
 
 #: crates/glint-views/src/components/status_bar/summary.rs
 msgid "index · listed in {time} ·"
@@ -17439,16 +18170,6 @@ msgid "Drag the sticker"
 msgstr "Przeciągnij naklejkę"
 
 #: crates/glint-views/src/components/tab_strip/draw.rs
-#: crates/glint-views/src/components/tab_strip/mod.rs
-msgid "Close group"
-msgstr "Zamknij grupę"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/tab_strip/draw.rs
-msgid "Close tab ({0})"
-msgstr "Zamknij kartę ({0})"
-
-#: crates/glint-views/src/components/tab_strip/draw.rs
 msgid "Close {name}"
 msgstr "Zamknij {name}"
 
@@ -17518,6 +18239,10 @@ msgstr "Karta"
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Pane"
 msgstr "Panel"
+
+#: crates/glint-views/src/components/tab_strip/mod.rs
+msgid "Close group"
+msgstr "Zamknij grupę"
 
 #: crates/glint-views/src/components/tab_strip/mod.rs
 msgid "Duplicate group"
@@ -18571,6 +19296,7 @@ msgstr "Zamień na…"
 
 #: crates/glint-views/src/dialogs/batch_rename/dialog.rs
 #: crates/glint-views/src/dialogs/batch_rename/quick.rs
+#: crates/glint-views/src/dialogs/batch_rename/rest.rs
 msgid "Couldn't rename the items"
 msgstr "Nie udało się zmienić nazw elementów"
 
@@ -18718,6 +19444,7 @@ msgid "Checking the files {name} lists…"
 msgstr "Sprawdzanie plików z listy {name}…"
 
 #: crates/glint-views/src/dialogs/check_sums.rs
+#: crates/glint-views/src/dialogs/cleanup/dialog.rs
 msgid "Couldn't check the files"
 msgstr "Nie udało się sprawdzić plików"
 
@@ -18963,10 +19690,6 @@ msgid "{n} chosen"
 msgstr "Wybrano: {n}"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
-msgid "Stopping…"
-msgstr "Zatrzymywanie…"
-
-#: crates/glint-views/src/dialogs/cleanup/dialog/notices.rs
 msgid "Look again"
 msgstr "Szukaj ponownie"
 
@@ -19051,6 +19774,11 @@ msgstr "Przeszukano w {time}; pominięto {n} pliki otwarte przez program."
 #: crates/glint-views/src/dialogs/cleanup/dialog.rs
 msgid "Search by path…"
 msgstr "Szukaj według ścieżki…"
+
+#: crates/glint-views/src/dialogs/cleanup/dialog.rs
+#: crates/glint-views/src/notices.rs
+msgid "Couldn't delete"
+msgstr "Nie udało się usunąć"
 
 #: crates/glint-views/src/dialogs/cleanup/dialog.rs
 msgid "Couldn't recycle the folders"
@@ -21520,14 +22248,6 @@ msgstr "Nie udało się otagować „{name}”"
 msgid "Couldn't tag {n}"
 msgstr "Nie udało się otagować: {n}"
 
-#: crates/glint-views/src/dialogs/tags.rs
-msgid "Couldn't mark “{name}”"
-msgstr "Nie udało się oznaczyć „{name}”"
-
-#: crates/glint-views/src/dialogs/tags.rs
-msgid "Couldn't mark {n}"
-msgstr "Nie udało się oznaczyć: {n}"
-
 #: crates/glint-views/src/dialogs/timeline/bodies.rs
 msgid "The newest {n} of {files} touched"
 msgstr "Najnowsze {n} (zmieniono: {files})"
@@ -21868,12 +22588,13 @@ msgstr ""
 "Suma kontrolna SHA-256, BLAKE3 lub CRC32, taka jak na stronie pobierania"
 
 #: crates/glint-views/src/dialogs/xray.rs
-msgid "Checksums"
-msgstr "Sumy kontrolne"
-
-#: crates/glint-views/src/dialogs/xray.rs
 msgid "File X-Ray: {name}"
 msgstr "Prześwietlenie pliku: {name}"
+
+#. said beside files held over an archive, %1 being its name, such as "photos.zip".
+#: crates/glint-views/src/drops.rs
+msgid "Add to %1"
+msgstr "Dodaj do %1"
 
 #: crates/glint-views/src/drops.rs
 msgid "Copy to %1"
@@ -23076,11 +23797,17 @@ msgstr "Zmienić można tylko to, co jest w pamięciach urządzenia {device}"
 msgid "Not possible on {device}"
 msgstr "Niemożliwe na urządzeniu {device}"
 
+#. said in a zip or a 7z that is open like a folder. Files can be put into it, and what is in it can't be renamed, changed or deleted there.
 #: crates/glint-views/src/notices.rs
-msgid "Archives are read-only: open a folder in the other pane to copy into"
+msgid "Files can only be added here"
+msgstr "Tutaj można tylko dodawać pliki"
+
+#: crates/glint-views/src/notices.rs
+msgid ""
+"Files can't go into the archive in the other pane: open a folder there first"
 msgstr ""
-"Archiwa są tylko do odczytu: otwórz folder w drugim panelu, aby do niego "
-"skopiować"
+"Do archiwum w drugim panelu nie można dodać plików: najpierw otwórz tam "
+"folder"
 
 #: crates/glint-views/src/notices.rs
 msgid ""
@@ -23089,10 +23816,6 @@ msgid ""
 msgstr ""
 "System Windows blokuje zapis w folderze w drugim panelu: otwórz tam inny, "
 "aby do niego skopiować"
-
-#: crates/glint-views/src/notices.rs
-msgid "Open a folder in the other pane first"
-msgstr "Najpierw otwórz folder w drugim panelu"
 
 #. after "Copy to “{folder}” in the other pane", for an item that is in that folder already.
 #: crates/glint-views/src/notices.rs
@@ -23236,10 +23959,6 @@ msgid "Couldn't move {what}"
 msgstr "Nie udało się przenieść: {what}"
 
 #: crates/glint-views/src/notices.rs
-msgid "Couldn't delete"
-msgstr "Nie udało się usunąć"
-
-#: crates/glint-views/src/notices.rs
 msgid "Couldn't delete {what}"
 msgstr "Nie udało się usunąć: {what}"
 
@@ -23291,22 +24010,6 @@ msgstr "Nie udało się wkleić jako łącze"
 msgid "Couldn't link {what}"
 msgstr "Nie udało się utworzyć łącza: {what}"
 
-#: crates/glint-views/src/notices.rs
-msgid "Copying {what}…"
-msgstr "Kopiowanie: {what}…"
-
-#: crates/glint-views/src/notices.rs
-msgid "Moving {what}…"
-msgstr "Przenoszenie: {what}…"
-
-#: crates/glint-views/src/notices.rs
-msgid "Deleting {what}…"
-msgstr "Usuwanie: {what}…"
-
-#: crates/glint-views/src/notices.rs
-msgid "Restoring {what}…"
-msgstr "Przywracanie: {what}…"
-
 #. shown when Undo (Ctrl+Z) was pressed again and waits for the one before it to end.
 #: crates/glint-views/src/notices.rs
 msgid "Undoing…"
@@ -23347,6 +24050,27 @@ msgstr "Pomiń je"
 #: crates/glint-views/src/notices.rs
 msgid "Replace them"
 msgstr "Zamień je"
+
+#. a count of one: {n} is 1
+#: crates/glint-views/src/notices.rs
+msgid "Rename {n} more item the same way?"
+msgstr "Zmienić w ten sam sposób nazwę jeszcze {n} elementu?"
+
+#. a count other than one: {n} is the number
+#. and in this language 0, 5 to 21, 25 to 31…, and the next form if left empty
+#: crates/glint-views/src/notices.rs
+msgid "Rename {n} more items the same way?"
+msgstr "Zmienić w ten sam sposób nazwy jeszcze {n} elementów?"
+
+#. the count is 2 to 4, 22 to 24…: it ends in 2, 3 or 4, but not in 12, 13 or 14
+msgctxt "few"
+msgid "Rename {n} more items the same way?"
+msgstr "Zmienić w ten sam sposób nazwy jeszcze {n} elementów?"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/notices.rs
+msgid "Rename ({0})"
+msgstr "Zmień nazwę ({0})"
 
 #: crates/glint-views/src/notices.rs
 msgid "What you type already narrows what's shown in it."
@@ -23498,6 +24222,29 @@ msgstr "Dodano „{name}” do „{archive}”"
 #: crates/glint-views/src/notices.rs
 msgid "Added {what} to “{archive}”"
 msgstr "Dodano {what} do „{archive}”"
+
+#: crates/glint-views/src/notices.rs
+msgid "Moved “{name}” into “{archive}”"
+msgstr "Przeniesiono „{name}” do „{archive}”"
+
+#: crates/glint-views/src/notices.rs
+msgid "Moved {what} into “{archive}”"
+msgstr "Przeniesiono {what} do „{archive}”"
+
+#. the file was to be deleted, as it is in an archive now. It wasn't.
+#: crates/glint-views/src/notices.rs
+msgid "“{name}” stays where it is"
+msgstr "„{name}” pozostaje na swoim miejscu"
+
+#. {what} is such as "3 items". They were to be deleted, as they are in an archive now. They weren't.
+#: crates/glint-views/src/notices.rs
+msgid "{what} stay where they are"
+msgstr "Pozostają na swoim miejscu: {what}"
+
+#. {archive} is the name of an archive, such as "photos.zip". "It" is the file, the folder or the items that the title names.
+#: crates/glint-views/src/notices.rs
+msgid "“{archive}” doesn't hold all of it as it is now"
+msgstr "„{archive}” nie zawiera wszystkiego w obecnej postaci"
 
 #: crates/glint-views/src/notices.rs
 msgid "{doing}… {percent}%"
@@ -23893,6 +24640,91 @@ msgstr "Zezwól…"
 msgid "The plugin “{name}” needs {engine}, which runs its code."
 msgstr ""
 "Wtyczka „{name}” potrzebuje programu {engine}, który uruchamia jej kod."
+
+#~ msgid "pdu · measuring…"
+#~ msgstr "pdu · mierzenie…"
+
+#~ msgid ""
+#~ "While Glint is running, its window shows how far copies, moves and "
+#~ "deletes of other programs are, File Explorer's too, and Glint asks before "
+#~ "they delete files for good. When a name is taken, a file is in use or an "
+#~ "administrator has to agree, Windows' window comes instead. Programs that "
+#~ "run as administrator keep Windows' windows."
+#~ msgstr ""
+#~ "Gdy Glint działa, jego okno pokazuje, ile już zrobiono podczas "
+#~ "kopiowania, przenoszenia i usuwania w innych programach, także w "
+#~ "Eksploratorze plików, a Glint pyta, zanim trwale usuną pliki. Gdy nazwa "
+#~ "jest już zajęta, plik jest w użyciu lub potrzebna jest zgoda "
+#~ "administratora, pojawia się zamiast tego okno systemu Windows. Programy "
+#~ "uruchomione jako administrator zachowują okna systemu Windows."
+
+#~ msgid "Close tab ({0})"
+#~ msgstr "Zamknij kartę ({0})"
+
+#~ msgid "Windows doesn't keep recently opened items"
+#~ msgstr "Windows nie zapisuje ostatnio otwieranych elementów"
+
+#~ msgid ""
+#~ "It's set not to, in Settings → Personalization → Start: Show recently "
+#~ "opened items in Start, Jump Lists and File Explorer. Turned on, the files "
+#~ "you open in any app come here."
+#~ msgstr ""
+#~ "Wyłączono to w opcji Ustawienia → Personalizacja → Start: Pokaż ostatnio "
+#~ "otwierane elementy w menu Start, na listach szybkiego dostępu i w "
+#~ "Eksploratorze plików. Po jej włączeniu będą tu trafiać pliki otwierane w "
+#~ "dowolnej aplikacji."
+
+#~ msgid ""
+#~ "Archives open read-only in Glint. Copy items out of the archive to change "
+#~ "them."
+#~ msgstr ""
+#~ "Archiwa otwierają się w Glint w trybie tylko do odczytu. Skopiuj elementy "
+#~ "poza archiwum, aby je zmienić."
+
+#~ msgid "An archive, opened like a folder (read-only)"
+#~ msgstr "Archiwum otwarte jak folder (tylko do odczytu)"
+
+#~ msgid ""
+#~ "Glint opens archives read-only. Copy ({0}), copy to the other pane or "
+#~ "drag items to get them out; to change what's in the archive, copy it out "
+#~ "first."
+#~ msgstr ""
+#~ "Glint otwiera archiwa w trybie tylko do odczytu. Skopiuj ({0}), skopiuj "
+#~ "do drugiego panelu lub przeciągnij elementy, aby je wydobyć; aby zmienić "
+#~ "zawartość archiwum, najpierw skopiuj ją poza archiwum."
+
+#~ msgid ""
+#~ "Glint already had the list of what's in {name} ({items}) in memory, and "
+#~ "listed this folder from it in {read}; it was on screen {shown} after the "
+#~ "click. The archive is read-only."
+#~ msgstr ""
+#~ "Glint miał już w pamięci spis zawartości archiwum {name} ({items}) i na "
+#~ "jego podstawie odczytał ten folder w {read}; na ekranie pojawił się "
+#~ "{shown} po kliknięciu. Archiwum jest tylko do odczytu."
+
+#~ msgid ""
+#~ "Glint read the list of what's in {name} ({items}) in {archive_read}, "
+#~ "without extracting anything; this folder was on screen {shown} after the "
+#~ "click. The archive is read-only."
+#~ msgstr ""
+#~ "Glint odczytał spis zawartości archiwum {name} ({items}) w "
+#~ "{archive_read}, bez rozpakowywania plików; ten folder pojawił się na "
+#~ "ekranie {shown} po kliknięciu. Archiwum jest tylko do odczytu."
+
+#~ msgid ""
+#~ "Glint opens archives to look inside and copy out. To change what's in "
+#~ "one, copy it out first."
+#~ msgstr ""
+#~ "Glint otwiera archiwa do podglądu i kopiowania zawartości. Aby zmienić "
+#~ "zawartość archiwum, najpierw ją skopiuj na zewnątrz."
+
+#~ msgid "Archives are read-only"
+#~ msgstr "Archiwa są tylko do odczytu"
+
+#~ msgid "Archives are read-only: open a folder in the other pane to copy into"
+#~ msgstr ""
+#~ "Archiwa są tylko do odczytu: otwórz folder w drugim panelu, aby do niego "
+#~ "skopiować"
 
 #~ msgid "To the Recycle Bin (Shift: for good)"
 #~ msgstr "Do Kosza (Shift: trwale)"

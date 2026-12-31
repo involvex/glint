@@ -71,8 +71,8 @@ lines say which.
 
 | Check | What it proves |
 | :--- | :--- |
-| `launch` | The app starts on the folder passed on the command line: a window called Glint, the tab named after the folder, the address bar, command bar and sidebar named, and the list showing exactly what is on disk, folders first (an Arabic file name included) |
-| `keyboard-list` | Down/Up move the selection, Home/End jump, a typed letter jumps to a name (type-ahead), Enter opens a folder, Backspace goes back, Alt+Up and Ctrl+Backspace go to the parent |
+| `launch` | The app starts on the folder passed on the command line: a window named after that folder, the tab named after it too, the address bar, command bar and sidebar named, and the list showing exactly what is on disk, folders first (an Arabic file name included) |
+| `keyboard-list` | Down/Up move the selection, Home/End jump, a typed letter jumps to a name (type-ahead), Enter opens a folder (the window is named after it too), Backspace goes back, Alt+Up and Ctrl+Backspace go to the parent |
 | `address-bar` | Ctrl+L opens the address box, a typed path plus Enter opens that folder, Ctrl+Backspace deletes a word there and goes nowhere, Escape cancels and leaves the folder as it was, a breadcrumb and the Up button go up |
 | `context-menu` | A right-click on the empty list opens the *Folder menu* with its items; Escape closes it; **New folder** from it creates a folder, in the rename box, named as typed, on disk |
 | `rename-undo` | Right-click a row, **Rename** from the *Item menu* opens the real rename box, the new name reaches the disk; an Arabic name typed into the box (F2) arrives intact; two presses of Ctrl+Z put both names back |
@@ -83,6 +83,7 @@ lines say which.
 | `drag-move` | The same drag with no key held moves it, as both folders are on one drive |
 | `drop-from-explorer` | A file dragged out of a real File Explorer window (opened on the scratch folder) onto a folder row of Glint is moved in, and leaves the Explorer folder |
 | `drop-after-key` | The same drop also works after a key was pressed in Glint |
+| `drag-from-behind` | With a File Explorer window lying over Glint, a file dragged out of Glint into that window arrives there and Glint stays behind it; a plain click on the file brings Glint to the front, once the button is let go |
 | `quick-look` | Space opens Quick Look named after the file and showing its text, the right arrow moves to the next item, Space and Escape close it |
 | `command-bar` | The buttons: New folder, Copy (onto the real clipboard) and Paste (Windows names the copy), Rename (and Escape), Grid and List (the layout really changes), the palette opened from the dock and a command run from it, the View and Tools menus |
 | `zoom-layout` | Ctrl and the real wheel over a folder's row lay the folder out in tiles (the grid, at its smallest), and a notch back out is the list again; the folder and its items stay as they were each time, and out from the list goes nowhere (0.13.0 opened the folder under the pointer, and went to the one above) |

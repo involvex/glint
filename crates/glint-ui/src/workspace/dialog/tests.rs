@@ -14,6 +14,7 @@ use crate::testing;
 use glint_core::file_dialog::Outcome;
 use glint_model::file_dialog::{Answer, Wants};
 use glint_model::location::Location;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -181,6 +182,17 @@ fn alt_and_the_underlined_letter_press_the_dialogs_button(cx: &mut TestAppContex
     rig.press("alt-o");
     let given = Call::Give(Answer::Files(vec![PathBuf::from(AT).join("notes.txt")]));
     assert_eq!(rig.dialog.calls(), [given]);
+}
+
+/// A dialog's window keeps the title the program gave it, even while the folder in it changes name.
+#[gpui_kit::test]
+fn a_dialog_window_keeps_the_title_the_program_gave_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, Wants::Save);
+    rig.visual.update(TestWindowExt::render_frame);
+    let named = rig
+        .workspace
+        .read_with(&rig.visual, |workspace, _| workspace.window_title().map(str::to_owned));
+    assert_eq!(named, None, "a dialog's window keeps the program's title");
 }
 
 #[gpui_kit::test]

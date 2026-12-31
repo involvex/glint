@@ -16,6 +16,7 @@ impl Run {
             Run::Command(command) => Some(command_key(*command).to_string()),
             Run::Do(task) => Some(task_key(task)),
             Run::Ask(event) => event_key(event),
+            Run::Toggle(switch) => Some(format!("toggle:{switch:?}")),
         }
     }
 }
@@ -47,6 +48,7 @@ fn command_key(command: Command) -> &'static str {
         Command::ColumnsView => "cmd:columns-view",
         Command::ToggleHidden => "cmd:toggle-hidden",
         Command::TogglePreview => "cmd:toggle-preview",
+        Command::DiskUsage => "cmd:disk-usage",
         Command::GridLarger => "cmd:grid-larger",
         Command::GridSmaller => "cmd:grid-smaller",
     }
@@ -68,7 +70,8 @@ fn task_key(task: &Task) -> String {
         Task::RefreshDrives => "task:refresh-drives",
         Task::Eject { .. } => "task:eject",
         Task::GetAccess(_) => "task:get-access",
-        Task::WindowsMenu { .. } => "task:windows-menu",
+        Task::WindowsMenu(_) => "task:windows-menu",
+        Task::NewFile(_) => "task:new-file",
         Task::OpenTerminal(_) => "task:open-terminal",
         Task::OpenWith(_) => "task:open-with",
         Task::RunAsAdmin(_) => "task:run-as-admin",
@@ -134,6 +137,7 @@ fn event_key(event: &MenuEvent) -> Option<String> {
         MenuEvent::ExportMarks { .. } => "do:export-marks",
         MenuEvent::CheckSums { .. } => "do:check-sums",
         MenuEvent::FolderSizes => "do:folder-sizes",
+        MenuEvent::DiskUsage { .. } => "do:disk-usage",
         MenuEvent::NewTextDocument => "do:new-text-document",
         MenuEvent::NewOfKind { ext } => return Some(format!("do:new:{}", ext.to_lowercase())),
         MenuEvent::BatchRenameFolder => "do:batch-rename-folder",

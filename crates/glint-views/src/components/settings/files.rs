@@ -12,7 +12,8 @@ use crate::{actions, core_bridge, i18n, state, t, theme};
 use glint_model::entries::FoldersAt;
 use glint_model::grid::{TILE_SIZES, TileSize};
 use glint_model::location::Location;
-use glint_model::store::{PreviewPlace, Settings, StartFolder, ViewMode};
+use glint_model::store::{NewTabAt, PreviewPlace, Settings, StartFolder, ViewMode};
+use std::path::{Path, PathBuf};
 
 impl SettingsView {
     /// What Glint opens on.
@@ -53,7 +54,7 @@ impl SettingsView {
 
     /// What a folder lists, and how.
     pub(super) fn listing(s: &Settings, t: &theme::Tokens, cx: &App) -> AnyElement {
-        let rows = vec![
+        let mut rows = vec![
             Self::flag(
                 "show-hidden",
                 t!("Show hidden items"),
@@ -122,6 +123,22 @@ impl SettingsView {
                 |s, v| s.list.double_click_up = v,
                 t,
             ),
+        ];
+        rows.extend(Self::rows_of_the_list(s, t));
+        rows.push(Self::flag(
+            "show-readme",
+            t!("A folder's README above the list"),
+            Some(t!("Its README.md, folded to its title until you open it")),
+            s.folder.show_readme,
+            |s, v| s.folder.show_readme = v,
+            t,
+        ));
+        widgets::section("listing", t!("The list"), None, rows, t)
+    }
+
+    /// What the list's rows show besides the names.
+    fn rows_of_the_list(s: &Settings, t: &theme::Tokens) -> [AnyElement; 3] {
+        [
             Self::flag(
                 "list-thumbnails",
                 t!("Thumbnails in the list"),
@@ -142,15 +159,16 @@ impl SettingsView {
                 t,
             ),
             Self::flag(
-                "show-readme",
-                t!("A folder's README above the list"),
-                Some(t!("Its README.md, folded to its title until you open it")),
-                s.folder.show_readme,
-                |s, v| s.folder.show_readme = v,
+                "size-on-disk",
+                t!("Size on disk"),
+                Some(t!(
+                    "What files and folders really take up, beside their size: a column, a sort and a choice in the Disk usage map. Compressed files and files in the cloud can take up less"
+                )),
+                s.list.on_disk,
+                Settings::say_on_disk,
                 t,
             ),
-        ];
-        widgets::section("listing", t!("The list"), None, rows, t)
+        ]
     }
 
     /// The grid's tiles.
@@ -390,9 +408,32 @@ impl SettingsView {
         )
     }
 
-    /// What becomes of a folder's new tab.
-    pub(super) fn tabs(s: &Settings, t: &theme::Tokens) -> AnyElement {
-        let rows = vec![Self::flag(
+    /// What a new tab opens, and what becomes of a folder's.
+    pub(super) fn tabs(s: &Settings, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = vec![Self::choice(
+            named(
+                "new-tabs-open",
+                t!("New tabs open"),
+                Some(keyed("With {0}, or the + beside the tabs", &[&actions::NewTab])),
+            ),
+            &s.tabs.opens_at,
+            vec![
+                // For translators: a new tab opens the folder that is open already.
+                (NewTabAt::Here, t!("Same folder")),
+                (NewTabAt::Home, t!("Home")),
+                (NewTabAt::Recent, t!("Recent")),
+                (NewTabAt::ThisPc, t!("This PC")),
+                // For translators: a new tab opens a folder that you pick.
+                (NewTabAt::Picked, t!("Another folder")),
+            ],
+            |s, v| s.tabs.opens_at = v,
+            t,
+            cx,
+        )];
+        if s.tabs.opens_at == NewTabAt::Picked {
+            rows.push(Self::new_tab_folder(&s.tabs.folder, t, cx));
+        }
+        rows.push(Self::flag(
             "new-tabs-in-front",
             t!("Switch to new tabs"),
             Some(t!(
@@ -401,8 +442,30 @@ impl SettingsView {
             s.tabs.new_in_front,
             |s, v| s.tabs.new_in_front = v,
             t,
-        )];
+        ));
         widgets::section("tabs", t!("Tabs"), None, rows, t)
+    }
+
+    /// The folder that new tabs open, and the way to pick it.
+    fn new_tab_folder(folder: &Path, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
+        #[expect(clippy::disallowed_methods, reason = "the row names the folder on screen")]
+        let shown = folder.to_string_lossy().into_owned();
+        let start = shown.clone();
+        let hint = if shown.is_empty() {
+            t!("None yet, so they open the same folder")
+        } else {
+            shown.into()
+        };
+        let pick = widgets::button("new-tab-folder", t!("Choose a folder…"), Some(IconName::FolderOpen)).on_click(
+            cx.listener(move |this, _, window, cx| {
+                let title = t!("A folder for new tabs");
+                this.browse(&title, start.clone(), window, cx, |s, picked| {
+                    // The picker names the folder as text.
+                    s.tabs.folder = PathBuf::from(picked);
+                });
+            }),
+        );
+        setting_row(t!("Folder for new tabs"), Some(hint), vec![pick.into_any_element()], t)
     }
 
     /// Folders side by side.
@@ -418,6 +481,33 @@ impl SettingsView {
             t,
         )];
         widgets::section("panes", t!("Panes"), None, rows, t)
+    }
+
+    /// How labels and tags look, and what the sidebar's do.
+    pub(super) fn label_signs(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![
+            Self::flag(
+                "mark-ribbons",
+                t!("Tag icons instead of dots"),
+                Some(t!(
+                    "A small ribbon in the color of the label or the tag, in the sidebar, beside the files, in the menus and in the preview"
+                )),
+                s.marks.ribbons,
+                |s, v| s.marks.ribbons = v,
+                t,
+            ),
+            Self::flag(
+                "mark-drag",
+                t!("Drag labels and tags"),
+                Some(t!(
+                    "Files dropped on a label or a tag in the sidebar get it, and so does a file or a folder that one is dragged onto. With a selected item, all that is selected gets it"
+                )),
+                s.marks.drag,
+                |s, v| s.marks.drag = v,
+                t,
+            ),
+        ];
+        widgets::section("label-signs", t!("Labels and tags"), None, rows, t)
     }
 
     /// What is over the drives.
@@ -455,7 +545,7 @@ impl SettingsView {
                         cx,
                         |s, picked| {
                             // The picker names the folder as text.
-                            let picked = std::path::PathBuf::from(picked);
+                            let picked = PathBuf::from(picked);
                             if !s.gallery_folders.iter().any(|f| same_item(f, &picked)) {
                                 s.gallery_folders.push(picked);
                             }
@@ -561,6 +651,16 @@ impl SettingsView {
                 |s, v| s.preview.windows_previewers = v,
                 t,
             ),
+            Self::flag(
+                "video-covers",
+                t!("Show covers for videos"),
+                Some(t!(
+                    "The cover in the file, or a picture from the video, as in File Explorer. Press it to play the video"
+                )),
+                s.videos.covers,
+                |s, v| s.videos.covers = v,
+                t,
+            ),
         ];
         widgets::section("preview", t!("Preview"), None, rows, t)
     }
@@ -580,6 +680,21 @@ impl SettingsView {
         widgets::section("quick-look", t!("Quick Look"), None, rows, t)
     }
 
+    /// Whose window Properties open.
+    pub(super) fn properties(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![Self::flag(
+            "own-properties",
+            t!("Show Properties in Glint's own window"),
+            Some(t!(
+                "It opens at once, says what fills a folder and who may change a file, and has a button for Windows' own window. Shortcuts, drives and files on a phone always open that one. Off, everything does"
+            )),
+            s.properties.own_window,
+            |s, v| s.properties.own_window = v,
+            t,
+        )];
+        widgets::section("properties", t!("Properties"), None, rows, t)
+    }
+
     /// Who copies and moves, and how.
     pub(super) fn copying(s: &Settings, t: &theme::Tokens) -> AnyElement {
         let rows = vec![
@@ -591,6 +706,16 @@ impl SettingsView {
                 )),
                 s.transfers.fast,
                 |s, v| s.transfers.fast = v,
+                t,
+            ),
+            Self::flag(
+                "own-progress",
+                t!("Show progress in Glint's own window"),
+                Some(t!(
+                    "A copy, move or delete that takes a while says how far it is, with Pause and Cancel. Off, Windows' own window does. It also does when a name is taken, as Windows then asks what to keep"
+                )),
+                s.transfers.own_progress,
+                |s, v| s.transfers.own_progress = v,
                 t,
             ),
             Self::flag(
@@ -641,6 +766,35 @@ impl SettingsView {
             ),
         ];
         widgets::section("deleting", t!("Deleting"), None, rows, t)
+    }
+
+    /// Where a new archive is made, and what becomes of what it is made of.
+    pub(super) fn archives(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![
+            Self::flag(
+                "archives-delete-originals",
+                t!("Delete the originals after archiving"),
+                Some(t!(
+                    "Items that are compressed or dropped on an archive go to the Recycle Bin once the archive is checked to hold all of them. Undo brings them back"
+                )),
+                s.archives.deletes_originals,
+                |s, v| s.archives.deletes_originals = v,
+                t,
+            ),
+            Self::flag(
+                "archives-in-other-pane",
+                t!("Save new archives in the other pane"),
+                // For translators: "Compress to" is a menu's name.
+                Some(t!(
+                    "With two panes, Compress to makes the archive in the folder of the other pane instead of beside the items"
+                )),
+                s.archives.in_other_pane,
+                |s, v| s.archives.in_other_pane = v,
+                t,
+            ),
+        ];
+        // For translators: the title of the settings about zip and 7z files.
+        widgets::section("archives", t!("Archives"), None, rows, t)
     }
 
     /// Glint on File Explorer's menu, and in its place.

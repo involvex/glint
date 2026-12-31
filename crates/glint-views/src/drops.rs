@@ -4,17 +4,17 @@
 //! says what the drop does, by File Explorer's rule). Glint's drop target (`platform::dragdrop`) shows Windows' cursor and
 //! drag picture; this module turns its events into GPUI's, and carries the view's answer back.
 
-use crate::components::slim;
-use crate::explorer::{DropAction, Opening, explorer};
+use crate::explorer::{DropAction, Opening, droppable, explorer, try_explorer};
 use crate::platform::dragdrop::{
     Answer, DropAnswers, DropEffect, DropEvent, DropPlace, Under, are_promised, drive_of_all, effect_for,
 };
 use crate::t;
 use glint_model::location::Location;
+use glint_model::paths::in_archive_path;
 use glint_win::window::drop::Drag;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, DragMoveEvent, ExternalPaths, FileDropEvent, Global, Hsla, Pixels,
-    PlatformInput, Point, StyleRefinement, Styled, Window, point, px,
+    App, AppContext as _, Context, DragMoveEvent, ExternalPaths, FileDropEvent, Global, Hsla, Pixels, PlatformInput,
+    Point, StyleRefinement, Styled, Window, point, px,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -54,8 +54,6 @@ struct FolderDrag {
     /// Which drag it is, to know the one a look at the disk was for.
     serial: usize,
     folders: Vec<PathBuf>,
-    /// Where something over the lists takes the folders, which the lists then leave alone.
-    covered: Option<Bounds<Pixels>>,
 }
 
 impl Global for FolderDrag {}
@@ -68,20 +66,12 @@ pub fn folders(cx: &App) -> &[PathBuf] {
         .unwrap_or_default()
 }
 
-/// Has `bounds` of the window take the folders that are dragged, over whatever list is under it (None: nothing does).
-pub fn cover(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
-    if cx.has_global::<FolderDrag>() {
-        cx.global_mut::<FolderDrag>().covered = bounds;
-    }
-}
-
-/// Whether the files that are dragged are over the element beside the sidebar that hears `event`, with nothing over it there
-/// that takes them ([`cover`], or a sidebar that opens on hover): only then does it light and answer.
+/// Whether the files that are dragged are over the element that hears `event`, with nothing over it there that takes the
+/// mouse, as a menu or a dialog does. Only then does it light and [`answer`]: files that are let go anywhere else in its
+/// bounds aren't dropped on it.
 #[must_use]
-pub fn are_over(event: &DragMoveEvent<ExternalPaths>, cx: &App) -> bool {
-    let at = event.event.position;
-    let covered = cx.try_global::<FolderDrag>().and_then(|drag| drag.covered);
-    slim::is_at(None, event.bounds, at, cx) && !covered.is_some_and(|bounds| bounds.contains(&at))
+pub fn are_over(event: &DragMoveEvent<ExternalPaths>) -> bool {
+    event.is_hovered
 }
 
 /// A drag of `files` has come over a window: whether they are folders is found out off the UI thread, as a share that is
@@ -116,21 +106,41 @@ fn look_for_folders(files: &[PathBuf], cx: &mut App) {
 fn forget_folders(cx: &mut App) {
     let over = cx.default_global::<FolderDrag>();
     over.serial = over.serial.wrapping_add(1);
-    over.covered = None;
     if !std::mem::take(&mut over.folders).is_empty() {
         cx.refresh_windows();
     }
 }
 
-/// What the drop being made does with `files` in the folder `dest`: copy, move or link them. It is worked out for the
-/// folder that takes them, as the dragged picture may still be of the place the pointer was over just before. `None`
+/// What `dest` is to a drop: a folder, the Recycle Bin, or an archive that files are added to.
+fn place(dest: &Path, cx: &App) -> DropPlace {
+    match try_explorer(cx) {
+        Some(explorer) => explorer.read(cx).drop_place(dest, cx),
+        None => DropPlace::of(dest),
+    }
+}
+
+/// Whether a drop of `files` into `dest` is taken, for a place of which no more is known than its path: a folder that
+/// they aren't all in already, nor in one of them, or an archive that files can be added to. A folder that is only called
+/// like an archive that takes none is refused too.
+#[must_use]
+pub fn are_taken(files: &[PathBuf], dest: &Path, cx: &App) -> bool {
+    // Paths inside an archive are text.
+    let is_archived = dest.to_str().is_some_and(in_archive_path);
+    let Some(explorer) = try_explorer(cx).map(|explorer| explorer.read(cx)) else {
+        return !is_archived && files.iter().any(|file| droppable(file, dest));
+    };
+    (!is_archived || explorer.adds_to_archive(dest)) && explorer.takes_drop(files, dest)
+}
+
+/// What the drop being made does with `files` in `dest`, a folder or an archive: copy, move or link them. It is worked out
+/// for the place that takes them, as the dragged picture may still be of the one the pointer was over just before. `None`
 /// only outside a drop: a refused drop isn't handed over, so a view's `on_drop` always has one.
 pub fn action(files: &[PathBuf], dest: &Path, cx: &App) -> Option<DropAction> {
     let drag = cx.try_global::<Drops>()?.dropped?;
     if are_promised(files) {
         return Some(DropAction::Fetch);
     }
-    match effect_for(&drag, drive_of_all(files).as_deref(), &DropPlace::of(dest)) {
+    match effect_for(&drag, drive_of_all(files).as_deref(), &place(dest, cx)) {
         DropEffect::None => None,
         DropEffect::Copy => Some(DropAction::Copy),
         DropEffect::Move => Some(DropAction::Move),
@@ -138,10 +148,10 @@ pub fn action(files: &[PathBuf], dest: &Path, cx: &App) -> Option<DropAction> {
     }
 }
 
-/// What a drop at the pointer would do, from the view under it. Call it from `on_drag_move` when the pointer is inside
-/// your element (`event.bounds.contains(&event.event.position)`: GPUI calls every listener on each move). Windows is told
-/// of it at once: the cursor and the drag picture's words follow, and a drop goes nowhere if it was refused. Nothing
-/// answering means no drop there: each move starts refused.
+/// What a drop at the pointer would do, from the view under it. Call it from `on_drag_move` when the files are over your
+/// element ([`are_over`]: GPUI calls every listener on each move). Windows is told of it at once: the cursor and the drag
+/// picture's words follow, and a drop goes nowhere if it was refused. Nothing answering means no drop there: each move
+/// starts refused.
 pub fn answer(cx: &App, answer: Answer) {
     if let Some(drops) = cx.try_global::<Drops>() {
         drops.answers.set(answer);
@@ -300,14 +310,20 @@ pub(crate) fn serial(cx: &App) -> usize {
     cx.try_global::<FolderDrag>().map_or(0, |drag| drag.serial)
 }
 
-/// What the dragged picture says for a drop into the folder `dest`, called `name`: "Copy to Documents", "Move to
-/// Documents".
-pub fn into_folder(name: impl Into<String>, dest: &Path) -> Under {
+/// What the dragged picture says for a drop into `dest`, a folder or an archive called `name`: "Copy to Documents", "Move
+/// to Documents", "Add to photos.zip".
+pub fn into_folder(name: impl Into<String>, dest: &Path, cx: &App) -> Under {
+    let place = place(dest, cx);
+    let copy = match place {
+        // For translators: said beside files held over an archive, %1 being its name, such as "photos.zip".
+        DropPlace::Archive { .. } => t!("Add to %1"),
+        DropPlace::Aside | DropPlace::Folder { .. } | DropPlace::RecycleBin => t!("Copy to %1"),
+    };
     Under {
         name: name.into(),
-        copy: t!("Copy to %1").to_string(),
+        copy: copy.to_string(),
         moves: t!("Move to %1").to_string(),
-        place: DropPlace::of(dest),
+        place,
     }
 }
 
@@ -363,6 +379,8 @@ impl Lit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::explorer::fake::FakeDisk;
+    use crate::explorer::init_with;
     use crate::kit::prelude::*;
     use crate::testing::{self, drag_for, plain_drag};
     use gpui_kit::test::TestWindowExt as _;
@@ -386,8 +404,9 @@ mod tests {
                     .flex_1()
                     .on_drag_move::<ExternalPaths>(cx.listener(
                         move |_, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                            if event.bounds.contains(&event.event.position) {
-                                answer(cx, Answer::Accept(into_folder(folder, Path::new(folder))));
+                            if are_over(event) {
+                                let under = into_folder(folder, Path::new(folder), cx);
+                                answer(cx, Answer::Accept(under));
                             }
                         },
                     ))
@@ -485,6 +504,22 @@ mod tests {
         visual.run_until_parked();
         let dropped = visual.update(|_, cx| view.read(cx).dropped.clone());
         assert_eq!(dropped, vec![(files, FOLDERS[1], Some(DropAction::Copy))]);
+    }
+
+    #[gpui_kit::test]
+    fn an_archive_takes_files_where_it_can_be_written_and_says_that_they_are_added(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        cx.update(|cx| init_with(cx, FakeDisk::new().source()));
+        let files = [PathBuf::from(r"C:\Docs\report.pdf")];
+        cx.update(|cx| {
+            let taken = |dest: &str| are_taken(&files, Path::new(dest), cx);
+            assert!(taken(r"C:\Docs\photos.zip") && taken(r"C:\Docs\photos.7z\2024"));
+            assert!(!taken(r"C:\Docs\photos.rar") && !taken(r"C:\Docs\photos.zip\inner.zip"));
+            let under = into_folder("photos.zip", Path::new(r"C:\Docs\photos.zip"), cx);
+            assert_eq!((under.copy.as_str(), under.moves.as_str()), ("Add to %1", "Move to %1"));
+            assert_eq!(under.place, DropPlace::Archive { moves: false });
+        });
     }
 
     #[gpui_kit::test]

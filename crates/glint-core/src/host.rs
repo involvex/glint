@@ -68,6 +68,11 @@ pub enum Event {
     Search(crate::SearchEvent),
     /// The copy queue's jobs as they are now (`queue.rs`).
     CopyQueue(Vec<crate::queue::JobView>),
+    /// What Windows' copy engine is at for longer than a moment, as it is now (`shell/progress.rs`).
+    Operations(Vec<crate::shell::progress::Operation>),
+    /// What Windows asks before other programs delete files, where Glint's window does instead: all the questions that wait
+    /// for an answer now (`operation_window/question.rs`).
+    DeleteQuestions(Vec<crate::operation_window::Question>),
     /// The Gallery read the dates of more of its pictures (`gallery.rs`).
     GalleryDated,
     /// A Glint that stood in for another program's file dialog has something to remember (`file_dialog.rs`).
@@ -408,42 +413,47 @@ impl Manager for Window {
     }
 }
 
-/// Windows preview handlers hold the files they show open; before a file is renamed, moved, recycled or replaced, the
-/// UI releases them. The UI registers how.
+/// Windows' preview handlers and its PDF reader hold the files they show open; before a file is renamed, moved, recycled
+/// or replaced, the UI releases them. The UI registers how.
 pub mod previews {
     use std::any::Any;
-    use std::sync::OnceLock;
+    use std::sync::{Arc, PoisonError, RwLock};
 
     type Release = dyn Fn(&[String]) -> Freed + Send + Sync;
-    /// How the UI releases the files its previews hold. Process-wide, as the UI sets it once and any file operation may
-    /// need it.
-    static RELEASE: OnceLock<Box<Release>> = OnceLock::new();
+    /// How the UI releases the files its previews hold, for each kind of preview that does. Process-wide, as the UI adds
+    /// each once and any file operation may need them.
+    static RELEASE: RwLock<Vec<Arc<Release>>> = RwLock::new(Vec::new());
 
     /// Files that the previews keep away from until this is dropped.
     #[derive(Debug, Default)]
     #[must_use = "the previews may open the files again as soon as this is dropped"]
     pub struct Freed {
-        _until: Option<Box<dyn Any + Send>>,
+        until: Vec<Box<dyn Any + Send>>,
     }
 
     impl Freed {
         /// Files that the previews keep away from until `guard` is dropped, which tells them.
         pub fn until(guard: impl Any + Send) -> Self {
             Self {
-                _until: Some(Box::new(guard)),
+                until: vec![Box::new(guard)],
             }
         }
     }
 
-    /// Set once by the UI at start.
-    pub fn set_release_hook(release: impl Fn(&[String]) -> Freed + Send + Sync + 'static) {
-        let _ = RELEASE.set(Box::new(release));
+    /// Called once by the UI for each kind of preview that holds files.
+    pub fn add_release_hook(release: impl Fn(&[String]) -> Freed + Send + Sync + 'static) {
+        let mut hooks = RELEASE.write().unwrap_or_else(PoisonError::into_inner);
+        hooks.push(Arc::new(release));
     }
 
     /// Lets go of the files at `paths`, and of those in folders there, that a preview holds; nothing without a UI. Keep
     /// what it returns until the work on the files is over.
     pub fn release(paths: &[String]) -> Freed {
-        RELEASE.get().map_or_else(Freed::default, |release| release(paths))
+        // Not locked while they run, as each may wait for a preview.
+        let hooks = RELEASE.read().unwrap_or_else(PoisonError::into_inner).clone();
+        Freed {
+            until: hooks.iter().flat_map(|release| release(paths).until).collect(),
+        }
     }
 }
 

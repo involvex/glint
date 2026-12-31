@@ -231,8 +231,16 @@ function Get-AppWindows {
 
 function Get-MainWindow {
     $wins = Get-AppWindows
+    # Hidden start-up still uses the name Glint; from the first frame the window is named after the folder in front.
     foreach ($w in $wins) { if ($w.Title -eq 'Glint') { return $w } }
-    return $null
+    # Quick Search is 640 by 440 and has no title; the main window is the large one the run placed.
+    $best = $null
+    $area = 0
+    foreach ($w in $wins) {
+        $here = ($w.Right - $w.Left) * ($w.Bottom - $w.Top)
+        if ($here -gt $area) { $area = $here; $best = $w }
+    }
+    return $best
 }
 
 function Get-Root {

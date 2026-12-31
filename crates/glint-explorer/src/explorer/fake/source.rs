@@ -2,9 +2,9 @@
 
 use super::STAGE_ROOT;
 use super::actions::{sizes_failure, tree_size};
-use super::archives::{archive_failure, archive_refusal, contents_of, send_progress, wait_stage};
+use super::archives::{add, archive_failure, archive_refusal, contents_of, pack, send_progress, wait_stage};
 use super::operations::{
-    DiskError, apply, as_operation, copy_tree, entry_of, is_away, make_numbered, numbered, own_name, remove_tree, taken,
+    DiskError, apply, as_operation, copy_tree, entry_of, is_away, make_numbered, own_name, remove_tree, taken,
 };
 use super::search::walk;
 use super::{
@@ -12,7 +12,9 @@ use super::{
     empty_folder, failure, held_and_stopped, key,
 };
 use crate::explorer::actions_types::{Measured, PinState, QuarterTurn};
-use crate::explorer::archive_types::{OpenHow, ProgressSink, Promise, Skipped, StagePurpose, Staged};
+use crate::explorer::archive_types::{
+    AddRequest, CompressRequest, OpenHow, Packed, ProgressSink, Promise, Skipped, StagePurpose, Staged,
+};
 use crate::explorer::errors::{
     AccessError, ArchiveError, ClipboardError, CreateError, EjectError, FileOpError, FindError, InsideError,
     MountError, NewMenuError, OpenError, OpenWithError, QueueError, ResolveError, RevealError, ShellError, SizesError,
@@ -22,7 +24,7 @@ use crate::explorer::find_types::{FindOptions, Found, SearchIndex};
 use crate::explorer::folder_icons::Reach;
 use crate::explorer::nav::same_item;
 use crate::explorer::ops_types::{ClipboardFiles, ClipboardMode, FileOp, JobKind, NewItem, NewKind, Performed};
-use crate::explorer::source::{CompressRequest, DriveList, Effect, Fut, Resolved, Source};
+use crate::explorer::source::{DriveList, Effect, Fut, Resolved, Source};
 use crate::explorer::types::{Drive, DriveKind, KnownFolder, ListError, ListKind, Listed};
 use glint_core::access::Access;
 use glint_core::archive::Forgotten;
@@ -31,12 +33,13 @@ use glint_core::host::async_runtime::JoinError;
 use glint_core::host::ipc::Channel;
 use glint_core::index::Elsewhere;
 use glint_core::plugins::{Carried, Step};
+use glint_core::recycle::Held;
 use glint_core::shell::{Done, Mover, WindowsError};
 use glint_core::thumbs::FolderIcon;
 use glint_model::better_names::Told;
 use glint_model::covers::{Covers, covers};
 use glint_model::entries::FileEntry;
-use glint_model::location::Location;
+use glint_model::location::{Location, Moves};
 use glint_model::paths::{RECYCLE_BIN, into_text, parent_path};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -326,6 +329,16 @@ impl Source for FakeDisk {
         })
     }
 
+    fn recycle_held(&self) -> Fut<Option<Held>> {
+        let mut state = self.state.borrow_mut();
+        state.bin_asked += 1;
+        let held = state.folders.get(&key(RECYCLE_BIN)).map(|bin| Held {
+            items: u64::try_from(bin.entries.len()).unwrap_or(u64::MAX),
+            bytes: bin.entries.iter().map(|entry| entry.size).sum(),
+        });
+        Box::pin(async move { held })
+    }
+
     fn create_entry(&self, parent: &Path, name: &str, item: NewItem) -> Fut<Result<PathBuf, CreateError>> {
         let state = self.state.clone();
         let (parent, name) = (parent.to_path_buf(), name.to_string());
@@ -483,7 +496,7 @@ impl Source for FakeDisk {
         request: CompressRequest,
         lane: &str,
         progress: ProgressSink,
-    ) -> Fut<Result<Staged, ArchiveError>> {
+    ) -> Fut<Result<Packed, ArchiveError>> {
         let state = self.state.clone();
         let lane = lane.to_string();
         Box::pin(async move {
@@ -491,75 +504,34 @@ impl Source for FakeDisk {
             wait_stage(&state, &lane).await?;
             let mut state = state.borrow_mut();
             state.arch.compressions.push((request.clone(), lane));
-            let mut skipped = Vec::new();
-            for path in &request.paths {
-                if let Some(reason) = state.arch.skip.get(&key(path)) {
-                    skipped.push(Skipped {
-                        path: path.clone(),
-                        reason: reason.clone(),
-                    });
-                } else if entry_of(&state, path).is_none() {
-                    return Err(archive_failure(format!("Can't find “{path}”")));
-                }
-            }
+            let paths: Vec<PathBuf> = request.paths.iter().map(PathBuf::from).collect();
+            let (skipped, whole) = pack(&state, &paths)?;
             let archive =
                 make_numbered(&mut state, &request.folder, &request.name, NewItem::File).map_err(archive_failure)?;
-            Ok(Staged {
-                folder: request.folder,
-                paths: vec![into_text(archive)],
+            Ok(Packed {
+                archive: into_text(archive),
+                items: Vec::new(),
                 skipped,
                 bytes: 1,
+                whole: if request.check { whole } else { Vec::new() },
             })
         })
     }
 
     fn add_to_archive(
         &self,
-        paths: Vec<PathBuf>,
-        archive: &Path,
+        request: AddRequest,
         lane: &str,
         progress: ProgressSink,
-    ) -> Fut<Result<Staged, ArchiveError>> {
+    ) -> Fut<Result<Packed, ArchiveError>> {
         let state = self.state.clone();
-        let (archive, lane) = (archive.to_path_buf(), lane.to_string());
+        let lane = lane.to_string();
         Box::pin(async move {
             send_progress(&state, &progress);
             wait_stage(&state, &lane).await?;
             let mut state = state.borrow_mut();
-            state.arch.additions.push((paths.clone(), archive.clone(), lane));
-            // Core names the archive, its folder and what it skips by text, and so does the fake.
-            let archive_text = into_text(&archive);
-            if entry_of(&state, &archive).is_none() {
-                return Err(archive_failure(format!("Can't find “{archive_text}”")));
-            }
-            let mut held = contents_of(&state.arch, &archive);
-            let mut skipped = Vec::new();
-            for path in &paths {
-                if let Some(reason) = state.arch.skip.get(&key(path)) {
-                    skipped.push(Skipped {
-                        path: into_text(path),
-                        reason: reason.clone(),
-                    });
-                    continue;
-                }
-                let Some(entry) = entry_of(&state, path) else {
-                    return Err(archive_failure(format!("Can't find “{}”", into_text(path))));
-                };
-                // A name already at the top is numbered, as core numbers it.
-                let item = if entry.dir { NewItem::Folder } else { NewItem::File };
-                let free = (1..10_000)
-                    .map(|n| numbered(&entry.name, item, n))
-                    .find(|candidate| !held.iter().any(|(taken, _)| taken.eq_ignore_ascii_case(candidate)))
-                    .ok_or_else(|| archive_failure(format!("No free name for “{}”", entry.name)))?;
-                held.push((free, entry.size));
-            }
-            state.arch.contents.insert(key(&archive), held);
-            Ok(Staged {
-                folder: parent_path(&archive_text),
-                paths: vec![archive_text],
-                skipped,
-                bytes: 1,
-            })
+            state.arch.additions.push((request.clone(), lane));
+            add(&mut state, &request)
         })
     }
 
@@ -912,6 +884,47 @@ impl Source for FakeDisk {
         })
     }
 
+    fn keep_recent(&self, on: bool) {
+        self.state.borrow_mut().act.recent_kept.push(on);
+    }
+
+    fn want_on_disk(&self, on: bool) {
+        self.state.borrow_mut().act.on_disk_wanted.push(on);
+    }
+
+    fn count_recent(&self) -> Fut<usize> {
+        let state = self.state.borrow();
+        let lines = state.act.recent_held.split(|byte| *byte == b'\n');
+        let files = lines.filter(|line| !line.is_empty()).count();
+        Box::pin(async move { files })
+    }
+
+    fn recent_follows(&self, moves: Moves) -> Fut<()> {
+        self.state.borrow_mut().act.recent_followed.push(moves);
+        Box::pin(async {})
+    }
+
+    fn clear_recent(&self) -> Fut<io::Result<Vec<u8>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            if let Some(message) = failure(&state, "clear_recent") {
+                return Err(io::Error::other(message));
+            }
+            Ok(std::mem::take(&mut state.borrow_mut().act.recent_held))
+        })
+    }
+
+    fn restore_recent(&self, held: Vec<u8>) -> Fut<io::Result<()>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            if let Some(message) = failure(&state, "restore_recent") {
+                return Err(io::Error::other(message));
+            }
+            state.borrow_mut().act.recent_held.extend(held);
+            Ok(())
+        })
+    }
+
     fn set_wallpaper(&self, path: &Path) -> Fut<Result<(), ShellError>> {
         let state = self.state.clone();
         let path = path.to_path_buf();
@@ -990,6 +1003,7 @@ impl Source for FakeDisk {
             Ok(Measured {
                 total: tree_size(&state, &path),
                 sizes,
+                on_disk: None,
                 elapsed: 1.5,
                 engine: if indexed { "index" } else { "pdu" }.to_string(),
             })

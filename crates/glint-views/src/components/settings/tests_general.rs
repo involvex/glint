@@ -10,6 +10,7 @@ use crate::testing;
 use async_channel::RecvError;
 use glint_model::i18n::{Language, speaking};
 use glint_model::location::Location;
+use glint_model::store::NewTabAt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::sync::Arc;
@@ -317,6 +318,75 @@ fn when_a_name_opens_and_where_a_new_tab_goes_can_be_chosen(cx: &mut TestAppCont
     assert_eq!(chosen(&mut visual), (false, false, true));
 }
 
+/// Issue #148.
+#[gpui_kit::test]
+fn originals_can_go_once_they_are_archived_and_archives_be_made_in_the_other_pane(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    let chosen = |visual: &mut VisualTestContext| {
+        let archives = settings(visual).archives;
+        (archives.deletes_originals, archives.in_other_pane)
+    };
+    assert_eq!(chosen(&mut visual), (false, false));
+    go_to(&mut visual, "copying");
+    click(&mut visual, "settings-switch-archives-delete-originals");
+    assert_eq!(chosen(&mut visual), (true, false));
+    click(&mut visual, "settings-switch-archives-in-other-pane");
+    assert_eq!(chosen(&mut visual), (true, true));
+}
+
+/// Issue #155.
+#[gpui_kit::test]
+fn videos_can_begin_with_their_covers(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    assert!(!settings(&mut visual).videos.covers);
+    go_to(&mut visual, "preview");
+    click(&mut visual, "settings-switch-video-covers");
+    assert!(settings(&mut visual).videos.covers);
+}
+
+/// Issue #154.
+#[gpui_kit::test]
+fn what_a_new_tab_opens_can_be_chosen_and_its_folder_picked(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, _) = open_settings(cx, &fake, None);
+    let chosen = |visual: &mut VisualTestContext| {
+        let tabs = settings(visual).tabs;
+        (tabs.opens_at, tabs.folder)
+    };
+    let (pick, folder) = ("settings-button-new-tab-folder", Path::new("D:\\العمل"));
+    go_to(&mut visual, "tabs");
+    assert_eq!(chosen(&mut visual).0, NewTabAt::Here);
+    click(&mut visual, "settings-choice-new-tabs-open-3");
+    assert_eq!(chosen(&mut visual).0, NewTabAt::ThisPc);
+    assert_eq!(
+        label_of(&mut visual, pick),
+        None,
+        "the folder is asked for only where one is opened"
+    );
+    click(&mut visual, "settings-choice-new-tabs-open-4");
+    assert_eq!(chosen(&mut visual), (NewTabAt::Picked, PathBuf::new()));
+    // Cancel picks none.
+    for answer in [None, Some(r"D:\العمل".to_string())] {
+        lock(&fake.picks).push_back(answer);
+        click(&mut visual, pick);
+        settle(&mut visual, |_| lock(&fake.picks).is_empty());
+        visual.run_until_parked();
+    }
+    assert_eq!(chosen(&mut visual), (NewTabAt::Picked, folder.to_path_buf()));
+    // The next pick starts there.
+    lock(&fake.picks).push_back(None);
+    click(&mut visual, pick);
+    settle(&mut visual, |_| lock(&fake.picks).is_empty());
+    assert_eq!(
+        fake.calls().last().map(String::as_str),
+        Some(r"pick_folder A folder for new tabs from D:\العمل")
+    );
+    assert_eq!(chosen(&mut visual), (NewTabAt::Picked, folder.to_path_buf()));
+}
+
 /// Issue #117.
 #[gpui_kit::test]
 fn the_types_with_windows_icons_are_there_with_their_switch_and_can_be_typed_in_one_go(cx: &mut TestAppContext) {
@@ -481,6 +551,37 @@ fn the_file_dialogs_switch_and_the_programs_that_keep_windows_dialogs(cx: &mut T
     );
     click(&mut visual, "settings-left-to-windows-remove-0");
     assert_eq!(settings(&mut visual).file_dialogs.left_to_windows, ["msedge.exe"]);
+}
+
+/// Other programs' copies and deletes are Windows' to show until the switch is turned on, which leaves Glint's own as they
+/// are.
+#[gpui_kit::test]
+fn the_switch_for_other_programs_copies_and_deletes(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    go_to(&mut visual, "others-operations");
+    let switch = testing::by_id(&mut visual, "settings-switch-others-progress");
+    let label = "Use Glint for other programs' copies and deletes";
+    assert_eq!((switch.role(), switch.label()), (Some(Role::Switch), Some(label)));
+    let before = settings(&mut visual).transfers;
+    assert!(!before.others_progress && before.own_progress);
+    click(&mut visual, "settings-switch-others-progress");
+    let after = settings(&mut visual).transfers;
+    assert!(after.others_progress && after.own_progress);
+    assert!(!settings(&mut visual).file_dialogs.on);
+}
+
+#[gpui_kit::test]
+fn the_switch_for_glints_own_properties(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    go_to(&mut visual, "properties");
+    let switch = testing::by_id(&mut visual, "settings-switch-own-properties");
+    let label = "Show Properties in Glint's own window";
+    assert_eq!((switch.role(), switch.label()), (Some(Role::Switch), Some(label)));
+    assert!(settings(&mut visual).properties.own_window);
+    click(&mut visual, "settings-switch-own-properties");
+    assert!(!settings(&mut visual).properties.own_window);
 }
 
 /// Bug: the error of a picker that failed was dropped, so a Browse button seemed to do nothing.

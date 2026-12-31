@@ -9,6 +9,7 @@ use crate::file_dialog::FileDialogSettings;
 use crate::file_types::brings_an_icon;
 use crate::grid::TileSize;
 use crate::groups::GroupBy;
+use crate::i18n::Language;
 use crate::marks::{Label, default_labels};
 use crate::path_json;
 use crate::plugins::{OfPlugin, extension};
@@ -146,6 +147,23 @@ pub enum StartFolder {
     Last,
 }
 
+/// What a new tab shows that is opened for no folder: with `Ctrl+T`, or with the + beside the tabs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewTabAt {
+    /// The folder of the tab in front, the default.
+    #[default]
+    Here,
+    /// The home folder.
+    Home,
+    /// The This PC page.
+    ThisPc,
+    /// The Recent files page.
+    Recent,
+    /// The folder picked for it ([`TabSettings::folder`]), or that of the tab in front while there is none.
+    Picked,
+}
+
 /// The list's columns whose width can be dragged (the name takes what's left).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -156,12 +174,16 @@ pub enum Column {
     Type,
     /// The file size.
     Size,
+    /// What a file takes up on the disk.
+    OnDisk,
     /// The date a photo was taken.
     Taken,
     /// The pixel size of pictures and videos.
     Dimensions,
     /// The length of audio and video.
     Duration,
+    /// How many pictures a second a video shows.
+    FrameRate,
     /// The artist from an audio file's tags.
     Artist,
     /// The album from an audio file's tags.
@@ -189,6 +211,9 @@ pub struct ColumnWidths {
     /// The size column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
+    /// The width of the column of the size on disk.
+    #[serde(rename = "ondisk", skip_serializing_if = "Option::is_none")]
+    pub on_disk: Option<f64>,
     /// The taken-date column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taken: Option<f64>,
@@ -198,6 +223,9 @@ pub struct ColumnWidths {
     /// The duration column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
+    /// The frame rate column's width.
+    #[serde(rename = "framerate", skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<f64>,
     /// The artist column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist: Option<f64>,
@@ -223,9 +251,11 @@ pub struct ColumnWidths {
 /// written only once it differs from the default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
+    /// The interface's language. `None`, the default, which isn't written, for the one Windows is in.
+    pub language: Option<Language>,
     /// The interface theme, `System` by default.
     pub theme: Theme,
-    /// The window backdrop, Mica by default.
+    /// The window backdrop, `Solid` by default.
     pub backdrop: Backdrop,
     /// Where the accent color comes from, Glint's pink by default.
     pub accent: Accent,
@@ -328,6 +358,8 @@ pub struct Settings {
     pub preview: PreviewSettings,
     /// The strip under a preview.
     pub strip: StripSettings,
+    /// The signs of labels and tags, and dragging them.
+    pub marks: MarkSettings,
     /// What a folder keeps and shows of its own.
     pub folder: FolderSettings,
     /// What the grid's tiles show.
@@ -336,14 +368,22 @@ pub struct Settings {
     pub list: ListSettings,
     /// When the box for an item's name opens by itself.
     pub naming: NamingSettings,
+    /// What happens around packing files into an archive.
+    pub archives: ArchiveSettings,
     /// What Quick Look does when it opens.
     pub quick_look: QuickLookSettings,
+    /// What Properties open.
+    pub properties: PropertiesSettings,
+    /// What previews show of videos.
+    pub videos: VideoSettings,
     /// How the two panes look side by side.
     pub panes: PanesSettings,
-    /// What becomes of a tab that is opened from a folder.
+    /// What new tabs show, and when they are in front.
     pub tabs: TabSettings,
     /// What This PC shows.
     pub this_pc: ThisPcSettings,
+    /// What Recent lists.
+    pub recent: RecentSettings,
     /// How Glint starts and stays.
     pub startup: StartupSettings,
     /// Glint's icon in the tray.
@@ -372,7 +412,7 @@ pub struct Settings {
     pub file_ops: FileOpSettings,
     /// Deleting for good.
     pub for_good: ForGoodSettings,
-    /// Copying and moving without the queue.
+    /// What is copied, moved and deleted without the queue.
     pub transfers: TransferSettings,
     /// Cleaning up a folder.
     pub cleanup: CleanupSettings,
@@ -389,6 +429,15 @@ pub struct TextSearchSettings {
     pub show_line_numbers: bool,
     /// Whether text searches are recorded in the search history, on by default.
     pub save_search_history: bool,
+}
+
+impl Default for TextSearchSettings {
+    fn default() -> Self {
+        Self {
+            show_line_numbers: true,
+            save_search_history: true,
+        }
+    }
 }
 
 /// Previews of files.
@@ -409,6 +458,16 @@ pub struct StripSettings {
     pub details_open: bool,
     /// Whether the label dots stay out rather than folded into the label, off by default.
     pub labels_open: bool,
+}
+
+/// The labels and tags of files: how their signs look, and whether they can be dragged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MarkSettings {
+    /// Whether the sign of one is a ribbon in its color rather than a dot, off by default.
+    pub ribbons: bool,
+    /// Whether files dropped on one in the sidebar get it, and one that is dragged from there is put on what it is dropped on,
+    /// off by default.
+    pub drag: bool,
 }
 
 /// What a folder keeps and shows of its own.
@@ -455,13 +514,16 @@ impl Default for GridSettings {
     }
 }
 
-/// How the list's rows look, and what a double-click beside them and beside the grid's cells does.
+/// How the list's rows look and what they say, and what a double-click beside them and beside the grid's cells does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ListSettings {
     /// Whether every other row has a light ground, off by default.
     pub stripes: bool,
     /// Whether a double-click on the empty part beside the files goes up a folder, off by default.
     pub double_click_up: bool,
+    /// Whether files and folders also say what they take up on the disk, off by default: in a column beside the size, as a
+    /// sort, and in the Disk usage map.
+    pub on_disk: bool,
 }
 
 /// When the box for an item's name opens without a command for it.
@@ -482,11 +544,37 @@ impl Default for NamingSettings {
     }
 }
 
+/// What happens around packing files into an archive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArchiveSettings {
+    /// Whether the files go to the Recycle Bin once the archive that holds them was checked, off by default. Those that
+    /// were cut or moved into one always do.
+    pub deletes_originals: bool,
+    /// Whether a new one is made in the folder of the other pane, while there is one, off by default. Otherwise it is
+    /// made beside the files.
+    pub in_other_pane: bool,
+}
+
 /// What Quick Look does when Space opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuickLookSettings {
     /// Whether a song or a video starts playing at once, on by default.
     pub plays: bool,
+}
+
+/// What Properties open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropertiesSettings {
+    /// Whether it is Glint's own window, on by default. Otherwise it is Windows'.
+    pub own_window: bool,
+}
+
+/// What previews show of videos.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoSettings {
+    /// Whether one shows its cover until it is played, off by default. Quick Look shows the video itself while it plays
+    /// what it opens ([`QuickLookSettings::plays`]).
+    pub covers: bool,
 }
 
 /// How the two panes look side by side.
@@ -496,11 +584,16 @@ pub struct PanesSettings {
     pub paths: bool,
 }
 
-/// A tab that is opened from a folder: with the middle button, by a key or from a menu.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// New tabs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TabSettings {
-    /// Whether it is shown at once rather than beside the one in front, off by default.
+    /// Whether one that is opened for a folder (with the middle button, by a key or from a menu) is shown at once rather
+    /// than beside the one in front, off by default.
     pub new_in_front: bool,
+    /// What one shows that is opened for no folder.
+    pub opens_at: NewTabAt,
+    /// The folder of [`NewTabAt::Picked`], empty until one is picked.
+    pub folder: PathBuf,
 }
 
 /// What This PC shows.
@@ -508,6 +601,14 @@ pub struct TabSettings {
 pub struct ThisPcSettings {
     /// Whether Home, Desktop, Documents and the others are over the drives, on by default.
     pub folders: bool,
+}
+
+/// What Recent lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecentSettings {
+    /// Whether Glint notes the files it opens, and the ones that other programs open or save through its dialog, in a
+    /// list of its own, on by default. Off, Recent lists only what Windows keeps.
+    pub keeps: bool,
 }
 
 /// How Glint starts and stays.
@@ -520,6 +621,16 @@ pub struct StartupSettings {
     /// Whether Glint starts when the user signs in to Windows, off by default. It takes effect only with
     /// `keep_in_tray`.
     pub start_with_windows: bool,
+}
+
+impl Default for StartupSettings {
+    fn default() -> Self {
+        Self {
+            restore_tabs: true,
+            keep_in_tray: false,
+            start_with_windows: false,
+        }
+    }
 }
 
 /// Glint's icon in the tray.
@@ -567,21 +678,12 @@ pub struct CloudSettings {
 }
 
 /// The room the sidebar takes from the files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RailSettings {
     /// Whether it is a strip of icons that opens over the files while the pointer is on it, off by default.
     pub opens_on_hover: bool,
-    /// Whether the buttons at its foot are icons side by side, on by default. Off, each is a row with its name.
+    /// Whether the buttons at its foot are icons side by side, off by default: each is a row with its name.
     pub compact_footer: bool,
-}
-
-impl Default for RailSettings {
-    fn default() -> Self {
-        Self {
-            opens_on_hover: false,
-            compact_footer: true,
-        }
-    }
 }
 
 /// What of the window is hidden. A theme that is put on changes nothing of it.
@@ -646,11 +748,25 @@ pub struct PinnedSettings {
     pub tiles: bool,
 }
 
-/// Copying and moving without the queue.
+/// Copying, moving and deleting without the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferSettings {
     /// Glint copies and moves what it can itself, and leaves the rest to Windows.
     pub fast: bool,
+    /// A window of Glint's shows how far Windows is with what is left to it, in the place of Windows' own.
+    pub own_progress: bool,
+    /// The same window shows what other programs have Windows copy, move and delete, and asks before a delete.
+    pub others_progress: bool,
+}
+
+impl Default for TransferSettings {
+    fn default() -> Self {
+        Self {
+            fast: true,
+            own_progress: true,
+            others_progress: false,
+        }
+    }
 }
 
 /// Copying and deleting.
@@ -797,8 +913,9 @@ impl Default for Settings {
     fn default() -> Self {
         let strings = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<String>>();
         Settings {
+            language: None,
             theme: Theme::System,
-            backdrop: Backdrop::Mica,
+            backdrop: Backdrop::Solid,
             accent: Accent::Glint,
             font_size: FontSize::Medium,
             text_weight: TextWeight::default(),
@@ -842,16 +959,14 @@ impl Default for Settings {
             quick_renames: strings(&QUICK_RENAMES),
             quick_folders: strings(&["{now:yyyy-MM-dd}", "{now:yyyyMMdd_HHmm}"]),
             custom_commands: Vec::new(),
-            text_search: TextSearchSettings {
-                show_line_numbers: true,
-                save_search_history: true,
-            },
+            text_search: TextSearchSettings::default(),
             preview: PreviewSettings {
                 show_preview_pane: true,
                 list_thumbnails: true,
                 windows_previewers: true,
             },
             strip: StripSettings::default(),
+            marks: MarkSettings::default(),
             folder: FolderSettings {
                 per_folder_views: true,
                 show_readme: true,
@@ -860,15 +975,15 @@ impl Default for Settings {
             grid: GridSettings::default(),
             list: ListSettings::default(),
             naming: NamingSettings::default(),
+            archives: ArchiveSettings::default(),
             quick_look: QuickLookSettings { plays: true },
+            properties: PropertiesSettings { own_window: true },
+            videos: VideoSettings::default(),
             panes: PanesSettings::default(),
             tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
-            startup: StartupSettings {
-                restore_tabs: true,
-                keep_in_tray: false,
-                start_with_windows: false,
-            },
+            recent: RecentSettings { keeps: true },
+            startup: StartupSettings::default(),
             tray: TraySettings::default(),
             file_dialogs: FileDialogSettings::default(),
             sidebar: SidebarSettings::default(),
@@ -880,7 +995,7 @@ impl Default for Settings {
             title_bar: TitleBarSettings::default(),
             windows_icons: WindowsIcons::default(),
             pinned: PinnedSettings::default(),
-            transfers: TransferSettings { fast: true },
+            transfers: TransferSettings::default(),
             file_ops: FileOpSettings {
                 copy_queue: false,
                 verify_copies: true,
@@ -941,6 +1056,16 @@ impl Settings {
         Head { size, ..head }
     }
 
+    /// Has files and folders say what they take up on the disk too, or no longer. The columns that folders without their own
+    /// show get the one for it, or lose it.
+    pub fn say_on_disk(&mut self, on: bool) {
+        self.list.on_disk = on;
+        self.list_columns.retain(|column| *column != ColumnId::OnDisk);
+        if on {
+            self.list_columns.push(ColumnId::OnDisk);
+        }
+    }
+
     /// Where the toolbar is, or `None` while it is hidden.
     #[must_use]
     pub const fn bar_at(&self) -> Option<BarAt> {
@@ -954,6 +1079,7 @@ impl Settings {
     /// How many of the settings that a file says nothing of while they are at their default aren't.
     fn chosen(&self) -> usize {
         let chosen = [
+            is_chosen(&self.language),
             is_chosen(&self.text_weight),
             is_chosen(&self.font),
             is_chosen(&self.head_font),
@@ -970,7 +1096,7 @@ impl Settings {
             is_chosen(&self.sidebar_hidden),
             is_chosen(&self.sidebar_order),
             is_chosen(&self.sidebar_foot_order),
-            !self.rail.compact_footer,
+            self.rail.compact_footer,
             self.tree.click_opens,
             self.clouds.in_sidebar,
             self.rail.opens_on_hover,
@@ -985,20 +1111,32 @@ impl Settings {
             is_chosen(&self.custom_commands),
             is_chosen(&self.shortcuts),
             !self.transfers.fast,
+            !self.transfers.own_progress,
+            self.transfers.others_progress,
             !self.grid.folder_pictures,
             !self.grid.names,
             self.grid.wide_folders,
             self.list.stripes,
             !self.quick_look.plays,
+            !self.properties.own_window,
+            self.videos.covers,
             self.panes.paths,
             self.tabs.new_in_front,
+            is_chosen(&self.tabs.opens_at),
+            is_chosen(&self.tabs.folder),
             !self.this_pc.folders,
+            !self.recent.keeps,
             !self.for_good.confirm,
             self.list.double_click_up,
+            self.list.on_disk,
             !self.naming.new_archives,
             !self.naming.slow_click,
+            self.archives.deletes_originals,
+            self.archives.in_other_pane,
             self.tray.hide_icon,
             is_chosen(&self.file_dialogs),
+            self.marks.ribbons,
+            self.marks.drag,
         ];
         chosen.iter().filter(|chosen| **chosen).count()
     }
@@ -1017,9 +1155,42 @@ impl Settings {
         write_chosen(out, "sidebarHidden", &self.sidebar_hidden)?;
         write_chosen(out, "sidebarOrder", &self.sidebar_order)?;
         write_chosen(out, "sidebarFootOrder", &self.sidebar_foot_order)?;
-        write_switched_off(out, "compactFooter", self.rail.compact_footer)?;
+        write_chosen(out, "compactFooter", &self.rail.compact_footer)?;
         write_chosen(out, "sidebarClouds", &self.clouds.in_sidebar)?;
         write_chosen(out, "sidebarOpensOnHover", &self.rail.opens_on_hover)
+    }
+
+    /// What the file has of copying, moving and deleting.
+    ///
+    /// # Errors
+    ///
+    /// When `out` can't take a field.
+    fn write_transfers<S>(&self, out: &mut S) -> Result<(), S::Error>
+    where
+        S: serde::ser::SerializeStruct,
+    {
+        out.serialize_field("copyQueue", &self.file_ops.copy_queue)?;
+        write_switched_off(out, "fastMoves", self.transfers.fast)?;
+        write_switched_off(out, "ownProgress", self.transfers.own_progress)?;
+        write_chosen(out, "othersProgress", &self.transfers.others_progress)?;
+        out.serialize_field("verifyCopies", &self.file_ops.verify_copies)
+    }
+
+    /// What the file has of the list, of the box for an item's name and of packing files into archives.
+    ///
+    /// # Errors
+    ///
+    /// When `out` can't take a field.
+    fn write_list_and_names<S>(&self, out: &mut S) -> Result<(), S::Error>
+    where
+        S: serde::ser::SerializeStruct,
+    {
+        write_chosen(out, "doubleClickUp", &self.list.double_click_up)?;
+        write_chosen(out, "sizeOnDisk", &self.list.on_disk)?;
+        write_switched_off(out, "nameNewArchives", self.naming.new_archives)?;
+        write_switched_off(out, "slowClickRenames", self.naming.slow_click)?;
+        write_chosen(out, "archivesDeleteOriginals", &self.archives.deletes_originals)?;
+        write_chosen(out, "archivesInOtherPane", &self.archives.in_other_pane)
     }
 }
 
@@ -1028,8 +1199,9 @@ impl Serialize for Settings {
         use serde::ser::SerializeStruct as _;
         let fields = 52 + self.chosen();
         let mut out = serializer.serialize_struct("Settings", fields)?;
+        write_chosen(&mut out, "language", &self.language.map(Language::code))?;
         out.serialize_field("theme", &self.theme)?;
-        out.serialize_field("backdrop", &self.backdrop)?;
+        out.serialize_field("backdrop", saved_backdrop(self.backdrop))?;
         out.serialize_field("accent", &self.accent)?;
         out.serialize_field("fontSize", &self.font_size)?;
         write_chosen(&mut out, "textWeight", &self.text_weight)?;
@@ -1058,9 +1230,7 @@ impl Serialize for Settings {
         out.serialize_field("perFolderViews", &self.folder.per_folder_views)?;
         out.serialize_field("listColumns", &self.list_columns)?;
         out.serialize_field("galleryFolders", &PathsOut(&self.gallery_folders))?;
-        out.serialize_field("copyQueue", &self.file_ops.copy_queue)?;
-        write_switched_off(&mut out, "fastMoves", self.transfers.fast)?;
-        out.serialize_field("verifyCopies", &self.file_ops.verify_copies)?;
+        self.write_transfers(&mut out)?;
         out.serialize_field("listThumbnails", &self.preview.list_thumbnails)?;
         write_chosen(&mut out, "view", &self.view)?;
         out.serialize_field("tileSize", &self.tile_size)?;
@@ -1069,9 +1239,16 @@ impl Serialize for Settings {
         write_chosen(&mut out, "wideFolders", &self.grid.wide_folders)?;
         write_chosen(&mut out, "listStripes", &self.list.stripes)?;
         write_switched_off(&mut out, "quickLookPlays", self.quick_look.plays)?;
+        write_switched_off(&mut out, "ownProperties", self.properties.own_window)?;
+        write_chosen(&mut out, "videoCovers", &self.videos.covers)?;
         write_chosen(&mut out, "panePaths", &self.panes.paths)?;
         write_chosen(&mut out, "newTabsInFront", &self.tabs.new_in_front)?;
+        write_chosen(&mut out, "newTabsOpen", &self.tabs.opens_at)?;
+        if is_chosen(&self.tabs.folder) {
+            out.serialize_field("newTabFolder", &PathOut(&self.tabs.folder))?;
+        }
         write_switched_off(&mut out, "thisPcFolders", self.this_pc.folders)?;
+        write_switched_off(&mut out, "keepRecent", self.recent.keeps)?;
         out.serialize_field("confirmDelete", &self.file_ops.confirm_delete)?;
         write_switched_off(&mut out, "confirmDeleteForGood", self.for_good.confirm)?;
         write_chosen(&mut out, "cleanup", &self.cleanup)?;
@@ -1096,12 +1273,12 @@ impl Serialize for Settings {
         out.serialize_field("growthDays", &self.growth_days)?;
         out.serialize_field("showReadme", &self.folder.show_readme)?;
         out.serialize_field("readmeOpen", &self.folder.readme_open)?;
-        write_chosen(&mut out, "doubleClickUp", &self.list.double_click_up)?;
-        write_switched_off(&mut out, "nameNewArchives", self.naming.new_archives)?;
-        write_switched_off(&mut out, "slowClickRenames", self.naming.slow_click)?;
+        self.write_list_and_names(&mut out)?;
         out.serialize_field("autoUpdate", &self.app.auto_update)?;
         out.serialize_field("haptics", &self.app.haptics)?;
         out.serialize_field("labels", &self.labels)?;
+        write_chosen(&mut out, "markRibbons", &self.marks.ribbons)?;
+        write_chosen(&mut out, "markDrag", &self.marks.drag)?;
         out.serialize_field("followXyplorer", &self.app.follow_xyplorer)?;
         self.write_sidebar(&mut out)?;
         write_chosen(&mut out, "hideHead", &self.hides.head)?;
@@ -1126,9 +1303,11 @@ lenient_deserialize!(ColumnWidths {
     "date" => date,
     "type" => r#type,
     "size" => size,
+    "ondisk" => on_disk,
     "taken" => taken,
     "dimensions" => dimensions,
     "duration" => duration,
+    "framerate" => frame_rate,
     "artist" => artist,
     "album" => album,
     "label" => label,
@@ -1143,9 +1322,54 @@ lenient_deserialize!(CleanupSettings {
     "bigAtLeast" => big_at_least,
     "prefetch" => prefetch,
 });
+
+/// Reads the interface's language: the code of one that Settings offers. None is chosen for `null`, and for the
+/// "system" that Glint wrote up to 0.12.
+///
+/// # Errors
+///
+/// When `value` is no text, or names no language that Settings offers.
+fn read_language(value: serde_json::Value) -> Result<Option<Language>, serde_json::Error> {
+    let code: Option<String> = serde_json::from_value(value)?;
+    let Some(code) = code.filter(|code| code != "system") else {
+        return Ok(None);
+    };
+    Language::from_code(&code)
+        .filter(|language| Language::OFFERED.contains(language))
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom(format_args!("{code}: no language of Glint's")))
+}
+
+/// What the file says of Mica that somebody chose. Up to 1.1 Mica was the default and every file said `mica`, chosen or not.
+const CHOSEN_MICA: &str = "micaChosen";
+
+/// The window's backdrop as the file says it.
+const fn saved_backdrop(backdrop: Backdrop) -> &'static str {
+    match backdrop {
+        Backdrop::Mica => CHOSEN_MICA,
+        Backdrop::Solid => "solid",
+    }
+}
+
+/// Reads the window's backdrop. The `mica` of a file from up to 1.1 is a solid window: it was the default then, and once
+/// it is chosen again the file says [`CHOSEN_MICA`].
+///
+/// # Errors
+///
+/// When `value` is no text, or names no backdrop.
+fn read_backdrop(value: serde_json::Value) -> Result<Backdrop, serde_json::Error> {
+    let name: String = serde_json::from_value(value)?;
+    match name.as_str() {
+        CHOSEN_MICA => Ok(Backdrop::Mica),
+        "solid" | "mica" => Ok(Backdrop::Solid),
+        _ => Err(serde::de::Error::custom(format_args!("{name}: no backdrop of Glint's"))),
+    }
+}
+
 lenient_deserialize!(Settings {
+    "language" => language with read_language,
     "theme" => theme,
-    "backdrop" => backdrop,
+    "backdrop" => backdrop with read_backdrop,
     "accent" => accent,
     "fontSize" => font_size,
     "textWeight" => text_weight,
@@ -1176,6 +1400,8 @@ lenient_deserialize!(Settings {
     "galleryFolders" => gallery_folders with read_paths,
     "copyQueue" => file_ops.copy_queue,
     "fastMoves" => transfers.fast,
+    "ownProgress" => transfers.own_progress,
+    "othersProgress" => transfers.others_progress,
     "verifyCopies" => file_ops.verify_copies,
     "listThumbnails" => preview.list_thumbnails,
     "view" => view,
@@ -1185,9 +1411,14 @@ lenient_deserialize!(Settings {
     "wideFolders" => grid.wide_folders,
     "listStripes" => list.stripes,
     "quickLookPlays" => quick_look.plays,
+    "ownProperties" => properties.own_window,
+    "videoCovers" => videos.covers,
     "panePaths" => panes.paths,
     "newTabsInFront" => tabs.new_in_front,
+    "newTabsOpen" => tabs.opens_at,
+    "newTabFolder" => tabs.folder with path_json::deserialize,
     "thisPcFolders" => this_pc.folders,
+    "keepRecent" => recent.keeps,
     "confirmDelete" => file_ops.confirm_delete,
     "confirmDeleteForGood" => for_good.confirm,
     "cleanup" => cleanup,
@@ -1213,11 +1444,16 @@ lenient_deserialize!(Settings {
     "showReadme" => folder.show_readme,
     "readmeOpen" => folder.readme_open,
     "doubleClickUp" => list.double_click_up,
+    "sizeOnDisk" => list.on_disk,
     "nameNewArchives" => naming.new_archives,
     "slowClickRenames" => naming.slow_click,
+    "archivesDeleteOriginals" => archives.deletes_originals,
+    "archivesInOtherPane" => archives.in_other_pane,
     "autoUpdate" => app.auto_update,
     "haptics" => app.haptics,
     "labels" => labels,
+    "markRibbons" => marks.ribbons,
+    "markDrag" => marks.drag,
     "followXyplorer" => app.follow_xyplorer,
     "sidebarTiles" => sidebar.sidebar_tiles,
     "sidebarFolded" => sidebar_folded,

@@ -7,6 +7,7 @@ use super::covers::{FolderCovers, PrintSize};
 use super::thumbnail::{Corners, Face, Look, Thumbnails, Want, corners, icon_across, lowered, thumbnail_square};
 use super::{Metrics, labeled_folder, photos};
 use crate::art::Print;
+use crate::components::dragged_mark::{self, Onto};
 use crate::components::file_list::gone::Painted;
 use crate::components::file_list::name_click::NameClick;
 use crate::components::file_list::{Peek, diff, link_words};
@@ -15,6 +16,7 @@ use crate::components::menus::tooltip_under;
 use crate::components::row_facts::{Media, RowFacts, Want as FactsWant};
 use crate::dialogs::tags::{label_color, tag_color, tag_dots};
 use crate::explorer::Comparison;
+use crate::kit::isolate_name;
 use crate::kit::prelude::*;
 use crate::plugins::Signs;
 use crate::plugins::draw::{sign, sign_words};
@@ -57,10 +59,14 @@ pub(super) struct Frame {
     pub flashed: Arc<HashSet<PathBuf>>,
     /// Cut to the clipboard: dim until pasted.
     pub cut: Arc<HashSet<PathBuf>>,
+    /// The names Do the rest offers the items: each stands on the line under the name its item has.
+    pub rest: Option<Arc<crate::explorer::Rest>>,
     /// Being dragged out of the window: dim until the drag is over.
     pub dragging: Option<Arc<HashSet<PathBuf>>>,
     /// The folder tile that files dragged over the grid would be dropped into.
     pub drop_tile: Option<PathBuf>,
+    /// The tiles that a label or a tag held over them would be put on: lit in its color.
+    pub onto: Option<Onto>,
     /// The folder they wait for to open: a bar fills along its foot.
     pub opening: Option<PathBuf>,
     /// Active File Lego recipe badge `(target_path, summary)` shown over `drop_tile`.
@@ -177,9 +183,13 @@ fn size_text(entry: &FileEntry, located: bool, sizes: Option<&HashMap<String, u6
     format_size(entry.size)
 }
 
-/// A file's kind and size on one line of its tooltip, set apart by the language's separator: "Text document · 2.0 KB".
+/// A file's kind and size on one line of its tooltip, set apart by the language's separator: "Text document · 2.0 KB", and
+/// what it takes up on the disk where that is known.
 fn kind_and_size(entry: &FileEntry) -> String {
-    i18n::join(&[type_label(entry), format_size(entry.size)], i18n::Separator::Dot)
+    let on_disk = entry.on_disk.bytes();
+    let on_disk = on_disk.map(|bytes| t!("{size} on disk", size = format_size(bytes)).to_string());
+    let facts = [type_label(entry), format_size(entry.size)].into_iter().chain(on_disk);
+    i18n::join(&facts.collect::<Vec<_>>(), i18n::Separator::Dot)
 }
 
 /// The text of a tile's tooltip, built when it is asked for. It has the words of the marks on the picture's corner too.
@@ -616,7 +626,11 @@ fn plain_tile(frame: &Rc<Frame>, spot: Spot, entry: &FileEntry, cx: &App) -> Any
                 )
                 .child(words(label))
                 .when(frame.metrics.room.names, |tile| {
-                    tile.child(words(peek_line(i, shown_focus, peek, line, t)))
+                    let ghost = frame.rest.as_ref().and_then(|rest| rest.name_of(&entry.path));
+                    tile.child(words(match ghost {
+                        Some(name) => ghost_line(i, name, t),
+                        None => peek_line(i, shown_focus, peek, line, t),
+                    }))
                 }),
         );
     let picture = (picture_top(frame.metrics.room.rem), thumb);
@@ -1093,6 +1107,9 @@ fn tile_box(
                 round,
             ))
         })
+        .children(frame.rows.get(i).and_then(|entry| {
+            dragged_mark::light(("file-grid-mark", i), (entry, selected), frame.onto.as_ref(), round, cx)
+        }))
         .children(
             mark.line
                 .filter(|_| selected && fill != Fill::Dropping)
@@ -1126,6 +1143,7 @@ fn pointer_handlers<T: StatefulInteractiveElement + FluentBuilder>(
         cx.stop_propagation();
         on_down(&(i, event.clone()), window, cx);
     })
+    .window_control_area(WindowControlArea::DragOut)
     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
         cx.stop_propagation();
         on_down_right(&(i, event.clone()), window, cx);
@@ -1152,6 +1170,30 @@ fn pointer_handlers<T: StatefulInteractiveElement + FluentBuilder>(
             tooltip_under(text, window, cx)
         })
     })
+}
+
+/// The line under the name while Do the rest offers the item another: an arrow the way the text runs, then that name
+/// in the accent color.
+fn ghost_line(i: usize, name: &Arc<str>, t: &theme::Tokens) -> AnyElement {
+    let arrow = if i18n::is_rtl() { '\u{2190}' } else { '\u{2192}' };
+    div()
+        .id(("file-grid-rest", i))
+        .role(Role::Note)
+        .aria_label(t!("New name: {name}", name = name.as_ref()))
+        .test_support()
+        .h(space(4.))
+        .w_full()
+        .flex_none()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(theme::size::XXS)
+        .text_color(t.primary)
+        .child(SharedString::from(format!(
+            "{arrow} {}",
+            isolate_name(name.as_ref().to_owned())
+        )))
+        .into_any_element()
 }
 
 /// The line under the name: what a folder read ahead holds, or the size or place.
@@ -1370,6 +1412,15 @@ mod tests {
             i18n::join(&[type_label(&entry), "2.0 KB".to_string()], i18n::Separator::Dot)
         });
         assert_eq!(said(Language::Pseudo), apart);
+    }
+
+    #[test]
+    fn a_tooltip_says_what_a_file_takes_up_on_the_disk_where_that_is_known() {
+        use glint_model::i18n::{Language, speaking};
+        let mut entry = file("C:\\x", "a.txt", 2048, 1);
+        entry.on_disk = glint_model::entries::OnDisk::of(4096);
+        let said = speaking(Language::En, || kind_and_size(&entry));
+        assert_eq!(said, format!("{} · 2.0 KB · 4.0 KB on disk", type_label(&entry)));
     }
 
     #[test]

@@ -484,7 +484,7 @@ pub struct Tab {
     pub load: LoadState,
     /// A navigation is under way (a quiet re-read doesn't set this).
     pub loading: bool,
-    /// From the click to the new list on screen, ms ([`Explorer::mark_shown`](super::Explorer::mark_shown)).
+    /// From the click to the new list or map on screen, ms ([`Explorer::mark_shown`](super::Explorer::mark_shown)).
     pub shown_in: f64,
     /// The places before this one, the nearest last ([`Visit`]: a folder or a search, as it was left).
     pub back: Vec<Visit>,
@@ -573,6 +573,17 @@ impl Tab {
     /// storages, or a search's results.
     pub fn shows_a_folder(&self) -> bool {
         self.find.is_none() && self.location.is_folder_path() && self.keeper().is_none()
+    }
+
+    /// Whether it can be told what the files and folders in it take up on the disk: not of what is in an archive or on a phone.
+    pub fn knows_on_disk(&self) -> bool {
+        self.shows_a_folder() && self.archive().is_none() && !self.location.is_on_device()
+    }
+
+    /// Whether it says what they take up: that can be told, and Settings has it on.
+    #[must_use]
+    pub fn says_on_disk(&self, settings: &Settings) -> bool {
+        settings.list.on_disk && self.knows_on_disk()
     }
 
     /// Whether it shows `folder` with all that is in it, or will once it has read it: not a search's results, nor what the

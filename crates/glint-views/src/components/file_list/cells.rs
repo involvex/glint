@@ -3,7 +3,8 @@
 
 use super::layout::Dates;
 use super::name_line::name_line;
-use super::{Added, FileList, Frame, InsideInfo, NameClick, Track};
+use super::{Added, FileList, Frame, InsideInfo, NameClick, Sizes, Track};
+use crate::components::dragged_mark;
 use crate::components::file_grid::labeled_folder;
 use crate::components::file_grid::thumbnail::{Face, thumbnail_square};
 use crate::components::held_files::spring_bar;
@@ -11,15 +12,15 @@ use crate::components::menus::kinds::in_shell;
 use crate::components::menus::{tooltip_if_cut, tooltip_under};
 use crate::components::preview::Found;
 use crate::components::row_facts::{Media, MediaCells, media_cells};
-use crate::dialogs::tags::{label_color, tag_color, tag_dots};
-use crate::explorer::{HitLine, Line};
+use crate::dialogs::tags::{label_color, tag_dots};
+use crate::explorer::{Explorer, HitLine, Line};
 use crate::kit::label_and_value;
 use crate::kit::prelude::*;
 use crate::plugins::draw::{sign, sign_words};
 use crate::theme::{self, Region, Tailwind, Tokens, region};
 use crate::{i18n, t};
 use glint_model::columns::ColumnId;
-use glint_model::entries::{CloudState, FileEntry, attr, cloud_state, is_hidden, is_link, is_locked};
+use glint_model::entries::{CloudState, FileEntry, attr, cloud_state, is_archived, is_hidden, is_link, is_locked};
 use glint_model::file_types::{kind_of, push_type_label, type_label};
 use glint_model::format::{format_date_shared, format_day_shared, format_full_date, format_size, plural};
 use glint_model::groups::GroupHeader;
@@ -37,7 +38,7 @@ mod values;
 
 #[cfg(test)]
 use marks::describe_row;
-use marks::{RowMarks, comment_cell, label_cell, note_mark, tags_cell};
+use marks::{RowMarks, comment_cell, ghost_name, label_cell, note_mark, tags_cell};
 #[cfg(test)]
 pub(super) use marks::{chips_fit, first_line};
 pub(super) use marks::{describe_marked, row_marks};
@@ -81,6 +82,16 @@ pub(super) fn size_of(entry: &FileEntry, located: bool, sizes: Option<&HashMap<S
     }
 }
 
+/// What a file or folder takes up on the disk, where that is known: a file's comes with its folder's listing, a folder's with
+/// the `sizes` measured here.
+pub(super) fn on_disk_of(entry: &FileEntry, sizes: Option<&Sizes>) -> Option<u64> {
+    if entry.dir {
+        sizes.and_then(|sizes| sizes.on_disk.as_ref()?.get(&entry.name).copied())
+    } else {
+        entry.on_disk.bytes()
+    }
+}
+
 /// What the Size column says: the size, or "…" for a folder whose size is still being measured, else nothing.
 pub(super) fn size_words(entry: &FileEntry, size: Option<u64>, measuring: bool) -> String {
     match size {
@@ -90,11 +101,12 @@ pub(super) fn size_words(entry: &FileEntry, size: Option<u64>, measuring: bool) 
     }
 }
 
-/// A folder that files dragged in can be dropped on: not one in an archive (read-only), nor one Windows keeps
-/// closed, nor one in the Recycle Bin. The drag part uses it to answer a drop over a row.
+/// A folder that files dragged in can be dropped on: not one Windows keeps closed, nor one in the Recycle Bin or in an
+/// archive that takes no files. The drag part uses it to answer a drop over a row.
 #[must_use]
-pub fn drop_path(entry: &FileEntry) -> Option<&Path> {
-    (entry.dir && in_shell(entry)).then_some(entry.path.as_path())
+pub fn drop_path<'a>(entry: &'a FileEntry, explorer: &Explorer) -> Option<&'a Path> {
+    let takes = || in_shell(entry) || (is_archived(entry) && explorer.adds_to_archive(&entry.path));
+    (entry.dir && takes()).then_some(entry.path.as_path())
 }
 
 /// Why an item in an archive can't be opened, for its lock mark.
@@ -274,6 +286,7 @@ impl FileList {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.row_down(row, event, window, cx)),
             )
+            .window_control_area(WindowControlArea::DragOut)
             .test_support()
             .into_any_element()
     }
@@ -396,11 +409,6 @@ impl FileList {
         let selected = frame.selected.contains(&entry.path);
         let focused = frame.focus_path.as_deref() == Some(entry.path.as_path());
         let flashed = frame.flashed.contains(&entry.path);
-        let size = size_of(
-            entry,
-            frame.source.located(),
-            frame.sizes.as_ref().map(|sizes| &*sizes.by_name),
-        );
         let dropping = frame.drop_row.as_deref() == Some(entry.path.as_path());
         // A row selected just now eases its fill in (`calm::Eased`); one that was already selected, or dropped on,
         // doesn't.
@@ -422,22 +430,7 @@ impl FileList {
             focused,
             fill,
         };
-        // The date is the cache's own text, shared (the frame read the clock once); its full form, a tooltip's,
-        // is made when the tooltip is shown.
-        let dated = match frame.dates {
-            Dates::Short => format_day_shared,
-            Dates::Whole => format_date_shared,
-        };
-        let date_text: SharedString = dated(entry.modified, frame.now, i18n::language()).into();
-        let size_text = size_words(entry, size, frame.sizes.as_ref().is_some_and(|sizes| sizes.measuring));
-        let text = RowText {
-            percent: size_percent(size, frame.max_size),
-            hot: !frame.source.recycled()
-                && entry.modified > 0
-                && (0..HOT_FOR_MS).contains(&(frame.now - entry.modified)),
-            date_text,
-            size_text,
-        };
+        let text = RowText::of(frame, entry);
         let mut read = self.read_row(&row, cx);
         let name_cell = self.name_cell(&row, &mut read, cx);
 
@@ -463,6 +456,13 @@ impl FileList {
                     theme::size::RADIUS_ROW.now(),
                 ))
             })
+            .children(dragged_mark::light(
+                ("file-row-mark", i),
+                (entry, selected),
+                frame.onto.as_ref(),
+                theme::size::RADIUS_ROW.now(),
+                cx,
+            ))
             .child(name_cell);
         let fill = track_cells(fill, &row, &read, &text, cx);
         let fill = Self::lego_badge(fill, &row, cx);
@@ -647,7 +647,13 @@ impl FileList {
             let name = name
                 .when_some(theme::name_tone(kind_of(entry), cx), Styled::text_color)
                 .when(row.alone(), |name| NameClick::on(&self.name_click, &entry.path, name));
-            name_cell.tooltip(tip).child(Self::held_by(mark, name, cx))
+            let ghost = frame.rest.as_ref().and_then(|rest| rest.name_of(&entry.path));
+            let held = Self::held_by(mark, name, cx);
+            // The name Do the rest offers it, after the one it has.
+            name_cell
+                .tooltip(tip)
+                .child(held)
+                .children(ghost.map(|name| ghost_name(i, name, t)))
         };
         // A comment: a small note mark after the name, which gives way before the name does.
         if let Some(comment) = read.marked.as_ref().and_then(|marked| marked.comment.clone()) {
@@ -700,6 +706,7 @@ impl FileList {
             .me(-1.)
             .child(mark)
             .child(name)
+            .window_control_area(WindowControlArea::DragOut)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.on_name = true))
     }
 
@@ -733,6 +740,10 @@ impl FileList {
         let RowCtx { entry, i, .. } = *row;
         let folder = entry.dir.then(|| entry.path.clone());
         let line = line
+            // One that isn't selected is dragged by its name ([`Self::held_by`]).
+            .when(row.selected, |line| {
+                line.window_control_area(WindowControlArea::DragOut)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.row_pressed(i, event, window, cx)),
@@ -822,10 +833,39 @@ struct RowText {
     /// The date, as the cache words it.
     date_text: SharedString,
     size_text: String,
+    /// What it takes up on the disk, where that has a column.
+    on_disk_text: String,
     /// The size as a share of the biggest, for the bar.
     percent: u32,
     /// Modified just now.
     hot: bool,
+}
+
+impl RowText {
+    fn of(frame: &Frame, entry: &FileEntry) -> Self {
+        let sizes = frame.sizes.as_ref();
+        let size = size_of(entry, frame.source.located(), sizes.map(|sizes| &*sizes.by_name));
+        // The date is the cache's own text, shared (the frame read the clock once); its full form, a tooltip's,
+        // is made when the tooltip is shown.
+        let dated = match frame.dates {
+            Dates::Short => format_day_shared,
+            Dates::Whole => format_date_shared,
+        };
+        let has_on_disk = |track: &Track| matches!(track, Track::Column { id, .. } if *id == ColumnId::OnDisk);
+        let on_disk = frame.tracks.iter().any(has_on_disk).then(|| {
+            let reads = sizes.is_some_and(|sizes| sizes.reads_the_disk);
+            size_words(entry, on_disk_of(entry, sizes), reads)
+        });
+        RowText {
+            date_text: dated(entry.modified, frame.now, i18n::language()).into(),
+            size_text: size_words(entry, size, sizes.is_some_and(|sizes| sizes.measuring)),
+            on_disk_text: on_disk.unwrap_or_default(),
+            percent: size_percent(size, frame.max_size),
+            hot: !frame.source.recycled()
+                && entry.modified > 0
+                && (0..HOT_FOR_MS).contains(&(frame.now - entry.modified)),
+        }
+    }
 }
 
 /// What follows an item's name when it says more: a cloud state, why it can't be read, or that it is a link.
@@ -861,7 +901,13 @@ fn status_marks(name_cell: Stateful<Div>, row: &RowCtx) -> Stateful<Div> {
 fn described(row: &RowCtx, read: &RowRead, text: &RowText) -> SharedString {
     let RowCtx { frame, entry, .. } = *row;
     let date = format_date_shared(entry.modified, frame.now, i18n::language());
-    let own = describe_marked(entry, &text.size_text, &date, &read.media, read.marked.as_ref());
+    let on_disk = on_disk_of(entry, frame.sizes.as_ref()).filter(|_| !text.on_disk_text.is_empty());
+    let on_disk = on_disk.map(|_| t!("{size} on disk", size = text.on_disk_text));
+    let size = match on_disk {
+        Some(on_disk) => i18n::join(&[text.size_text.as_str(), &on_disk], i18n::Separator::Comma),
+        None => text.size_text.clone(),
+    };
+    let own = describe_marked(entry, &size, &date, &read.media, read.marked.as_ref());
     let signs = frame.signs.on(&entry.name);
     if frame.added.is_empty() && signs.is_empty() {
         return own;
@@ -932,13 +978,15 @@ fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &Row
                 ColumnId::Taken => taken_cell(i, width, media, t),
                 ColumnId::Dimensions => text_cell(width, media.dimensions.clone(), false, t),
                 ColumnId::Duration => text_cell(width, media.duration.clone(), true, t),
+                ColumnId::FrameRate => text_cell(width, media.frame_rate.clone(), true, t),
                 ColumnId::Artist => said_cell(("file-list-artist", i), width, media.artist.clone(), t),
                 ColumnId::Album => said_cell(("file-list-album", i), width, media.album.clone(), t),
                 ColumnId::Size => size_cell(width, text.size_text.clone(), text.percent, t),
+                ColumnId::OnDisk => size_cell(width, text.on_disk_text.clone(), 0, t),
                 // The marks', drawn only for an item whose marks are read and not empty.
-                ColumnId::Label => label_cell(i, width, marked, t),
+                ColumnId::Label => label_cell(i, width, marked, t, cx),
                 // `box_px` is 1.25 rem: the text size's rem, for the chips' estimated widths.
-                ColumnId::Tags => tags_cell(i, width, marked, frame.box_px / 1.25, t),
+                ColumnId::Tags => tags_cell(i, width, marked, frame.box_px / 1.25, t, cx),
                 ColumnId::Comment => comment_cell(i, width, marked, t),
                 // They come in the order of the tracks.
                 ColumnId::Plugin(_) => match added.next() {
@@ -1043,11 +1091,11 @@ fn peek_cell(i: usize, peek: &super::Peek, t: &Tokens) -> impl IntoElement {
 }
 
 /// How long a flash lasts.
-pub(super) const FLASH: std::time::Duration = std::time::Duration::from_millis(1150);
+pub(crate) const FLASH: std::time::Duration = std::time::Duration::from_millis(1150);
 
 /// How strong the flash's ring is `delta` (0 to 1) of the way through [`FLASH`]: full until a fifth of the way,
 /// then easing out to nothing (the keyframes' `cubic-bezier(0.22, 1, 0.36, 1)` between them, close enough as a quint).
-pub(super) fn flash_strength(delta: f32) -> f32 {
+pub(crate) fn flash_strength(delta: f32) -> f32 {
     const HOLD: f32 = 0.2;
     if delta <= HOLD {
         return 1.;

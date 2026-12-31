@@ -3,7 +3,7 @@
 use super::{FileEntry, MediaFacts};
 use crate::collate::sort_key;
 use crate::marks::{Label, Marks, shown};
-use crate::natural::trim_zeros;
+use crate::natural::{natural_key, trim_zeros};
 use crate::plugins::OfPlugin;
 use crate::plugins::value::Value;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -26,10 +26,18 @@ pub enum SortKey {
     Type,
     /// By size, with folders by their calculated size when known.
     Size,
+    /// By what files take up on the disk, with folders by what was calculated for them when known.
+    OnDisk,
     /// By pixel area of pictures and videos.
     Dimensions,
+    /// By how many pixels pictures and videos are wide, as they show.
+    Width,
+    /// By how many pixels pictures and videos are high, as they show.
+    Height,
     /// By the length of audio and video.
     Duration,
+    /// By how many pictures a second videos show.
+    FrameRate,
     /// By the artist from audio tags.
     Artist,
     /// By the album from audio tags.
@@ -127,11 +135,13 @@ impl<'de> Deserialize<'de> for FoldersAt {
     }
 }
 
-/// Natural order for lowercased names: "file2" before "file10".
+/// Natural order for names, whatever their case: "file2" before "file10".
 ///
-/// This orders exactly like the core's `natural_cmp`/`natural_key` (glint-core's fsx.rs), which compares UTF-8 bytes,
-/// so characters outside the Basic Multilingual Plane (emoji) sort by code point: the order listings arrive in.
+/// This is the order of their keys ([`crate::natural`]), which the core's listings arrive in.
 pub fn natural_compare(a: &str, b: &str) -> Ordering {
+    if !(a.is_ascii() && b.is_ascii()) {
+        return natural_key(a).cmp(&natural_key(b));
+    }
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let (mut i, mut j) = (0usize, 0usize);
     while let (Some(&ca), Some(&cb)) = (a.get(i), b.get(j)) {
@@ -152,6 +162,7 @@ pub fn natural_compare(a: &str, b: &str) -> Ordering {
                 return ord;
             }
         } else {
+            let (ca, cb) = (ca.to_ascii_lowercase(), cb.to_ascii_lowercase());
             if ca != cb {
                 return ca.cmp(&cb);
             }
@@ -249,6 +260,8 @@ pub(super) fn entry_itself(entry: &FileEntry) -> &FileEntry {
 pub struct Reads<'a, 'f> {
     /// Reads a folder's calculated size, for sorting folders by size.
     pub size_of: Option<&'a SizeOf<'a>>,
+    /// The same of what an entry takes up on the disk; without it a file goes by its own, and a folder before every file.
+    pub on_disk_of: Option<&'a SizeOf<'a>>,
     /// For a sort by date taken; without it, and for a row it says nothing of, the date modified counts.
     pub taken_of: Option<&'a TakenOf<'a>>,
     /// For a sort by dimensions, duration, artist or album; without it every row sorts as one that says nothing,
@@ -354,7 +367,7 @@ impl<'a, 'f> MarkOrder<'a, 'f> {
     }
 }
 
-/// What a sort reads from the files' own facts: dimensions, duration, artist and album.
+/// What a sort reads from the files' own facts: dimensions, duration, frame rate, artist and album.
 struct FactOrder<'a, 'f> {
     facts_of: Option<&'a FactsOf<'f>>,
     key: SortKey,
@@ -374,9 +387,16 @@ impl<'a, 'f> FactOrder<'a, 'f> {
         self.facts_of.and_then(|f| f(e))
     }
 
-    fn pixels(&self, e: &FileEntry) -> u64 {
+    /// How wide and how high it is in pixels, none where that isn't known.
+    fn sides(&self, e: &FileEntry) -> (u32, u32) {
         let f = self.facts(e);
-        u64::from(f.and_then(|f| f.width).unwrap_or(0)) * u64::from(f.and_then(|f| f.height).unwrap_or(0))
+        let side = |side: fn(&MediaFacts) -> Option<u32>| f.and_then(side).unwrap_or(0);
+        (side(|f| f.width), side(|f| f.height))
+    }
+
+    fn pixels(&self, e: &FileEntry) -> u64 {
+        let (wide, high) = self.sides(e);
+        u64::from(wide) * u64::from(high)
     }
 
     /// The artist's or the album's sort key; a file that names none sorts as empty text, before every other.
@@ -392,6 +412,10 @@ impl<'a, 'f> FactOrder<'a, 'f> {
 
     fn duration(&self, e: &FileEntry) -> f64 {
         self.facts(e).and_then(|f| f.duration).unwrap_or(-1.0)
+    }
+
+    fn frame_rate(&self, e: &FileEntry) -> u32 {
+        self.facts(e).and_then(|f| f.frame_rate).unwrap_or(0)
     }
 }
 
@@ -436,6 +460,7 @@ where
 {
     let Reads {
         size_of,
+        on_disk_of,
         taken_of,
         facts_of,
         marks,
@@ -450,8 +475,13 @@ where
     // A row's size and taken time are asked of its closures once, like the facts and the marks: a sort
     // compares a row many times, and each ask is a hash lookup by path in the app.
     let sizes = PerRow::<u64>::new();
+    let on_disks = PerRow::<u64>::new();
     let takens = PerRow::<i64>::new();
     let size = move |e: &FileEntry| size_of.map_or(e.size, |f| *sizes.get(e, || Rc::new(f(e))));
+    let on_disk = move |e: &FileEntry| match on_disk_of {
+        Some(f) => Some(*on_disks.get(e, || Rc::new(f(e)))),
+        None => e.on_disk.bytes(),
+    };
     let taken =
         move |e: &FileEntry| taken_of.map_or(e.modified, |f| *takens.get(e, || Rc::new(f(e).unwrap_or(e.modified))));
     move |item_a, item_b| {
@@ -466,14 +496,19 @@ where
                     // When a photo or video was taken, else when the file was modified.
                     SortKey::Taken => taken(a).cmp(&taken(b)),
                     SortKey::Size => size(a).cmp(&size(b)),
+                    // One that isn't known stands before every other.
+                    SortKey::OnDisk => on_disk(a).cmp(&on_disk(b)),
                     // Folders first, then by extension. (Extensions compare by code point.)
                     SortKey::Type => b.dir.cmp(&a.dir).then_with(|| a.ext().cmp(b.ext())),
                     SortKey::Dimensions => facts.pixels(a).cmp(&facts.pixels(b)),
+                    SortKey::Width => facts.sides(a).0.cmp(&facts.sides(b).0),
+                    SortKey::Height => facts.sides(a).1.cmp(&facts.sides(b).1),
                     // A NaN duration compares as "equal".
                     SortKey::Duration => facts
                         .duration(a)
                         .partial_cmp(&facts.duration(b))
                         .unwrap_or(Ordering::Equal),
+                    SortKey::FrameRate => facts.frame_rate(a).cmp(&facts.frame_rate(b)),
                     // As `collate::compare_base_numeric` compares them: case and accents ignored, digits as numbers.
                     SortKey::Artist | SortKey::Album => facts.text_key(a).cmp(&facts.text_key(b)),
                     // Without `reads.marks` these keep the name's order.

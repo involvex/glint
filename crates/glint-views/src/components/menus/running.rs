@@ -3,13 +3,16 @@
 use super::open::give_back;
 use super::{Command, MenuHost, MenuView, MenuViewEvent, Open, Run, Shown, Task};
 use crate::components::preview::Cover;
+use crate::components::properties::{self, Basics};
 use crate::components::sidebar::pins;
 use crate::components::this_pc;
 use crate::core_bridge::{self, main_window};
 use crate::explorer::{ClipboardMode, Explorer, NavOptions, OpenHow, try_explorer};
 use crate::kit::prelude::*;
 use crate::notices::{corner, report};
-use crate::{aware, clipboard, t};
+use crate::platform::file_dialog;
+use crate::{aware, clipboard, state, t};
+use glint_core::host::async_runtime::spawn_blocking;
 use glint_model::entries::FileEntry;
 use glint_model::location::Location;
 use glint_model::paths::{into_text, is_network_path};
@@ -139,7 +142,7 @@ impl MenuHost {
             Run::Command(command) => window.dispatch_action(command.action(), cx),
             Run::Do(task) => self.perform(task, pane, at, window, cx),
             Run::Ask(event) => cx.emit(event),
-            Run::Pick(_) | Run::Nothing => {}
+            Run::Pick(_) | Run::Toggle(_) | Run::Nothing => {}
         }
     }
 
@@ -154,23 +157,21 @@ impl MenuHost {
         });
     }
 
+    /// Does `act` to the explorer, once there is one.
+    fn explorer(cx: &mut App, act: impl FnOnce(&mut Explorer, &mut Context<Explorer>)) {
+        if let Some(explorer) = try_explorer(cx) {
+            explorer.update(cx, act);
+        }
+    }
+
     fn perform(&mut self, task: Task, _pane: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let explorer = try_explorer(cx);
         match task {
             Task::Navigate(path) | Task::OpenExtracted(path) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.navigate(path, NavOptions::default(), cx));
-                }
+                Self::explorer(cx, |e, cx| e.navigate(path, NavOptions::default(), cx));
             }
-            Task::OpenInNewTabs(paths) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.open_in_tabs(paths, cx));
-                }
-            }
+            Task::OpenInNewTabs(paths) => Self::explorer(cx, |e, cx| e.open_in_tabs(paths, cx)),
             Task::OpenInOtherPane { path, from } => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.open_in_other_pane(path, Some(from), cx).detach());
-                }
+                Self::explorer(cx, |e, cx| e.open_in_other_pane(path, Some(from), cx).detach());
             }
             Task::OpenSideBySide { paths, from } => Self::open_side_by_side(paths, from, cx),
             Task::CopyText { text, paths } => {
@@ -197,26 +198,17 @@ impl MenuHost {
                 pins::put_in(&place, kind, section, None, window, cx);
             }
             Task::HideInSidebar(part) => crate::components::sidebar::hidden::hide(part, window, cx),
-            Task::RefreshDrives => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.refresh_drives(cx).detach());
-                }
-            }
+            Task::RefreshDrives => Self::explorer(cx, |e, cx| e.refresh_drives(cx).detach()),
             Task::Eject { drive, name } => this_pc::eject(&drive, name, window, cx),
-            Task::GetAccess(tab) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.get_access(tab, cx).detach());
-                }
-            }
-            Task::WindowsMenu { paths } => self.show_windows_menu(paths.to_vec(), at, window, cx),
+            Task::GetAccess(tab) => Self::explorer(cx, |e, cx| e.get_access(tab, cx).detach()),
+            Task::WindowsMenu(subject) => self.show_windows_menu(subject, at, window, cx),
+            Task::NewFile(kind) => Self::explorer(cx, |e, cx| e.new_of_kind(kind, cx).detach()),
             Task::OpenTerminal(folder) => {
                 let work = glint_core::shell::open_terminal(folder.to_path_buf());
                 report(t!("Couldn't open a terminal"), work, window, cx);
             }
             Task::OpenWith(path) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.open_on_disk(&path, &OpenHow::Picker, cx).detach());
-                }
+                Self::explorer(cx, |e, cx| e.open_on_disk(&path, &OpenHow::Picker, cx).detach());
             }
             Task::RunAsAdmin(path) => match main_window(cx) {
                 Some(main) => {
@@ -230,20 +222,12 @@ impl MenuHost {
                 let work = glint_core::openers::open_in(opener, path);
                 report(t!("Couldn't open it in {name}", name = name), work, window, cx);
             }
-            Task::SortBy(key) => Self::sort_by(explorer, key, cx),
-            Task::SortOrder { desc } => Self::sort_order(explorer, desc, cx),
-            Task::FoldersAt(at) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.set_folders_at(at, cx));
-                }
-            }
-            Task::GroupBy(by) => {
-                if let Some(explorer) = explorer {
-                    explorer.update(cx, |e, cx| e.set_group(by, cx));
-                }
-            }
+            Task::SortBy(key) => Self::explorer(cx, |e, cx| sort_by(e, key, cx)),
+            Task::SortOrder { desc } => Self::explorer(cx, |e, cx| sort_order(e, desc, cx)),
+            Task::FoldersAt(at) => Self::explorer(cx, |e, cx| e.set_folders_at(at, cx)),
+            Task::GroupBy(by) => Self::explorer(cx, |e, cx| e.set_group(by, cx)),
             Task::TileSize(size) => {
-                if explorer.is_some() {
+                if try_explorer(cx).is_some() {
                     crate::components::shown::choose_tiles(size, cx);
                 }
             }
@@ -254,47 +238,58 @@ impl MenuHost {
             }
         }
     }
+}
 
-    /// Sorts the open folder by `key`, in that key's usual order, unless it is sorted by it already.
-    fn sort_by(explorer: Option<Entity<Explorer>>, key: glint_model::entries::SortKey, cx: &mut App) {
-        let Some(explorer) = explorer else {
-            return;
-        };
-        explorer.update(cx, |e, cx| {
-            let Some(current) = e.active_tab().map(|tab| tab.sort) else {
-                return;
-            };
-            if current.key != key {
-                let desc = glint_model::columns::DESCENDING.contains(&key);
-                e.set_sort(glint_model::entries::Sort { key, desc }, cx);
-            }
-        });
-    }
-
-    /// Sorts the open folder up or down, by the key it is sorted by.
-    fn sort_order(explorer: Option<Entity<Explorer>>, desc: bool, cx: &mut App) {
-        let Some(explorer) = explorer else {
-            return;
-        };
-        explorer.update(cx, |e, cx| {
-            let Some(current) = e.active_tab().map(|tab| tab.sort) else {
-                return;
-            };
-            if current.desc != desc {
-                e.set_sort(glint_model::entries::Sort { key: current.key, desc }, cx);
-            }
-        });
+/// Sorts the open folder by `key`, in that key's usual order, unless it is sorted by it already.
+fn sort_by(e: &mut Explorer, key: glint_model::entries::SortKey, cx: &mut Context<Explorer>) {
+    let Some(current) = e.active_tab().map(|tab| tab.sort) else {
+        return;
+    };
+    if current.key != key {
+        let desc = glint_model::columns::DESCENDING.contains(&key);
+        e.set_sort(glint_model::entries::Sort { key, desc }, cx);
     }
 }
 
-/// "Properties" on `paths`: Windows' own dialog, one for all of them, which runs beside the window. A failure is shown in
-/// `window`.
-pub fn show_properties(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    // Of several, one on the network is what can take long.
-    let slowest = paths.iter().find(|path| is_network_path(&into_text(path.as_path())));
-    let Some(followed) = slowest.or_else(|| paths.first()).cloned() else {
+/// Sorts the open folder up or down, by the key it is sorted by.
+fn sort_order(e: &mut Explorer, desc: bool, cx: &mut Context<Explorer>) {
+    let Some(current) = e.active_tab().map(|tab| tab.sort) else {
         return;
     };
+    if current.desc != desc {
+        e.set_sort(glint_model::entries::Sort { key: current.key, desc }, cx);
+    }
+}
+
+/// "Properties" on `paths`: one window for all of them, beside the main one. It is Glint's own, and Windows' for what that
+/// one knows better, or where Settings says so. A failure is shown in `window`.
+pub fn show_properties(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    if !has_own_properties(&paths, cx) {
+        show_windows_properties(paths, window, cx);
+        return;
+    }
+    let Some((followed, main)) = slowest(&paths).zip(main_window(cx)) else {
+        unanswered(t!("Couldn't show the properties"), window, cx);
+        return;
+    };
+    let asked = paths.clone();
+    let looked = core_bridge::call(async move { spawn_blocking(|| Basics::of(asked)).await? });
+    let shown = cx.spawn(async move |cx| match looked.await {
+        Ok(basics) => {
+            cx.update(|cx| properties::show(basics, cx));
+            Ok(())
+        }
+        Err(refused @ glint_core::shell::Error::Share { .. }) => Err(refused),
+        // Something else than a file on a disk, as on a phone.
+        Err(_) => core_bridge::call(glint_core::shell::show_properties(main, paths)).await,
+    });
+    follow_properties(&followed, shown, window, cx);
+}
+
+/// Windows' own window with the properties of `paths`, one for all of them, which runs beside Glint's. A failure is shown in
+/// `window`.
+pub fn show_windows_properties(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    let Some(followed) = slowest(&paths) else { return };
     match main_window(cx) {
         Some(main) => {
             let shown = core_bridge::call(glint_core::shell::show_properties(main, paths));
@@ -302,6 +297,24 @@ pub fn show_properties(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
         }
         None => unanswered(t!("Couldn't show the properties"), window, cx),
     }
+}
+
+/// Whether Glint's own window shows the properties of `paths`. A shortcut's are opened to change where it leads, and a
+/// drive's for its tools, which only Windows' window has. In a window that answers another program's dialog there is no
+/// place for one more.
+fn has_own_properties(paths: &[PathBuf], cx: &App) -> bool {
+    let is_file = |path: &PathBuf| {
+        let ends = |with: &str| path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case(with));
+        path.file_name().is_some() && !ends("lnk") && !ends("url")
+    };
+    let has_place = state::settings(cx).properties.own_window && !file_dialog::is_one(cx);
+    has_place && !paths.is_empty() && paths.iter().all(is_file)
+}
+
+/// Which of `paths` it can take long to look at: one on the network.
+fn slowest(paths: &[PathBuf]) -> Option<PathBuf> {
+    let on_network = paths.iter().find(|path| is_network_path(&into_text(path.as_path())));
+    on_network.or_else(|| paths.first()).cloned()
 }
 
 /// The notice that Windows is still looking for an item whose properties it is to show. There is one for each item.
@@ -393,6 +406,26 @@ mod tests {
         visual.run_until_parked();
         wait(&mut visual);
         assert_eq!(testing::notices(&mut visual), 1, "only why not");
+    }
+
+    #[gpui_kit::test]
+    fn a_shortcut_and_a_drive_have_the_properties_of_windows(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let is_own = |paths: &[&str], cx: &App| {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            has_own_properties(&paths, cx)
+        };
+        cx.update(|cx| {
+            assert!(is_own(&[r"C:\x\a.txt"], cx) && is_own(&[r"C:\x"], cx) && is_own(&[r"\\nas\media\a.txt"], cx));
+            for path in [r"C:\", r"\\nas\media", r"C:\x\Glint.lnk", r"C:\x\Site.URL"] {
+                assert!(!is_own(&[path], cx), "{path}");
+                assert!(!is_own(&[r"C:\x\a.txt", path], cx), "{path} and another");
+            }
+            assert!(!is_own(&[], cx), "of nothing there is no window at all");
+            cx.global_mut::<state::UiState>().settings.properties.own_window = false;
+            assert!(!is_own(&[r"C:\x\a.txt"], cx), "Settings says so");
+        });
     }
 
     #[gpui_kit::test]

@@ -8,7 +8,7 @@ pub use card::{DetailsCard, DetailsLine, Reading};
 use super::choose::readable;
 use super::sources::Media;
 use crate::{i18n, t};
-use glint_core::media::medium_of;
+use glint_core::media::{is_read_by_windows, medium_of};
 use glint_model::english;
 use glint_model::entries::{FileEntry, is_off_disk, is_recycled};
 use glint_model::file_types::type_label;
@@ -21,7 +21,8 @@ use gpui_kit::SharedString;
 /// online-only one would download it.
 #[must_use]
 pub fn has_details(entry: &FileEntry) -> bool {
-    readable(entry) && !is_off_disk(entry) && medium_of(entry.ext()).is_some()
+    let says_more = || medium_of(entry.ext()).is_some() || is_read_by_windows(entry.ext(), entry.size);
+    readable(entry) && !is_off_disk(entry) && says_more()
 }
 
 /// Where a row's value leads.
@@ -46,7 +47,8 @@ pub struct Row {
 }
 
 impl Row {
-    fn new(key: &'static str, value: String, link: Option<Link>) -> Self {
+    /// The row called `key`, which is translated.
+    pub(in crate::components) fn new(key: &'static str, value: String, link: Option<Link>) -> Self {
         Row {
             key,
             label: i18n::translate(key),
@@ -57,7 +59,7 @@ impl Row {
 }
 
 /// A size and its exact count of bytes: "1.5 KB (1,536 bytes)".
-pub(super) fn size_and_bytes(size: u64) -> SharedString {
+pub(in crate::components) fn size_and_bytes(size: u64) -> SharedString {
     t!(
         "{size} ({bytes})",
         size = format_size(size),
@@ -66,21 +68,25 @@ pub(super) fn size_and_bytes(size: u64) -> SharedString {
 }
 
 /// The rows under the preview: what the file says of itself, then Type, Size (not for a folder, except in the
-/// Recycle Bin), Modified (Deleted there) and Location (Deleted from there). What isn't known has no row, but for the
-/// date, which says so. `in_gallery` is for an item the Gallery lists: its date may be the day it was taken, so it is
+/// Recycle Bin), Size on disk, Modified (Deleted there) and Location (Deleted from there). What isn't known has no row, but
+/// for the date, which says so. `in_gallery` is for an item the Gallery lists: its date may be the day it was taken, so it is
 /// not called the day it was modified.
 pub fn rows(entry: &FileEntry, media: Option<&Media>, in_gallery: bool) -> Vec<Row> {
     let recycled = is_recycled(entry);
     let mut rows = Vec::new();
     if let Some(media) = media {
-        rows.extend(media.rows.iter().map(|&(key, ref value)| {
-            let place = media.place.filter(|_| key == glint_core::media::PLACE);
-            Row::new(key, value.clone(), place.map(|place| Link::Map(map_link(place))))
-        }));
+        rows.extend(media_rows(&media.rows, media.place));
     }
     rows.push(Row::new(english!("Type"), type_label(entry), None));
     if !entry.dir || recycled {
         rows.push(Row::new(english!("Size"), size_and_bytes(entry.size).to_string(), None));
+    }
+    if let Some(on_disk) = entry.on_disk.bytes().filter(|_| !entry.dir) {
+        rows.push(Row::new(
+            english!("Size on disk"),
+            size_and_bytes(on_disk).to_string(),
+            None,
+        ));
     }
     let date = if entry.modified == 0 {
         t!("Unknown").to_string()
@@ -104,6 +110,17 @@ pub fn rows(entry: &FileEntry, media: Option<&Media>, in_gallery: bool) -> Vec<R
     }
     rows.retain(|row| !row.value.is_empty());
     rows
+}
+
+/// What a photo, video or song says of itself, as core reads it. That it was taken at `place` leads to a map.
+pub(in crate::components) fn media_rows(
+    told: &[(&'static str, String)],
+    place: Option<[f64; 2]>,
+) -> impl Iterator<Item = Row> {
+    told.iter().map(move |&(key, ref value)| {
+        let place = place.filter(|_| key == glint_core::media::PLACE);
+        Row::new(key, value.clone(), place.map(|place| Link::Map(map_link(place))))
+    })
 }
 
 /// The folder an item is in, or was in before it was deleted.
@@ -191,6 +208,24 @@ mod tests {
         assert_eq!(rows[3].value, "C:\\Users\\a");
         let links: Vec<_> = rows.iter().map(|row| row.link.clone()).collect();
         assert_eq!(links, [None, None, None, Some(Link::Folder)]);
+    }
+
+    #[test]
+    fn what_a_file_takes_up_on_the_disk_follows_its_size_where_it_is_known() {
+        let mut entry = file("C:\\x", "a.txt", 1536, 0);
+        entry.on_disk = glint_model::entries::OnDisk::of(4096);
+        let said = rows(&entry, None, false);
+        assert_eq!((said[1].key, said[2].key), ("Size", "Size on disk"));
+        assert_eq!(said[2].value, "4.0 KB (4,096 bytes)");
+        entry.on_disk = glint_model::entries::OnDisk::of(0);
+        assert_eq!(
+            rows(&entry, None, false)[2].value,
+            "0 B (0 bytes)",
+            "a file in the cloud"
+        );
+        let mut sub = folder("C:\\x", "sub");
+        sub.on_disk = glint_model::entries::OnDisk::of(0);
+        assert!(rows(&sub, None, false).iter().all(|row| row.key != "Size on disk"));
     }
 
     #[test]

@@ -65,8 +65,6 @@ pub enum Change {
     CloseOthers(TabId),
     /// A second tab of this folder.
     Duplicate(TabId),
-    /// Show the folder in the other pane, or tiled beside this one while there is one pane.
-    SideBySide(Location),
     /// Pin the folder to the sidebar, or take it off.
     TogglePin(Location),
     /// Group the list by this.
@@ -280,6 +278,10 @@ pub struct View {
     pub can_flat: bool,
     /// The view the tab shows it in.
     pub mode: ViewMode,
+    /// The sorts by size that it has: by what is taken up on the disk too, where that is said.
+    pub size_sorts: &'static [SortKey],
+    /// The sorts by what its pictures and videos say of themselves, where it has some.
+    pub media_sorts: &'static [SortKey],
     /// Where its folders are among its files. None where there are never any.
     pub folders_at: Option<FoldersAt>,
     /// The tab shows its disk usage map.
@@ -293,6 +295,8 @@ impl Default for View {
         Self {
             can_flat: false,
             mode: ViewMode::List,
+            size_sorts: &[SortKey::Size],
+            media_sorts: &[],
             folders_at: None,
             mapped: false,
             covered: false,
@@ -492,6 +496,8 @@ pub struct Inputs {
     pub pair: Option<((String, String), (String, String))>,
     /// The archive file on disk the tab is in, when the tab is inside an archive (the outer one when archives nest).
     pub archive_outer: Option<PathBuf>,
+    /// Files can be added to the archive that the tab is in.
+    pub adds_files: bool,
     /// Saved searches.
     pub saved_searches: Vec<SavedSearch>,
     /// Named workspaces: id, name, and whether the window shows that layout now.

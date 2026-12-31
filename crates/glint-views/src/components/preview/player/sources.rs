@@ -4,21 +4,29 @@
 //! view awaits in a GPUI task, so the UI thread never waits. [`PlayerSources::core`] is the app's;
 //! [`init_with`] sets others for a test.
 
+use super::cover::Cover;
 use super::engine::{Kind, Opened};
 use super::mf;
 use super::scrub::{Frames, frames_of};
 use crate::components::preview::on_core::{self, TaskError};
 use crate::components::preview::picture::sniff;
 use crate::components::preview::sources::{ArchiveError, Ask, Fut, sources};
+use crate::components::settings::Backend;
+use crate::core_bridge;
 use crate::unheard::{Unheard, unheard};
+use glint_core::thumbs::Shows;
+use glint_model::entries::FileEntry;
 use glint_model::errors::WithSources;
-use gpui_kit::{App, Global, Image, RenderImage};
+use gpui_kit::{App, Global, Image};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// Opens a file in an engine.
 pub type Open = Rc<dyn Fn(&Path, Kind) -> Opened>;
+
+/// A picture that stands for a video.
+pub type StillFn = Rc<dyn Fn(&FileEntry) -> Fut<Option<Cover>>>;
 
 /// A video's scrub frames, for a path and a width in device pixels.
 pub type FramesFn = Rc<dyn Fn(&Path, u32) -> Fut<Option<Arc<Frames>>>>;
@@ -31,11 +39,15 @@ pub struct PlayerSources {
     /// A recording's waveform: [`super::wave::BARS`] bars from 0 to 1, or nothing when it can't be decoded.
     pub peaks: Ask<Option<Vec<f32>>>,
     /// A song's cover, decoded.
-    pub cover: Ask<Option<Arc<RenderImage>>>,
+    pub cover: Ask<Option<Cover>>,
+    /// The picture Windows has of a video, as File Explorer shows it: the cover in the file, or a frame.
+    pub still: StillFn,
     /// A file in an archive (or on a remote), copied out to a temp file to be played: its path, or why it wasn't.
     pub extract: Ask<Result<PathBuf, ArchiveError>>,
     /// A video's scrub frames at a width in device pixels (`video_frames`).
     pub frames: FramesFn,
+    /// What installs FFmpeg for a video's sound that needs it; `None` without core.
+    pub tools: Option<Arc<dyn Backend>>,
 }
 
 /// Runs `work` on a thread of its own and hands back its answer: for work that is neither core's nor GPUI's
@@ -61,10 +73,12 @@ fn noted<T>(work: &str, error: &dyn std::fmt::Display) -> Option<T> {
 }
 
 impl PlayerSources {
-    /// Media Foundation, glint-core, and `preview::sources`' extraction.
+    /// Media Foundation, glint-core, and `preview::sources`' extraction and tools.
     pub fn core(cx: &mut App) -> Self {
         let renderer = cx.svg_renderer();
-        let extract = sources(cx).extract;
+        let background = cx.background_executor().clone();
+        let sources = sources(cx);
+        let (extract, thumbnail, tools) = (sources.extract, sources.thumbnail, sources.tools);
         PlayerSources {
             open: Rc::new(mf::open),
             peaks: Rc::new(|path| {
@@ -87,6 +101,17 @@ impl PlayerSources {
                     off_thread(move || decode_cover(cover, renderer)).await.flatten()
                 })
             }),
+            still: Rc::new(move |video| {
+                let running = thumbnail(&video.path, video.modified, video.size);
+                let background = background.clone();
+                Box::pin(async move {
+                    // One without a picture is shown by its icon, as in the grid.
+                    let still = running.await.ok().filter(|still| still.shows == Shows::Contents)?;
+                    background
+                        .spawn(async move { core_bridge::picture(still.pixels.as_deref()?).map(Cover::new) })
+                        .await
+                })
+            }),
             extract,
             frames: Rc::new(|path, width| {
                 let running = on_core::run(glint_core::scrub::video_frames(
@@ -103,6 +128,7 @@ impl PlayerSources {
                     off_thread(move || frames_of(video)).await.flatten().map(Arc::new)
                 })
             }),
+            tools,
         }
     }
 }
@@ -128,10 +154,10 @@ pub fn player_sources(cx: &mut App) -> PlayerSources {
 }
 
 /// A song's cover (a JPEG, a PNG… as the file holds it) as a picture; `None` for anything else.
-fn decode_cover(bytes: Vec<u8>, renderer: gpui_kit::SvgRenderer) -> Option<Arc<RenderImage>> {
+fn decode_cover(bytes: Vec<u8>, renderer: gpui_kit::SvgRenderer) -> Option<Cover> {
     let format = sniff(&bytes, "")?;
     match Image::from_bytes(format, bytes).to_image_data(renderer) {
-        Ok(image) => Some(image),
+        Ok(image) => Some(Cover::new(image)),
         Err(error) => noted("decode a song's cover", &error),
     }
 }

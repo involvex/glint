@@ -151,8 +151,10 @@ type Faces = SelectState<SearchableVec<Face>>;
 
 /// The section.
 pub(crate) struct TextPanel {
+    backend: Arc<dyn Backend>,
     /// The fonts installed, once they are read.
     families: Option<Vec<Family>>,
+    reading: Task<()>,
     lists: [(Written, Entity<Faces>); 3],
     _subscriptions: Vec<Subscription>,
 }
@@ -177,8 +179,23 @@ impl TextPanel {
         subscriptions.push(cx.observe_global_in::<state::UiState>(window, |this, window, cx| {
             this.fill(window, cx);
         }));
-        let reading = backend.fonts(i18n::language().code().to_owned());
-        cx.spawn_in(window, async move |this, cx| {
+        subscriptions.push(cx.observe_global_in::<i18n::Spoken>(window, Self::read));
+        let mut this = Self {
+            backend: backend.clone(),
+            families: None,
+            reading: Task::ready(()),
+            lists,
+            _subscriptions: subscriptions,
+        };
+        this.read(window, cx);
+        this.fill(window, cx);
+        this
+    }
+
+    /// Reads the fonts installed, with their titles in the language spoken now.
+    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reading = self.backend.fonts(i18n::language().code().to_owned());
+        self.reading = cx.spawn_in(window, async move |this, cx| {
             // Without them there is still Glint's own font to go back to.
             let families = reading.await.unwrap_or_default();
             this.update_in(cx, |this, window, cx| {
@@ -186,15 +203,7 @@ impl TextPanel {
                 this.fill(window, cx);
             })
             .ok();
-        })
-        .detach();
-        let mut this = Self {
-            families: None,
-            lists,
-            _subscriptions: subscriptions,
-        };
-        this.fill(window, cx);
-        this
+        });
     }
 
     /// Puts the fonts in the lists, each on the one chosen.
@@ -341,6 +350,8 @@ mod tests {
     use super::super::tests::{Fake, click, go_to, has, open_settings, settings};
     use super::*;
     use crate::testing;
+    use gpui_kit::accesskit::Live;
+    use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
 
     impl TextPanel {
@@ -400,6 +411,30 @@ mod tests {
         assert_eq!((s.font_size, s.text_weight), (own.font_size, own.text_weight));
         assert_eq!(chosen(&mut visual, &panel, Written::Code).as_deref(), Some(""));
         assert!(!has(&mut visual, "Reset"));
+    }
+
+    /// The keyboard stays in the box over the fonts, which none of them is in.
+    #[gpui_kit::test]
+    fn a_screen_reader_is_told_the_font_that_the_arrows_are_on(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        let (mut visual, _) = open(cx);
+        click(&mut visual, "settings-font");
+        let own = visual.update(|_, cx| Written::Text.own(cx));
+        for (typed, key, told) in [
+            ("", None, &*t!("Default ({font})", font = own)),
+            ("", Some("down"), "Arial"),
+            ("geo", None, "Georgia"),
+        ] {
+            visual.simulate_input(typed);
+            if let Some(key) = key {
+                visual.simulate_keystrokes(key);
+            }
+            assert_eq!(testing::heard(&mut visual), "Find a font, TextInput");
+            let fonts = visual.update(|window, _| window.find_all_by_role(Role::ListItem));
+            let said = fonts.iter().filter(|font| font.live() == Some(Live::Polite));
+            let said: Vec<_> = said.map(|font| (font.label(), font.selected())).collect();
+            assert_eq!(said, [(Some(told), Some(true))], "{typed} {key:?}");
+        }
     }
 
     #[gpui_kit::test]

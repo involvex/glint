@@ -72,8 +72,9 @@
 //! | `pages.rs` | the pages that plugins add, and what they are called |
 //! | `start.rs` | start-up, session, watches, hints |
 //! | `requested.rs` | folders a later launch hands over |
-//! | `archive_types.rs` | archives' types: [`CompressFormat`], [`Staged`], [`Doing`], [`ArchiveNotice`]… |
+//! | `archive_types.rs` | archives' types: [`CompressFormat`], [`Staged`], [`Packed`], [`Doing`], [`ArchiveNotice`]… |
 //! | `archive.rs` | compress, extract here, copy out, drag out, open from an archive, mount, previous versions |
+//! | `into_archive.rs` | what is dropped, pasted, copied or moved into a zip or a 7z, and the originals of a move |
 //! | `passwords.rs` | the passwords of archives: when Glint forgets them, and what is on screen then |
 //! | `ops_types.rs` | file operations' types: [`FileOp`], [`OpNotice`], [`Ask`], [`Failing`]… |
 //! | `ops.rs` | copy, move, delete, drops, the busy toast |
@@ -86,6 +87,7 @@
 //! | `queue.rs` | the copy queue: queueing files, a finished job |
 //! | `recycle.rs` | the Recycle Bin: restore, delete for good, empty |
 //! | `rename.rs` | rename (F2) |
+//! | `rest.rs` | Do the rest: what two renames by hand offer for the items like them |
 //! | `create.rs` | New folder, New file and the New menu's kinds |
 //! | `into_folder.rs` | Put in a new folder (F7), and Take everything out of a folder |
 //! | `view.rs` | focus, marquee selection, columns, the address bar's editing flag, eject |
@@ -118,6 +120,7 @@ mod gone;
 mod history;
 mod in_comments;
 mod inside;
+mod into_archive;
 mod into_folder;
 mod memory;
 mod model;
@@ -135,6 +138,7 @@ mod queue;
 mod recycle;
 mod rename;
 mod requested;
+mod rest;
 mod rows;
 mod saved_sets;
 mod select;
@@ -184,6 +188,8 @@ mod history_tests;
 #[cfg(test)]
 mod inside_tests;
 #[cfg(test)]
+mod into_archive_tests;
+#[cfg(test)]
 mod into_folder_tests;
 #[cfg(test)]
 mod mosaic_tests;
@@ -231,6 +237,7 @@ pub use ops::{droppable, is_bin};
 pub use ops_types::*;
 pub use passwords::KEPT_FOR;
 pub use plan::{Plan, PlanDone};
+pub use rest::Rest;
 pub use rows::{HitLine, Line, RowCells, RowFileMarks, RowFileMedia, Rows};
 pub use rows::{RowSpec, build_rows};
 pub use select::matching;

@@ -9,8 +9,9 @@ use glint_model::aware::Clip;
 use glint_model::entries::{FoldersAt, Sort, SortKey, attr};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
-use glint_model::location::Location;
-use glint_model::store::{Session, SessionPane, StartFolder};
+use glint_model::location::{Location, Place};
+use glint_model::mosaic::{Side, Spot};
+use glint_model::store::{NewTabAt, Session, SessionPane, StartFolder};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -902,6 +903,34 @@ fn duplicating_and_opening_in_new_tabs_place_tabs_like_a_browser(cx: &mut TestAp
     assert_eq!(h.path(cx), "C:\\b");
 }
 
+/// Issue #154.
+#[gpui_kit::test]
+fn a_new_tab_opens_what_settings_say(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    standard_disk(&h.disk);
+    h.disk.folder("shell:Recent", vec![]);
+    assert!(h.go(cx, "C:\\a"));
+    let new_tab = |cx: &mut TestAppContext, at: NewTabAt| {
+        cx.update(|cx| crate::state::update(cx, |s| s.tabs.opens_at = at));
+        h.run(cx, |e, cx| e.new_tab(None, cx));
+        h.read(cx, |e| e.current_location().clone())
+    };
+    assert_eq!(new_tab(cx, NewTabAt::Here), Location::from_path("C:\\a"));
+    // No folder was picked yet.
+    assert_eq!(new_tab(cx, NewTabAt::Picked), Location::from_path("C:\\a"));
+    cx.update(|cx| crate::state::update(cx, |s| s.tabs.folder = PathBuf::from("C:\\b")));
+    assert_eq!(new_tab(cx, NewTabAt::Picked), Location::from_path("C:\\b"));
+    assert_eq!(new_tab(cx, NewTabAt::ThisPc), Location::Place(Place::ThisPc));
+    assert_eq!(new_tab(cx, NewTabAt::Recent), Location::Place(Place::Recent));
+    let home = h.read(cx, Explorer::home_folder);
+    assert_eq!(new_tab(cx, NewTabAt::Home), home);
+    // What is opened for a folder has that one, whatever Settings say.
+    h.run(cx, |e, cx| e.new_tab(Some(Location::from_path("C:\\c")), cx));
+    assert_eq!(h.path(cx), "C:\\c");
+    assert_eq!(h.read(cx, |e| e.panes()[0].tabs.len()), 8);
+}
+
 /// Issue #145.
 #[gpui_kit::test]
 fn a_new_tab_is_shown_at_once_where_settings_say_so(cx: &mut TestAppContext) {
@@ -1024,6 +1053,64 @@ fn opening_in_the_other_pane_keeps_the_keyboard_where_it_was(cx: &mut TestAppCon
     open(&h, cx, "C:\\b");
     assert!(h.read(cx, Explorer::is_dual));
     assert_eq!(h.tab_paths(cx, 1), ["C:\\b"]);
+}
+
+/// Ctrl+Shift+O and its way back ([#174](https://github.com/shadijhade/glint/issues/174)).
+#[gpui_kit::test]
+fn the_folder_shown_goes_to_the_other_pane_and_the_other_ones_comes_here(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    standard_disk(&h.disk);
+    assert!(h.go(cx, "C:\\a"));
+    let to_the_other = |h: &Harness, cx: &mut TestAppContext| {
+        let task = h.explorer.update(cx, Explorer::show_in_other_pane);
+        let done = cx.foreground_executor().block_test(task);
+        cx.run_until_parked();
+        done
+    };
+    let from_the_other = |h: &Harness, cx: &mut TestAppContext, pane: usize| {
+        let task = h.explorer.update(cx, |e, cx| e.show_the_others_in(pane, cx));
+        let done = cx.foreground_executor().block_test(task);
+        cx.run_until_parked();
+        done
+    };
+    let shown = |h: &Harness, cx: &TestAppContext| {
+        h.read(cx, |e| {
+            let place = |pane: usize| e.pane_tab(pane).map(|tab| tab.location.text().into_owned());
+            let mut panes = e.on_screen();
+            panes.sort_unstable();
+            panes.into_iter().filter_map(place).collect::<Vec<_>>()
+        })
+    };
+    assert!(!from_the_other(&h, cx, 0), "there is no other pane");
+    assert_eq!(shown(&h, cx), ["C:\\a"]);
+
+    // Beside the only pane there is; from then on in the other one.
+    assert!(to_the_other(&h, cx));
+    assert_eq!(shown(&h, cx), ["C:\\a", "C:\\a"]);
+    assert!(h.go(cx, "C:\\b"));
+    assert!(to_the_other(&h, cx));
+    assert_eq!(shown(&h, cx), ["C:\\b", "C:\\b"]);
+    // A place that is no folder goes there too.
+    h.run(cx, |e, cx| e.navigate(Location::default(), NavOptions::default(), cx));
+    assert!(to_the_other(&h, cx));
+    assert_eq!(shown(&h, cx), ["", ""]);
+    assert_eq!(h.read(cx, Explorer::active_pane), 0, "the keyboard stays");
+
+    // Of three panes the other one is where the keyboard was last.
+    h.run(cx, |e, cx| {
+        e.tile_folder(Location::from_path("C:\\c"), &Spot::Edge(Side::End), cx);
+        e.focus_pane(0, cx);
+    });
+    assert!(h.go(cx, "C:\\a"));
+    assert!(
+        from_the_other(&h, cx, 1),
+        "the pane in use is the other one for each of the others"
+    );
+    assert_eq!(shown(&h, cx), ["C:\\a", "C:\\a", "C:\\c"]);
+    assert!(from_the_other(&h, cx, 0));
+    assert_eq!(shown(&h, cx), ["C:\\c", "C:\\a", "C:\\c"]);
+    assert_eq!(h.read(cx, Explorer::active_pane), 0, "the keyboard stays");
 }
 
 #[gpui_kit::test]
@@ -2343,6 +2430,104 @@ fn asked_for(path: &str, item: &str) -> LaunchTarget {
     }
 }
 
+/// Starts an explorer that opens on `C:\a`, with "Reopen my tabs" on or off.
+fn started(cx: &mut TestAppContext, restore_tabs: bool) -> Harness {
+    let h = harness(cx);
+    standard_disk(&h.disk);
+    h.disk.set_known(vec![KnownFolder {
+        id: KnownId::Home,
+        name: "Home",
+        path: "C:\\a".into(),
+    }]);
+    cx.update(|cx| crate::state::update(cx, |s| s.startup.restore_tabs = restore_tabs));
+    let task = h.explorer.update(cx, |e, cx| e.init_explorer(Vec::new(), cx));
+    cx.foreground_executor().block_test(task);
+    cx.run_until_parked();
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\a"]);
+    h
+}
+
+/// #172: Glint goes on in the tray when its window is closed, and the window came back with the tabs it was closed with,
+/// though Settings had them not reopened.
+#[gpui_kit::test]
+fn closed_to_the_tray_the_window_comes_back_as_it_starts(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = started(cx, false);
+    let open_some = |cx: &mut TestAppContext| {
+        h.run(cx, |e, cx| {
+            e.open_in_new_tab(Location::parse("C:\\b"), cx);
+            e.new_tab(Some(Location::parse("C:\\c")), cx);
+            e.toggle_dual(cx);
+        });
+    };
+    open_some(cx);
+    let closed = |cx: &mut TestAppContext| -> Vec<String> {
+        let texts = |e: &Explorer| {
+            let tabs = e.closed_tabs().flat_map(|(_, folders)| folders);
+            tabs.map(|folder| folder.text().into_owned()).collect()
+        };
+        h.read(cx, texts)
+    };
+    h.run(cx, Explorer::start_over);
+    assert!(!h.read(cx, Explorer::is_dual));
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\a"]);
+    let ready = h.read(cx, |e| {
+        e.active_tab().is_some_and(|tab| tab.ready && tab.back.is_empty())
+    });
+    assert!(ready, "it is open by the time the window shows, and new");
+    // They come back one by one, the one that was in front first. The start folder's isn't among them.
+    let kept = closed(cx);
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    assert!(!kept.contains(&"C:\\a".to_string()));
+    h.run(cx, Explorer::reopen_closed_tab);
+    assert_eq!(h.path(cx), "C:\\c");
+
+    // Closed time after time on the start folder, it fills that list with nothing.
+    h.run(cx, |e, cx| e.close_tab(None, cx));
+    let kept = closed(cx);
+    h.run(cx, Explorer::start_over);
+    h.run(cx, Explorer::start_over);
+    assert_eq!(closed(cx), kept);
+
+    // With the tabs reopened, all stay.
+    cx.update(|cx| crate::state::update(cx, |s| s.startup.restore_tabs = true));
+    h.run(cx, |e, cx| e.new_tab(Some(Location::parse("C:\\b")), cx));
+    h.run(cx, Explorer::start_over);
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\a", "C:\\b"]);
+}
+
+/// A folder that is opened with the window in the tray takes the place of the start folder, as at a start.
+#[gpui_kit::test]
+fn a_folder_opened_from_the_tray_is_opened_instead_of_the_start_folder(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = started(cx, false);
+    // With the window open, it is one more.
+    h.run(cx, |e, cx| e.open_requested(&[opened("C:\\b")], cx));
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\a", "C:\\b"]);
+    h.run(cx, |e, cx| e.open_from_tray(&[opened("C:\\c")], cx));
+    assert_eq!(
+        h.tab_paths(cx, 0),
+        ["C:\\a", "C:\\b", "C:\\c"],
+        "so are tabs that stayed"
+    );
+
+    h.run(cx, Explorer::start_over);
+    h.run(cx, |e, cx| e.open_from_tray(&[opened("C:\\a")], cx));
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\a"], "asked for, it stays");
+    let kept = h.read(cx, |e| e.closed_tabs().count());
+    h.run(cx, |e, cx| e.open_from_tray(&[opened("C:\\b"), opened("C:\\c")], cx));
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\b", "C:\\c"]);
+    assert_eq!(h.path(cx), "C:\\c");
+    assert_eq!(h.read(cx, |e| e.closed_tabs().count()), kept, "nobody opened it");
+
+    // One that somebody went on from is theirs.
+    h.run(cx, Explorer::start_over);
+    assert!(h.go(cx, "C:\\b"));
+    assert!(h.go(cx, "C:\\a"));
+    h.run(cx, |e, cx| e.open_from_tray(&[opened("C:\\c")], cx));
+    assert_eq!(h.tab_paths(cx, 0), ["C:\\a", "C:\\c"]);
+}
+
 /// #76: a folder that is opened from the desktop time after time has one tab, in whichever pane that is.
 #[gpui_kit::test]
 fn a_folder_opened_from_outside_goes_to_the_tab_that_shows_it(cx: &mut TestAppContext) {
@@ -2568,6 +2753,30 @@ fn only_the_folders_on_screen_are_watched_and_a_missing_window_is_retried(cx: &m
     h.disk.folder("\\\\nas", vec![folder("\\\\nas", "photos")]);
     assert!(h.go(cx, "\\\\nas"));
     assert_eq!(h.disk.watched(), [Path::new("C:\\b")]);
+}
+
+/// Other programs open files while Glint is behind them, and nothing tells of Recent.
+#[gpui_kit::test]
+fn recent_is_read_again_when_someone_is_back(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let h = harness(cx);
+    standard_disk(&h.disk);
+    h.disk.folder("shell:Recent", vec![]);
+    assert!(h.go(cx, "shell:Recent"));
+    h.run(cx, |e, cx| e.open_in_new_tab(Location::parse("C:\\b"), cx));
+    let read = h.disk.listed().len();
+    h.run(cx, Explorer::look_again);
+    assert_eq!(
+        h.disk.listed()[read..],
+        ["shell:Recent"],
+        "once, and only where it is on screen"
+    );
+    // In a tab out of sight it waits until it is shown.
+    h.run(cx, |e, cx| e.select_tab(2, cx));
+    assert_eq!(h.path(cx), "C:\\b");
+    let read = h.disk.listed().len();
+    h.run(cx, Explorer::look_again);
+    assert_eq!(h.disk.listed()[read..], [] as [&str; 0]);
 }
 
 /// Bug: a folder Windows had stopped telling of, and the Recycle Bin, stayed as they were until F5.

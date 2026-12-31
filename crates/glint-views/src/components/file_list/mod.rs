@@ -29,7 +29,7 @@ mod tests;
 mod thumbs;
 mod titles;
 
-pub(crate) use cells::link_words;
+pub(crate) use cells::{FLASH, flash_strength, link_words};
 pub use cells::{ROW_HEIGHT, drop_path};
 pub(crate) use press::{goes_up, open_pressed};
 pub use rename::{
@@ -45,6 +45,7 @@ pub(crate) use states::{hidden_everywhere, no_differences_words, not_compared_no
 
 use crate::actions;
 use crate::components::autoscroll::{self, Autoscroll};
+use crate::components::dragged_mark::{self, Onto};
 use crate::components::file_grid::thumbnail::{self, Thumbnails};
 use crate::components::held_files::HeldFiles;
 use crate::components::read_ahead::ReadAhead;
@@ -57,7 +58,7 @@ use crate::components::whereabouts::Thumb;
 use crate::components::{disk_usage, time_machine};
 use crate::explorer::{
     self, Comparison, Explorer, ExplorerEvent, FindError, FindRun, LoadState, NoAccess, NotSearched, Rows, Selection,
-    TabId,
+    TabId, TakenUp,
 };
 use crate::i18n;
 use crate::kit::prelude::*;
@@ -115,7 +116,7 @@ pub enum FileListEvent {
     ResetFolderView,
     /// "Open in File Explorer" on a folder Windows keeps closed.
     OpenInFileExplorer { folder: Location },
-    /// "Properties" on a folder Windows keeps closed.
+    /// "Properties" on a folder Windows keeps closed: Windows' own window, where its permissions can be changed.
     ShowProperties { path: PathBuf },
     /// "Sign in…" on a Windows share that wants a user name and password (or another one): the connection's
     /// dialog, made for the share or the one it has.
@@ -128,7 +129,8 @@ pub enum FileListEvent {
     /// The zoom has nowhere to go: the list is as far out as it gets (or its tab is in columns, which have one
     /// size). The pane's stage gives a little, to say so.
     Limit { inward: bool },
-    /// Contextual file-on-file drop ("File Lego") was dropped onto a target file row.
+    /// Contextual file-on-file drop ("File Lego") was dropped onto a target file row. Never one for an archive, which has
+    /// its files already.
     FileLego(glint_model::file_lego::LegoAction),
 }
 
@@ -303,6 +305,10 @@ pub(crate) struct Sizes {
     pub by_name: Arc<HashMap<String, u64>>,
     /// Still being measured: a folder with none yet says "…".
     pub measuring: bool,
+    /// Subfolder name to what it takes up on the disk, once that is known.
+    pub on_disk: Option<Arc<HashMap<String, u64>>>,
+    /// That is still being read: a folder without it says "…".
+    pub reads_the_disk: bool,
 }
 
 /// How the items differ from the other pane's.
@@ -348,10 +354,14 @@ pub(crate) struct Frame {
     pub now: i64,
     /// Items cut to the clipboard: dimmed until pasted (`cut`).
     pub cut: Arc<HashSet<PathBuf>>,
+    /// The names Do the rest offers the tab's items: each is drawn after the name the item has.
+    pub rest: Option<Arc<explorer::Rest>>,
     /// Items being dragged out of the window: dimmer still (`dragging`).
     pub dragging: Arc<HashSet<PathBuf>>,
     /// The folder row files are dragged over: lit.
     pub drop_row: Option<PathBuf>,
+    /// The rows that a label or a tag held over them would be put on: lit in its color.
+    pub onto: Option<Onto>,
     /// The folder they wait for to open: a bar fills under it.
     pub opening: Option<PathBuf>,
     /// Active File Lego recipe badge `(target_path, summary)` drawn over `drop_row`.
@@ -591,6 +601,8 @@ pub struct FileList {
     peeks: Peeks,
     /// Where a drop of the files being dragged over the list would land.
     drop_at: Option<DropAt>,
+    /// What a label or a tag held over the list would be put on.
+    onto: Option<((), Onto)>,
     /// File-on-file dwell state while dragging over a non-folder row.
     lego_hover: Option<lego::Hover>,
     /// What the files held over it do.
@@ -659,6 +671,7 @@ impl FileList {
             dragging: Arc::new(HashSet::new()),
             peeks: Peeks::default(),
             drop_at: None,
+            onto: None,
             lego_hover: None,
             held: HeldFiles::default(),
             _subscriptions: subscriptions,
@@ -916,6 +929,11 @@ impl FileList {
             sizes: sizes.map(|run| Sizes {
                 by_name: run.sizes.clone(),
                 measuring: run.running,
+                on_disk: match &run.on_disk {
+                    TakenUp::Known { sizes, .. } => Some(sizes.clone()),
+                    TakenUp::Unknown | TakenUp::Reading => None,
+                },
+                reads_the_disk: run.reads_the_disk(),
             }),
             diffs: explorer
                 .comparison_of(tab.id)
@@ -1275,8 +1293,10 @@ impl Frame {
             fresh_turn: 0,
             now: 0,
             cut: Arc::new(HashSet::new()),
+            rest: None,
             dragging: Arc::new(HashSet::new()),
             drop_row: None,
+            onto: None,
             opening: None,
             drop_pill: None,
             lego_arming: None,
@@ -1365,6 +1385,7 @@ impl FileList {
         let (fresh, fresh_turn) = self.eased.read(view.id, &view.selection, cx);
         let explorer = self.explorer.read(cx);
         let (cut, flashed) = (explorer.cut_paths().clone(), explorer.flashed().clone());
+        let rest = explorer.rest_of(view.id).cloned();
         let lines = layout_rows::line_count(&view.rows);
         let settings = state::settings(cx);
         let thumbnails = settings.preview.list_thumbnails;
@@ -1426,11 +1447,13 @@ impl FileList {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
             cut,
+            rest,
             dragging: self.dragging.clone(),
             drop_row: match drop_at {
                 Some(DropAt::Row(path) | DropAt::Lego { path, .. }) => Some(path.clone()),
                 _ => None,
             },
+            onto: dragged_mark::held_onto(self.onto.as_ref(), cx),
             opening: self.held.waits_for().map(Path::to_path_buf),
             drop_pill: match drop_at {
                 Some(DropAt::Lego { path, recipe }) => Some((path.clone(), lego::pill_text(recipe).to_string())),
@@ -1659,7 +1682,8 @@ impl FileList {
 
         let area = self.area(&view, &frame, state, &t, window, cx);
 
-        root.aria_label(Self::list_label(&view))
+        dragged_mark::takes(root, (), cx)
+            .aria_label(Self::list_label(&view))
             .track_focus(&self.focus)
             // Files dragged over the list: the folder under them takes them (see `incoming.rs`).
             .on_drag_move::<ExternalPaths>(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {

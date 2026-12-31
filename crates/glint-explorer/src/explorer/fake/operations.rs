@@ -352,6 +352,7 @@ pub(super) fn apply(state: &mut State, op: &FileOp) -> Result<Performed, DiskErr
     let went = |path: &&Path| told(path) || entry_of(state, path).is_none();
     Ok(Performed {
         completed: for_good || op.asked().iter().all(went),
+        cancelled: false,
         items,
         uncarried: std::mem::take(&mut state.answers.uncarried),
     })
@@ -562,6 +563,7 @@ pub(super) fn delete(state: &mut State, paths: &[PathBuf], how: Deleting) -> Res
                 modified: 500,
                 attrs: attr::RECYCLED | if entry.dir { attr::DIRECTORY } else { 0 },
                 origin: from.parent().map(Path::to_path_buf),
+                ..Default::default()
             },
             BIN_STORE,
         );

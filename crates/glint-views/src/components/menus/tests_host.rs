@@ -833,7 +833,7 @@ fn a_picture_on_disk_can_have_its_text_copied_and_other_things_cannot() {
             path: "C:\\x\\shot.png".into()
         }))
     );
-    for name in ["a.jpg", "a.JPEG", "a.webp", "a.tif", "a.bmp", "a.gif"] {
+    for name in ["a.jpg", "a.JPEG", "a.webp", "a.tif", "a.bmp", "a.gif", "a.avif"] {
         assert!(
             find(&item_menu(&[text(name)], &ctx()), "Copy the text in it").is_some(),
             "{name}"
@@ -961,6 +961,31 @@ fn of_two_compared_files_the_one_in_the_pane_that_reads_first_is_on_the_left(cx:
         left
     };
     assert_eq!([left(), left(), left()], [ALPHA, "C:\\y\\alpha.txt", ALPHA]);
+}
+
+/// Issue #148.
+#[gpui_kit::test]
+fn a_new_archive_is_offered_a_place_in_the_other_pane_where_it_can_be_made(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = host_disk();
+    disk.folder("C:\\y", vec![]);
+    disk.archive_folder("C:\\x\\pack.zip", "C:\\x\\pack.zip", vec![]);
+    disk.archive_folder("C:\\x\\old.rar", "C:\\x\\old.rar", vec![]);
+    let mut rig = rig_on(cx, &disk, "C:\\x");
+    let explorer = rig.ui.explorer.clone();
+    let mut is_offered_beside = |other: &str| {
+        let beside = explorer.update(&mut rig.ui.visual, |e, cx| {
+            e.open_in_other_pane(Location::from_path(other), None, cx)
+        });
+        rig.ui.visual.foreground_executor().block_test(beside);
+        rig.ui.visual.run_until_parked();
+        rig.opened_on(ALPHA);
+        let menu = rig.ui.nodes();
+        let row = find(submenu(&menu, "Compress to"), "Save it in the other pane");
+        !row.expect("the row").disabled
+    };
+    let others = ["C:\\y", "C:\\x\\pack.zip", "C:\\x\\old.rar", "C:\\x"];
+    assert_eq!(others.map(&mut is_offered_beside), [true, false, false, true]);
 }
 
 #[test]
@@ -1212,7 +1237,9 @@ fn the_open_folders_menu_waits_for_its_size_and_says_it_in_its_head(cx: &mut Tes
     let mut rig = rig(cx, "C:\\x");
     let menus = rig.ui.menus.clone();
     rig.ui.visual.update(|window, cx| {
-        menus.update(cx, |m, cx| m.open_background_menu(0, Some(at(100., 10.)), window, cx));
+        menus.update(cx, |m, cx| {
+            m.open_background_menu(0, Some(at(100., 10.)), false, window, cx);
+        });
     });
     rig.ui.frame();
     assert!(
@@ -1251,7 +1278,9 @@ fn what_comes_in_after_the_folders_menu_is_open_goes_into_its_head(cx: &mut Test
     let mut rig = rig(cx, "C:\\x");
     let menus = rig.ui.menus.clone();
     rig.ui.visual.update(|window, cx| {
-        menus.update(cx, |m, cx| m.open_background_menu(0, Some(at(100., 10.)), window, cx));
+        menus.update(cx, |m, cx| {
+            m.open_background_menu(0, Some(at(100., 10.)), false, window, cx);
+        });
     });
     rig.ui
         .visual
@@ -1416,7 +1445,9 @@ fn go_to(rig: &mut Rig, path: &str) {
 fn right_click_background(rig: &mut Rig) {
     let menus = rig.ui.menus.clone();
     rig.ui.visual.update(|window, cx| {
-        menus.update(cx, |m, cx| m.open_background_menu(0, Some(at(100., 10.)), window, cx));
+        menus.update(cx, |m, cx| {
+            m.open_background_menu(0, Some(at(100., 10.)), false, window, cx);
+        });
     });
     rig.ui.frame();
 }

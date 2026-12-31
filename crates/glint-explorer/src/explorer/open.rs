@@ -59,7 +59,7 @@ impl Explorer {
         cx.emit(ExplorerEvent::Notice(Notice::InRecycleBin));
     }
 
-    /// Archives open read-only: says so when something would change one.
+    /// What is in an archive can't be changed: says so when something would.
     pub fn read_only_notice(cx: &mut Context<Self>) {
         cx.emit(ExplorerEvent::Notice(Notice::ReadOnly));
     }
@@ -113,7 +113,10 @@ impl Explorer {
                     Err(_) => false,
                 }
             }
-            Ok(None) => true,
+            Ok(None) => {
+                this.update(cx, |this, cx| this.reload_other_recents(id, cx)).ok();
+                true
+            }
             Err(error) => {
                 could_not_open(&this, cx, &path, error);
                 false

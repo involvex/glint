@@ -35,6 +35,9 @@ mod commands {
             OtherPane,
             OtherPaneFromFiles,
             SwapPanes,
+            // The folder shown, in the other pane too; and the other pane's folder in this one
+            ShowInOtherPane,
+            OtherPaneHere,
             // The next way to lay the panes out; and the pane in the whole room, or back in its place
             ArrangePanes,
             ZoomPane,
@@ -79,6 +82,7 @@ mod commands {
             QuickLook,
             Rename,
             BatchRename,
+            DoTheRest,
             Delete,
             DeletePermanently,
             Undo,
@@ -279,6 +283,8 @@ pub static BINDINGS: &[Binding] = &[
         BatchRename,
         "Rename several, with find and replace"
     ),
+    // After two names were changed by hand: the key that fills down in a spreadsheet.
+    bind!("ctrl-d", "FileList", DoTheRest, "Rename the rest the same way"),
     bind!("delete", "FileList", Delete, "To the Recycle Bin"),
     bind!("shift-delete", "FileList", DeletePermanently, "Delete for good"),
     bind!("ctrl-z", "FileList", Undo, "Undo"),
@@ -456,6 +462,12 @@ pub static BINDINGS: &[Binding] = &[
     // Tab too, from the files. With one pane, and from anything else, it goes on to the next control as everywhere.
     bind!("tab", "FileList", OtherPaneFromFiles, "The other pane"),
     bind!("ctrl-shift-u", "Workspace", SwapPanes, "Swap the panes"),
+    bind!(
+        "ctrl-shift-o",
+        "Workspace",
+        ShowInOtherPane,
+        "Show this folder in the other pane"
+    ),
     bind!(
         "ctrl-alt-left",
         "Workspace",

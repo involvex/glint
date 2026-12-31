@@ -40,16 +40,18 @@ use crate::components::slim::{self, SlimCell};
 use crate::components::tab_strip::menu as tab_menu;
 use crate::core_bridge;
 use crate::explorer::tags;
-use crate::explorer::{Explorer, explorer};
+use crate::explorer::{Explorer, ExplorerEvent, explorer};
 use crate::kit::prelude::*;
 use crate::persistence::Persistence;
 use crate::platform::file_dialog;
 use crate::state::UiState;
-use crate::{persistence, state, t, theme};
+use crate::{i18n, persistence, state, t, theme};
 pub use foot::foot_buttons;
 use glint_core::fsx::CloudDrive;
+use glint_core::recycle::Held;
 use glint_model::entries::{FileEntry, RawEntry, with_details};
 use glint_model::file_types::kind_of;
+use glint_model::i18n::Language;
 use glint_model::location::Location;
 use glint_model::marks::Label as MarkLabel;
 use glint_model::paths::into_text;
@@ -57,9 +59,10 @@ use glint_model::plugins::Plugin;
 use glint_model::sidebar::{SidebarPart, SidebarSection};
 use glint_model::store::{CloudSettings, PinKind, PinnedSet, RemoteConnection, SavedSearch};
 use order::Landing;
+pub(crate) use order::chip;
 pub use order::{DraggedPlace, place_is_dragged};
 use rows::{
-    Inputs, Label, LabelRow, Line, Offer, Row, Tiled, build_edit_rows, build_rows, is_label, lines as lay_out,
+    Glyph, Inputs, Label, LabelRow, Line, Offer, Row, Tiled, build_edit_rows, build_rows, is_label, lines as lay_out,
     shown_labels, shown_tags,
 };
 use std::cell::{Cell, RefCell};
@@ -197,6 +200,8 @@ struct Switches {
 /// or list of drives is a new `Arc`; holding the ones seen keeps their addresses from being reused), the rest by
 /// value.
 struct Seen {
+    /// What the places and the drives are called in.
+    language: Language,
     location: Location,
     known: Arc<[crate::explorer::KnownFolder]>,
     drives: Arc<[crate::explorer::Drive]>,
@@ -255,6 +260,17 @@ struct Clouds {
     reading: bool,
 }
 
+/// The Recycle Bin (`read_bin`).
+#[derive(Default)]
+struct Bin {
+    /// What it held when it was last asked. `None` where that isn't known.
+    held: Option<Held>,
+    /// Whether it is being asked.
+    reading: bool,
+    /// Whether something went in or out since then.
+    has_changed: bool,
+}
+
 /// The files a drag has, and those among them that can be pinned.
 type DraggedPins = (Vec<PathBuf>, Vec<(Location, PinKind)>);
 
@@ -277,6 +293,7 @@ pub struct Sidebar {
     /// Saved searches' counts, by [`rows::count_key`].
     counts: HashMap<String, String>,
     clouds: Clouds,
+    bin: Bin,
     /// Every tag instant search lists, with its count (empty where it lists none), and how many times it was asked
     /// (an older answer arriving late is dropped).
     indexed_tags: Vec<(String, u64)>,
@@ -359,6 +376,7 @@ impl Sidebar {
         let facts = row_facts::shared(cx);
         let subscriptions = vec![
             cx.observe(&explorer, |this, _, cx| this.refresh_if_changed(cx)),
+            cx.subscribe(&explorer, Self::on_explorer_event),
             cx.observe_global::<Persistence>(Sidebar::refresh_if_changed),
             cx.observe_global::<UiState>(Sidebar::refresh_if_changed),
             // A tag was set on something: the recent tags changed, and instant search lists what it has now.
@@ -404,6 +422,7 @@ impl Sidebar {
             tree: Tree::default(),
             counts: HashMap::new(),
             clouds: Clouds::default(),
+            bin: Bin::default(),
             indexed_tags: Vec::new(),
             indexed_labels: Vec::new(),
             tags_asked: 0,
@@ -471,6 +490,20 @@ impl Sidebar {
         let max = self.list.max_offset_for_scrollbar().y;
         let at = -self.list.scroll_px_offset_for_scrollbar().y;
         max - at > px(1.)
+    }
+
+    /// What the bin holds is asked when that may have changed. The window coming to the front is such a time, so the first
+    /// answer doesn't hold up the start.
+    fn on_explorer_event(&mut self, _: Entity<Explorer>, event: &ExplorerEvent, cx: &mut Context<Self>) {
+        if matches!(event, ExplorerEvent::BinChanged) {
+            self.read_bin(cx);
+        }
+    }
+
+    /// Whether the Recycle Bin has a line.
+    fn has_bin(&self) -> bool {
+        let is_bin = |row: &Row| matches!(row.plain(), Row::Place(place) if place.glyph == Glyph::RecycleBin);
+        self.rows.iter().any(is_bin)
     }
 
     /// The rows now, top to bottom (for the window's tests).
@@ -561,6 +594,7 @@ impl Sidebar {
             })
             .unwrap_or_default();
         let seen = Seen {
+            language: i18n::language(),
             known,
             drives,
             plugins,
@@ -684,6 +718,7 @@ impl Sidebar {
             known: &now.known,
             drives: &now.drives,
             clouds: self.shown_clouds(&now),
+            bin: self.bin.held,
             pinned: &now.pinned,
             files: &now.pinned_files,
             pin_names: &now.pin_names,
@@ -700,17 +735,22 @@ impl Sidebar {
             hidden: &now.hidden,
             order: &now.order,
             foot_order: &now.foot_order,
-            stacked_footer: !now.compact_footer,
+            compact_footer: now.compact_footer,
             tree: &self.tree,
             counts: &self.counts,
             offer: self.offer.as_ref(),
         });
+        let had_bin = self.has_bin();
         self.set_rows(built, cx);
         #[cfg(test)]
         {
             self.built += 1;
         }
-        self.seen = Some(now);
+        // It wasn't asked about while it had no line. The first rows come before there is a window to see.
+        let is_first = self.seen.replace(now).is_none();
+        if !had_bin && !is_first {
+            self.read_bin(cx);
+        }
     }
 
     /// [`Sidebar::refresh`], unless everything the rows are built from is as the last refresh saw it.
@@ -744,6 +784,7 @@ impl Sidebar {
             _ => false,
         };
         kept && same_listing
+            && seen.language == i18n::language()
             && seen.labels == s.labels
             && seen.front_group.as_deref() == groups::front(e)
             && seen.location == *e.current_location()
@@ -945,6 +986,27 @@ impl Sidebar {
         }
         let by = bottom.min(view.bottom()) - top.max(view.top());
         (by > px(0.)).then_some(by)
+    }
+
+    /// Where the rail had its lines when it was laid out last.
+    #[must_use]
+    pub fn list_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    /// How much room the rail has under its last line, as it was laid out last: all of it with every place hidden. Below 0
+    /// where some are out of sight, by as much as there is no room for. None before it is known which places there are.
+    #[must_use]
+    pub fn room_left(&self) -> Option<Pixels> {
+        let cut = self.list.max_offset_for_scrollbar().y;
+        if cut > px(0.) {
+            return Some(-cut);
+        }
+        let view = self.list.viewport_bounds();
+        let Some(last) = self.lines.len().checked_sub(1) else {
+            return self.seen.is_some().then_some(view.size.height);
+        };
+        Some(view.bottom() - self.list.bounds_for_item(last)?.bottom())
     }
 
     /// The line row `ix` is drawn in.

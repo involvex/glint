@@ -33,12 +33,16 @@ const PANE_COMES_FROM: f32 = 10.;
 /// What a pane, by its number, and the preview pane leave as (`leaves`): what has their room is `uncovered` by them.
 const PANE_OUT: &str = "pane-out";
 const PREVIEW_OUT: &str = "preview-out";
-/// The files and the preview pane beside them, each in a panel of its own.
-const FILES_AND_PREVIEW: &str = "files-preview";
 use crate::theme::{self, Region, region};
 use crate::{explorer, stage, state, t};
 use gpui_kit::base::ResizeHandleState;
 use std::rc::Rc;
+
+/// The files and the preview pane beside them, each in a panel of its own. The kit keeps their widths by their places from
+/// the left, and a window that another language mirrors has them the other way round.
+const fn files_and_preview(rtl: bool) -> &'static str {
+    if rtl { "preview-files" } else { "files-preview" }
+}
 
 impl Workspace {
     /// Pane `pane` of `laid_out`: the view its tab asks for, under its head.
@@ -586,7 +590,7 @@ impl Workspace {
                 let place: [ElementId; 4] = [
                     ("resizable-panel", usize::from(rtl)).into(),
                     std::any::type_name::<ResizablePanel>().into(),
-                    FILES_AND_PREVIEW.into(),
+                    files_and_preview(rtl).into(),
                     std::any::type_name::<ResizablePanelGroup>().into(),
                 ];
                 let files = on_card(files, true, None, cx);
@@ -624,7 +628,7 @@ impl Workspace {
                     .child(pane);
                 // The preview is the last panel from the start, or the first when the window is mirrored.
                 let side_index = usize::from(!rtl);
-                let group = h_resizable(FILES_AND_PREVIEW).on_resize(move |sizes, _, cx| {
+                let group = h_resizable(files_and_preview(rtl)).on_resize(move |sizes, _, cx| {
                     // Where there is room for one width alone nothing was dragged, and the width kept is for more room.
                     if least < most
                         && let Some(width) = sizes.read(cx).sizes().get(side_index)
@@ -742,17 +746,24 @@ impl Workspace {
             .child(probe(Part::Sidebar))
             .pb(under.max(RAIL_FOOT))
             .when(above > px(0.), |rail| rail.child(div().flex_none().h(above)))
-            // A window that answers a dialog has one tab, which its address names.
-            .when(tabbed, |rail| {
-                let tabs = div().relative().flex_none().px(space(2.));
-                let tabs = tabs.child(probe(Part::Tabs)).child(self.tabs.clone());
-                rail.child(match self.slim_now() {
-                    // As wide as the sidebar is: a tab is where it is seen, for what is dragged over it.
-                    Some(drawn) => row_start().flex_none().w_full().child(tabs.w(drawn.slim.now)),
-                    None => tabs,
-                })
+            .child({
+                // The foot stays in the window however low that is, and what is over it ends there.
+                let over_foot = col().flex_1().min_h_0().overflow_y_hidden();
+                // A window that answers a dialog has one tab, which its address names.
+                let over_foot = over_foot.when(tabbed, |over_foot| {
+                    let tabs = div().relative().flex_none().px(space(2.));
+                    let tabs = tabs.child(probe(Part::Tabs)).child(self.tabs.clone());
+                    over_foot.child(match self.slim_now() {
+                        // As wide as the sidebar is: a tab is where it is seen, for what is dragged over it.
+                        Some(drawn) => row_start().flex_none().w_full().child(tabs.w(drawn.slim.now)),
+                        None => tabs,
+                    })
+                });
+                let room = div().relative().flex_1().min_h_0().child(places);
+                over_foot.child(room.when(tabbed, |room| {
+                    room.child(TabStrip::grows_over(&self.tabs, &self.sidebar))
+                }))
             })
-            .child(div().flex_1().min_h_0().child(places))
             // Glint's own window keeps Plugins, Themes and Settings.
             .when(self.dialog.is_none(), |rail| {
                 rail.children(foot_buttons(&self.sidebar, preview.is_none(), cx))
@@ -761,7 +772,7 @@ impl Workspace {
 
     /// The sidebar's `places` over the preview pane, a card on the chrome, fitted to the exact room between the tabs
     /// and the footer buttons. The line between them drags the card's height, which the settings keep. A card that the
-    /// person has just asked for comes up from the rail's foot.
+    /// person has just asked for comes up from the rail's foot. In a window that is too low for it, it isn't there.
     fn over_preview(&self, places: Div, preview: Entity<PreviewPane>, cx: &App) -> AnyElement {
         let card = region::on(Region::Preview, || {
             let t = theme::tokens(cx);
@@ -788,10 +799,19 @@ impl Workspace {
         });
         // Hidden, or moved beside the files, it goes where it was, back toward the foot it came from.
         let card = leaves("sidebar-preview-out", card).toward((0.5, 1.));
-        fitted(move |bounds, _, cx| {
-            let available = f32::from(bounds.size.height).max(0.);
+        let tabs = self.tabs.clone();
+        fitted(move |bounds, window, cx| {
+            // What the tabs take past their first few is the places' room, not the card's.
+            let taken = f32::from(tabs.read(cx).taken(window));
+            let left = f32::from(bounds.size.height).max(0.);
+            // The tabs give up all they can for the card, so it doesn't come and go with how many are shown.
+            let at_most = left + f32::from(tabs.read(cx).over_least(window));
+            if !preview::has_room_in_sidebar(at_most, f32::from(theme::rem_size(cx))) {
+                return places.into_any_element();
+            }
+            let available = left + taken;
             let places_min = (0.3 * available).min(100.);
-            let most = (available - places_min).min(0.7 * available).max(0.);
+            let most = (available - places_min).min(0.7 * available).clamp(0., left);
             let least = preview::MIN_HEIGHT.min(most);
             let height = preview::pane_height(
                 state::settings(cx).preview_height,
@@ -799,8 +819,10 @@ impl Workspace {
                 f32::from(theme::rem_size(cx)),
             )
             .clamp(least, most);
+            // As tall as it is while a tab comes or goes over the places: the room is theirs.
             let foot = resizable_panel()
                 .size(px(height))
+                .fixed()
                 .size_range(px(least)..px(most))
                 .child(div().size_full().px(space(2.)).pt(space(1.5)).child(card));
             let both = v_resizable("sidebar-preview-split")
@@ -813,7 +835,11 @@ impl Workspace {
                         state::update(cx, |settings| settings.preview_height = Some(saved));
                     }
                 })
-                .child(resizable_panel().size_range(px(places_min)..Pixels::MAX).child(places))
+                .child(
+                    resizable_panel()
+                        .size_range(px((places_min - taken).max(0.))..Pixels::MAX)
+                        .child(places),
+                )
                 .child(foot);
             div().size_full().overflow_hidden().child(both).into_any_element()
         })

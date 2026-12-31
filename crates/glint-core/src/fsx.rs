@@ -7,8 +7,10 @@ mod drives;
 mod far;
 mod folders;
 mod listing;
+mod lock;
 mod lossy;
 mod network;
+mod on_disk;
 mod paths;
 mod sort;
 mod text_preview;
@@ -26,16 +28,20 @@ pub use drives::{Drive, DriveKind, Late, are_awake, is_awake, list_drives};
 pub use far::look_far;
 pub use folders::{DirCounts, Subfolder, count_dir, folder_modified, folder_stamp, list_subfolders};
 use glint_model::english;
+use glint_model::entries::OnDisk;
 pub(crate) use glint_model::natural::natural_key;
 use glint_model::paths::{server_alone, share_root};
 pub(crate) use listing::link_target;
 pub use listing::{InArchive, ListError, ListKind, Listing, list_folder};
+pub(crate) use lock::Locked;
 pub(crate) use lossy::all_real_paths;
 pub use lossy::real_paths;
 pub use network::on_other_computer;
 pub(crate) use network::shares_at;
+pub use on_disk::want_on_disk;
+pub(crate) use on_disk::{add_to as add_sizes_on_disk, read_shown, wants_on_disk};
 pub use paths::{Resolved, as_there, gone, normalize, normalize_exact, peek_path, resolve_path};
-pub(crate) use paths::{expand_vars, expand_vars_os, lowercase, outermost, shown_on_this_pc, trim_end_separators};
+pub(crate) use paths::{expand_vars, expand_vars_os, lowercase, outermost, trim_end_separators};
 pub use sort::sort_entries;
 use std::ffi::OsString;
 use std::io;
@@ -51,7 +57,7 @@ pub(crate) use write::{Transient, once_let_go, patiently, replace_with, swap_in,
 pub use write::{replace_contents, write_whole};
 
 /// A file or folder in a listing or a search result.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Entry {
     /// The name as Windows has it. It may hold an unpaired surrogate, which a `String` can't.
     pub name: OsString,
@@ -65,6 +71,8 @@ pub struct Entry {
     pub modified: i64,
     /// Windows `FILE_ATTRIBUTE_*` bits: hidden, system, read-only, online-only…
     pub attrs: u32,
+    /// What a file takes up on the disk, in a listing for the window while Settings wants it ([`want_on_disk`]).
+    pub on_disk: OnDisk,
 }
 
 /// Why an operation in this module failed. The window shows the text, Glint's words in the interface's language and
@@ -94,7 +102,7 @@ pub enum Error {
     /// A file in an archive couldn't be read.
     #[error(transparent)]
     InArchive(#[from] archive::Failure),
-    /// The archive is opened read-only, so nothing can be written into it.
+    /// It would change what is in an archive, which can't be done there.
     #[error("{}", said(READ_ONLY, &[]))]
     ReadOnlyArchive,
     /// A share would be added, renamed, moved or deleted, which only its server does. Holds the server.
@@ -167,7 +175,7 @@ impl Error {
 }
 
 /// What a change inside an archive is answered with.
-pub const READ_ONLY: &str = english!("Archives open read-only in Glint. Copy items out of the archive to change them.");
+pub const READ_ONLY: &str = english!("Glint can't change what's in this archive. Copy items out of it to change them.");
 
 /// What a change to a share itself, rather than to what is in it, is answered with.
 pub(crate) fn only_on_server(server: &str) -> String {
@@ -239,13 +247,9 @@ pub(crate) fn describe(e: &io::Error) -> String {
 /// Builds a search result from a path, with metadata when it can still be read.
 #[must_use]
 pub fn entry_for_path(path: &Path, dir_hint: bool) -> Entry {
-    let mut entry = stat(path).unwrap_or(Entry {
-        name: OsString::new(),
-        path: None,
+    let mut entry = stat(path).unwrap_or_else(|| Entry {
         dir: dir_hint,
-        size: 0,
-        modified: 0,
-        attrs: 0,
+        ..Entry::default()
     });
     entry.name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
     entry.path = Some(path.to_path_buf());

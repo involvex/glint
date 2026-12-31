@@ -2614,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "glint"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "embed-resource",
  "glint-core",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "glint-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "bzip2",
@@ -2640,6 +2640,7 @@ dependencies = [
  "glint-model",
  "glint-query",
  "glint-win",
+ "heifer",
  "imagesize 0.15.0",
  "jaq-fmts",
  "jaq-json",
@@ -2679,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "glint-explorer"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-channel",
  "glint-core",
@@ -2700,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "glint-index"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
@@ -2719,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "glint-kit"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-channel",
  "glint-core",
@@ -2732,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "glint-model"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "glint-num",
@@ -2747,14 +2748,14 @@ dependencies = [
 
 [[package]]
 name = "glint-num"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "num-traits",
 ]
 
 [[package]]
 name = "glint-query"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "glint-num",
  "thiserror 2.0.21",
@@ -2762,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "glint-ui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-channel",
  "glint-core",
@@ -2782,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "glint-views"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-channel",
  "gif",
@@ -2799,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "glint-win"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "glint-num",
  "thiserror 2.0.21",
@@ -3941,6 +3942,35 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "heifer"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "245b3988994964e620e7fad76db4c62babb4d0fcab56228e2860f958157219db"
+dependencies = [
+ "heifer-av1-dec",
+ "heifer-core",
+ "heifer-isobmff",
+]
+
+[[package]]
+name = "heifer-av1-dec"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a49bd81d688dbe52a1bdf6d9782c8d6acac058b46fbefb1dbf71fecb7603732"
+
+[[package]]
+name = "heifer-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69f566f7f2ffc36fd7b038bcef0eccbec2a1175aad786059c39c25ef67244bba"
+
+[[package]]
+name = "heifer-isobmff"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2740bc52818f80ac96d600fda537464079201bad0d18bacb58458dee868d9bae"
 
 [[package]]
 name = "hermit-abi"

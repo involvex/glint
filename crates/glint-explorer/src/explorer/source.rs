@@ -6,7 +6,7 @@
 //! listings off the UI thread too.
 
 use super::actions_types::{Measured, PinState, QuarterTurn};
-use super::archive_types::{CompressFormat, OpenHow, ProgressSink, Promise, StagePurpose, Staged};
+use super::archive_types::{AddRequest, CompressRequest, OpenHow, Packed, ProgressSink, Promise, StagePurpose, Staged};
 use super::errors::{
     AccessError, ArchiveError, ClipboardError, CreateError, EjectError, FileOpError, FindError, InsideError,
     MountError, NewMenuError, OpenError, OpenWithError, QueueError, ResolveError, RevealError, ShellError, SizesError,
@@ -25,12 +25,12 @@ use glint_core::host::ipc::Channel;
 use glint_core::index::Elsewhere;
 use glint_core::links;
 use glint_core::plugins::{Carried, Step};
+use glint_core::recycle::Held;
 use glint_core::shell::Mover;
 use glint_core::thumbs::FolderIcon;
 use glint_model::better_names::Told;
 use glint_model::covers::Covers;
-use glint_model::location::Location;
-use glint_win::security::secret::Secret;
+use glint_model::location::{Location, Moves};
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -129,6 +129,8 @@ pub trait Source {
     fn paste_as_links(&self, sources: Vec<PathBuf>, dest: PathBuf) -> Fut<Result<links::Report, JoinError>>;
     /// Empties the Recycle Bin, every drive's, without asking: whether it's empty now (false when it was cancelled).
     fn recycle_empty(&self) -> Fut<Result<bool, FileOpError>>;
+    /// What the Recycle Bin holds, on all the drives together. `None` where that isn't known (`glint_core::recycle::held`).
+    fn recycle_held(&self) -> Fut<Option<Held>>;
     /// A folder or empty file in `parent`, numbered like Explorer when the name is taken: its path.
     fn create_entry(&self, parent: &Path, name: &str, item: NewItem) -> Fut<Result<PathBuf, CreateError>>;
     /// The kinds of file File Explorer's New menu has on this PC (`new_kinds`).
@@ -157,23 +159,21 @@ pub trait Source {
     /// [`stage`](Source::stage) does with those of an archive.
     fn stage_promised(&self, promise: Promise, lane: &str, progress: ProgressSink)
     -> Fut<Result<Staged, ArchiveError>>;
-    /// Compress to: files and folders on disk into a new archive next to them. The archive is `paths[0]` of the answer,
-    /// numbered like Explorer's if its name is taken.
+    /// Compress to: files and folders on disk into a new archive, numbered like Explorer's if its name is taken.
     fn compress(
         &self,
         request: CompressRequest,
         lane: &str,
         progress: ProgressSink,
-    ) -> Fut<Result<Staged, ArchiveError>>;
-    /// Pack archive: files and folders on disk added at the top of the zip or 7z `archive`, a name already there
-    /// numbered. The archive is `paths[0]` of the answer, and an add that fails or is stopped leaves it as it was.
+    ) -> Fut<Result<Packed, ArchiveError>>;
+    /// Files and folders on disk added to a folder of a zip or a 7z, a name already there numbered. An add that fails or
+    /// is stopped leaves the archive as it was, and those to the same archive wait for each other.
     fn add_to_archive(
         &self,
-        paths: Vec<PathBuf>,
-        archive: &Path,
+        request: AddRequest,
         lane: &str,
         progress: ProgressSink,
-    ) -> Fut<Result<Staged, ArchiveError>>;
+    ) -> Fut<Result<Packed, ArchiveError>>;
     /// Extract here: the archive on disk into a new folder next to it, named after it; a single compressed file
     /// (.gz...) comes out as the file itself. The folder (or file) is [`Staged::folder`].
     fn extract_here(&self, path: &Path, lane: &str, progress: ProgressSink) -> Fut<Result<Staged, ArchiveError>>;
@@ -251,6 +251,19 @@ pub trait Source {
     fn reveal(&self, paths: Vec<PathBuf>) -> Fut<Result<(), RevealError>>;
     /// Takes items out of Recent; the files stay where they are.
     fn forget_recent(&self, paths: Vec<String>) -> Fut<Result<(), ShellError>>;
+    /// Says whether Glint keeps its own list of recent files, as Settings has it: what is opened is noted in it, and
+    /// Recent lists it.
+    fn keep_recent(&self, on: bool);
+    /// Says whether listings and folder sizes tell what is taken up on the disk too, as Settings has it.
+    fn want_on_disk(&self, on: bool);
+    /// How many files Glint's own list of recent files has.
+    fn count_recent(&self) -> Fut<usize>;
+    /// Takes Glint's own list of recent files along with what was renamed or moved.
+    fn recent_follows(&self, moves: Moves) -> Fut<()>;
+    /// Empties Glint's own list of recent files, and gives what it held, for [`Source::restore_recent`].
+    fn clear_recent(&self) -> Fut<io::Result<Vec<u8>>>;
+    /// Puts back what [`Source::clear_recent`] gave, beside what was noted since.
+    fn restore_recent(&self, held: Vec<u8>) -> Fut<io::Result<()>>;
     /// Sets the desktop background.
     fn set_wallpaper(&self, path: &Path) -> Fut<Result<(), ShellError>>;
     /// Turns a picture a quarter, as `turn` says, in place.
@@ -263,18 +276,4 @@ pub trait Source {
     fn folder_sizes(&self, path: &str, lane: &str, index_only: bool) -> Fut<Result<Measured, SizesError>>;
     /// Stops the lane's measuring. Not waited for.
     fn cancel_folder_sizes(&self, lane: &str);
-}
-
-/// What Compress to is asked.
-#[derive(Clone, Debug)]
-pub struct CompressRequest {
-    /// The files and folders on disk to pack.
-    pub paths: Vec<String>,
-    /// The folder the archive goes in.
-    pub folder: String,
-    /// The archive's name with its extension; numbered by core if it's taken.
-    pub name: String,
-    pub format: CompressFormat,
-    /// A zip's or a 7z's password (AES-256; a 7z's file names too).
-    pub password: Option<Secret>,
 }
