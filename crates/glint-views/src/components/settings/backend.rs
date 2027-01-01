@@ -16,7 +16,7 @@ use glint_core::host::{self, Manager as _};
 use glint_core::index::{VolumeSource, VolumeState};
 pub(super) use glint_core::proc::Origin;
 use glint_core::themes::OfferError;
-use glint_core::{openers, verbs};
+use glint_core::{everything, openers, verbs};
 use glint_model::style::{Listed, ThemeFile};
 use glint_win::fonts::{self, Family};
 use glint_win::window::Hwnd;
@@ -178,6 +178,10 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { Err(IndexError::Unavailable) })
     }
     fn index_disable(&self) -> Fut<IndexInfo, CallError>;
+    /// How an Everything on this PC does. A backend that knows of none has none.
+    fn everything_status(&self) -> Fut<everything::Info, JoinError> {
+        Box::pin(async { Ok(everything::Info::default()) })
+    }
     // Tools.
     fn tools_status(&self) -> Fut<Vec<ToolInfo>, JoinError>;
     fn tool_install(&self, id: String, progress: async_channel::Sender<Fetch>) -> Fut<(), CallError>;
@@ -187,12 +191,7 @@ pub trait Backend: Send + Sync + 'static {
     // Editors, File Explorer.
     fn openers(&self) -> Fut<Vec<openers::Opener>, JoinError>;
     fn explorer_integration(&self) -> Fut<verbs::Integration, JoinError>;
-    fn set_explorer_integration(
-        &self,
-        menu: bool,
-        by_default: bool,
-        win_e: Option<bool>,
-    ) -> Fut<verbs::Integration, verbs::Error>;
+    fn set_explorer_integration(&self, on: verbs::Entries) -> Fut<verbs::Integration, verbs::Error>;
     fn diagnostics(&self) -> Fut<String, JoinError>;
     /// The font families installed, with their titles in `language` ("de", "zh-CN"). None for a backend without any.
     fn fonts(&self, language: String) -> Fut<Vec<Family>, FontsError> {
@@ -321,6 +320,10 @@ impl Backend for CoreBackend {
         })
     }
 
+    fn everything_status(&self) -> Fut<everything::Info, JoinError> {
+        core_bridge::call(everything::status())
+    }
+
     fn tools_status(&self) -> Fut<Vec<ToolInfo>, JoinError> {
         core_bridge::call(async {
             let tools = glint_core::tools::tools_status().await?;
@@ -356,18 +359,8 @@ impl Backend for CoreBackend {
         core_bridge::call(verbs::explorer_integration(self.app.clone()))
     }
 
-    fn set_explorer_integration(
-        &self,
-        menu: bool,
-        by_default: bool,
-        win_e: Option<bool>,
-    ) -> Fut<verbs::Integration, verbs::Error> {
-        core_bridge::call(verbs::set_explorer_integration(
-            self.app.clone(),
-            menu,
-            by_default,
-            win_e,
-        ))
+    fn set_explorer_integration(&self, on: verbs::Entries) -> Fut<verbs::Integration, verbs::Error> {
+        core_bridge::call(verbs::set_explorer_integration(self.app.clone(), on))
     }
 
     fn diagnostics(&self) -> Fut<String, JoinError> {

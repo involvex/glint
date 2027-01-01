@@ -119,12 +119,16 @@ pub(crate) struct Fake {
     pub codecs: Arc<FakeCodecs>,
     /// What draws EPS files: not installed, to begin with.
     pub stet: Arc<Stet>,
+    /// What draws metafiles, as large as stet's drawings. A file is none until it is installed.
+    pub metafiles: Arc<Stet>,
     pub lines: RefCell<Vec<String>>,
     /// The next read of a picture's text waits for a message on this (None: answers at once).
     pub ocr_gate: RefCell<Option<async_channel::Receiver<()>>>,
     pub extracted: RefCell<HashMap<String, String>>,
     /// Another program holds the clipboard, so no picture gets there.
     pub clipboard_busy: Cell<bool>,
+    /// The next copy of a picture waits for a message on this (None: it is there at once).
+    pub copy_gate: RefCell<Option<async_channel::Receiver<()>>>,
     /// Everything the pane asked of the sources, in order: "text <path>", "media <path>", "show 1 <path>"…
     pub log: RefCell<Vec<String>>,
     /// The previews the host was asked for. The log has their numbers, from 1.
@@ -256,6 +260,10 @@ impl Fake {
                 let stet = self.stet.clone();
                 Arc::new(move |_| Ok(stet.open()))
             },
+            metafile: {
+                let metafiles = self.metafiles.clone();
+                Arc::new(move |_, _| Ok(metafiles.open()))
+            },
             tools: None,
             why_locked: {
                 let fake = fake.clone();
@@ -315,13 +323,17 @@ impl Fake {
         })
     }
 
-    /// Logs the copy, which fails while another program holds the clipboard.
+    /// Logs the copy, which fails while another program holds the clipboard. It waits for the gate, when one is set.
     fn copy(self: &Rc<Self>) -> Ask<Result<(), PictureError>> {
         let fake = self.clone();
         Rc::new(move |path| {
             fake.note(format!("copy {}", path.display()));
             let busy = fake.clipboard_busy.get();
+            let gate = fake.copy_gate.borrow_mut().take();
             Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.recv().await.ok();
+                }
                 if busy {
                     Err(ShellError::ClipboardBusy.into())
                 } else {

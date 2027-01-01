@@ -7,7 +7,7 @@ use super::model::{Explorer, Prefs};
 use super::tab::{PathSet, Selection, Tab};
 use super::types::{ExplorerEvent, TabId};
 use super::view_mode::views_per_folder;
-use glint_model::columns::ColumnId;
+use glint_model::columns::{ColumnId, with_hidden};
 use glint_model::entries::FoldersAt;
 use glint_model::format::now_ms;
 use glint_model::groups::GroupBy;
@@ -79,6 +79,7 @@ impl Explorer {
     /// Chooses the columns the active tab's list shows (the header menu's Columns): a folder keeps its own
     /// (with Settings → "Each folder keeps its own view"), otherwise every folder shows these.
     pub fn set_columns(&mut self, columns: Vec<ColumnId>, cx: &mut Context<Self>) {
+        let columns = self.with_hidden_on_disk(columns, cx);
         let own = FolderViewPatch {
             columns: Some(columns.clone()),
             ..Default::default()
@@ -89,6 +90,20 @@ impl Explorer {
         self.refresh_views(cx);
         // What draws from the explorer as a whole, such as the other pane on the same folder, draws it again.
         cx.notify();
+    }
+
+    /// The `columns` chosen for the active tab's list, and the size on disk in its place where that was chosen before and the
+    /// list leaves it out: Settings has it off, or nothing is known of it there, as in an archive.
+    fn with_hidden_on_disk(&self, columns: Vec<ColumnId>, cx: &App) -> Vec<ColumnId> {
+        let tab = self.tabs.get(&self.active_tab_id());
+        let Some(tab) = tab.filter(|tab| !tab.columns.contains(&ColumnId::OnDisk)) else {
+            return columns;
+        };
+        let own = self.memory.folder_view(&tab.location).filter(|_| views_per_folder(cx));
+        let chosen = own
+            .and_then(|own| own.columns.as_ref())
+            .unwrap_or_else(|| &crate::state::settings(cx).list_columns);
+        with_hidden(&columns, chosen, ColumnId::OnDisk)
     }
 
     /// Groups the active tab's list by `group` (Group by in the header's menu, the folder's and the palette): a folder
@@ -106,6 +121,12 @@ impl Explorer {
             let kept = self.keep_in_folder(id, own, cx);
             // The folders without a grouping of their own share Settings'. It is left from when there was one for every
             // folder, and each would have to be ungrouped by itself: Nothing, chosen in any of them, is for all these.
+            // Downloads goes by its own setting where no folder keeps a grouping: it would have the last word there.
+            let tab = self.tabs.get(&id).filter(|tab| tab.find.is_none());
+            let is_downloads = tab.is_some_and(|tab| self.is_downloads(&tab.location));
+            if !kept && is_downloads && group != GroupBy::Date && Prefs::one(cx, |s| s.list.group_downloads) {
+                crate::state::update(cx, |settings| settings.list.group_downloads = false);
+            }
             let shared = Prefs::one(cx, |settings| settings.group_by);
             if group != shared && (!kept || group == GroupBy::None) {
                 crate::state::update(cx, |settings| settings.group_by = group);
@@ -153,8 +174,8 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Ejects a drive: a USB drive made safe to remove, a mounted disc image, a disc. Windows shows its own messages;
-    /// the task says whether it worked, or why not.
+    /// Ejects a drive: a USB stick or hard disk made safe to remove, a mounted disc image, a disc. Windows shows messages
+    /// of its own, but none for a hard disk; the task says whether it worked, or why not.
     #[must_use = "dropping the task cancels waiting for it; `.detach()` it to let it run"]
     pub fn eject(&mut self, path: &str, cx: &mut Context<Self>) -> Task<Result<(), EjectError>> {
         let ejecting = self.source.eject(path);

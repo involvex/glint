@@ -2,6 +2,7 @@
 //! window wear another, and has Glint think up themes and keep them. What can be chosen about the look can stand on its page
 //! as Glint's settings have it ([`Options`]).
 
+use super::surface::{Bench, Eye, Made};
 use super::{Part, PluginPage, Room};
 use crate::components::miniature;
 use crate::components::settings::app_backend;
@@ -20,6 +21,8 @@ use glint_model::plugins::look::{self, Choice, LookAnswer, LookAsk, Now};
 use glint_model::plugins::page::{self, Progress, What};
 use glint_model::style::ThemeFile;
 use glint_win::desktop;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 /// How many colors of the picture behind the desktop its code hears of.
 const SHADES: usize = 8;
@@ -27,16 +30,21 @@ const SHADES: usize = 8;
 /// Where the code hears what there is to say.
 type Answers = Reply<Result<LookAnswer, String>>;
 
+/// The look that a page's code knows of, and whether that is of the dark. What the look is made with by hand on the page
+/// says it too, where it tells the code itself what was done.
+pub(super) type Known = Rc<RefCell<Option<(ThemeFile, bool)>>>;
+
 /// What a page has to do with the look.
 #[derive(Default)]
 pub(super) struct Looks {
-    /// The look that its code knows of, and whether that is of the dark.
-    known: Option<(ThemeFile, bool)>,
-    /// Whether the look is remembered that was there before the code had another worn.
-    is_kept: bool,
+    known: Known,
+    /// Whether the look is remembered that was there before the page had another.
+    is_kept: Rc<Cell<bool>>,
+    /// The eye that the colors are seen with on what the look is made with by hand, once there is something of that.
+    eye: OnceCell<Entity<Eye>>,
     pointing: Option<Points>,
-    /// Hears when the window looks different, once the code has asked for anything of that.
-    hears: Option<[Subscription; 2]>,
+    /// Hears when the window looks different, once the page has anything to do with that.
+    hears: OnceCell<[Subscription; 2]>,
 }
 
 /// The person is to press a part of the window.
@@ -49,7 +57,30 @@ struct Points {
 impl Looks {
     /// The code has begun again, and knows nothing yet.
     pub(super) fn begins_again(&mut self) {
-        (self.known, self.pointing) = (None, None);
+        *self.known.borrow_mut() = None;
+        self.pointing = None;
+    }
+
+    /// From now on the page hears when the window looks different from what its code knows.
+    fn hears(&self, window: &Window, cx: &mut Context<PluginPage>) {
+        self.known.borrow_mut().get_or_insert_with(|| seen_now(cx));
+        self.hears.get_or_init(|| {
+            [
+                cx.observe_global_in::<theme::GlintTheme>(window, PluginPage::look_is_other),
+                cx.observe_global_in::<state::UiState>(window, PluginPage::look_is_other),
+            ]
+        });
+    }
+
+    /// What all that the look is made with by hand has together, on this page. That changes the look as the code's
+    /// asks do, so the page hears of the look from here on.
+    fn bench(&self, window: &Window, cx: &mut Context<PluginPage>) -> Bench {
+        self.hears(window, cx);
+        Bench {
+            eye: self.eye.get_or_init(|| cx.new(|_| Eye::default())).clone(),
+            known: self.known.clone(),
+            is_kept: self.is_kept.clone(),
+        }
     }
 
     /// Nobody waits any more for a part of the window.
@@ -70,13 +101,7 @@ impl PluginPage {
     /// Does what the code asks of the look.
     pub(super) fn next_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(AskedLook { ask, answer }) = self.session().look() {
-            self.looks.known.get_or_insert_with(|| seen_now(cx));
-            if self.looks.hears.is_none() {
-                self.looks.hears = Some([
-                    cx.observe_global_in::<theme::GlintTheme>(window, Self::look_is_other),
-                    cx.observe_global_in::<state::UiState>(window, Self::look_is_other),
-                ]);
-            }
+            self.looks.hears(window, cx);
             self.answer_look(ask, answer, window, cx);
         }
     }
@@ -142,12 +167,12 @@ impl PluginPage {
 
     /// Has Glint look like `theme`, in the `dark` or in the light where that is said.
     fn wear(&mut self, theme: &ThemeFile, dark: Option<bool>, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.looks.is_kept, true) {
+        if !self.looks.is_kept.replace(true) {
             keep::begins(cx);
         }
         keep::work_on(theme, dark, cx);
         // The code did this itself, and has nothing to hear of it.
-        self.looks.known = Some(seen_now(cx));
+        *self.looks.known.borrow_mut() = Some(seen_now(cx));
     }
 
     /// Has the person press a part of the window, and answers with that.
@@ -181,10 +206,10 @@ impl PluginPage {
     /// The window can look different now. If it does, the function that the page has for that hears of it.
     fn look_is_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let seen = seen_now(cx);
-        if self.looks.known.as_ref() == Some(&seen) || !self.answers() {
+        if self.looks.known.borrow().as_ref() == Some(&seen) || !self.answers() {
             return;
         }
-        self.looks.known = Some(seen);
+        *self.looks.known.borrow_mut() = Some(seen);
         let mut blocks = self.page.iter().flat_map(page::Page::each_block);
         let function = blocks.find_map(|block| match &block.what {
             What::Changed(function) => Some(function.clone()),
@@ -197,7 +222,8 @@ impl PluginPage {
         }
     }
 
-    /// Escape: no part of the window is pressed, or the sticker that was chosen isn't any more. Whether there was either.
+    /// Escape: no part of the window is pressed, or the sticker or what else was chosen on the page isn't any more. Whether
+    /// there was any of it.
     pub(super) fn lets_go_of_look(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(points) = self.looks.pointing.take() {
             points.answer.give(Ok(LookAnswer::Nothing));
@@ -210,21 +236,21 @@ impl PluginPage {
         })
     }
 
-    /// What lies over the rest of the window: what outlines the part of it under the pointer, or the handles of the
-    /// stickers.
-    pub(crate) fn overlay(&self) -> Option<AnyElement> {
+    /// What lies over the rest of the window: what outlines the part of it under the pointer, or the handles of what is
+    /// taken hold of there, or a drawing that is made large.
+    pub(crate) fn overlay(&self, cx: &App) -> Option<AnyElement> {
         if let Some(points) = &self.looks.pointing {
             return Some(points.view.clone().into_any_element());
         }
         self.parts.values().find_map(|part| match part {
-            Part::Look(options) => options.overlay(),
+            Part::Look(options) => options.overlay(cx),
             _ => None,
         })
     }
 }
 
 /// The look there is, and whether it is seen in the dark.
-fn seen_now(cx: &App) -> (ThemeFile, bool) {
+pub(super) fn seen_now(cx: &App) -> (ThemeFile, bool) {
     let settings = state::settings(cx);
     (ThemeFile::of(settings, ""), theme::is_dark_in(settings.theme, cx))
 }
@@ -311,19 +337,28 @@ enum Controls {
     Knobs(Entity<Knobs>),
     Fonts(Entity<TextPanel>),
     Stickers(Entity<Stick>, Entity<Handles>),
+    /// Something that the look is made with by hand.
+    Surface(Made),
 }
 
 impl Options {
-    /// What there is to choose `of` it, on a page that has the keyboard with `body`. `None` where nothing is called so.
+    /// What there is to choose `of` it, on a page that has the keyboard with `body` and this to do with `looks`. `None`
+    /// where nothing is called so.
     pub(super) fn new(
         of: look::Options,
         body: &FocusHandle,
+        looks: &Looks,
         window: &mut Window,
         cx: &mut Context<PluginPage>,
     ) -> Option<Self> {
         let group = match &of {
             look::Options::Rows(slots) => Group::of_slots(slots),
             look::Options::Section(slot) => Section::called(slot).map(Group::from),
+            look::Options::Surface(surface) => {
+                let made = Made::new(surface, body, looks.bench(window, cx), window, cx)?;
+                let what = Controls::Surface(made);
+                return Some(Self { of, what });
+            }
         };
         let what = match (&of, group) {
             (_, Some(group)) => Controls::Knobs(cx.new(|cx| Knobs::new(group, true, window, cx))),
@@ -341,9 +376,13 @@ impl Options {
         Some(Self { of, what })
     }
 
-    /// Whether it is what `of` says.
-    pub(super) fn is_of(&self, of: &look::Options) -> bool {
-        self.of == *of
+    /// Whether it is what `of` says. What the look is made with by hand stays what it is while the page says other
+    /// things of it, and takes those.
+    pub(super) fn takes(&self, of: &look::Options, cx: &mut App) -> bool {
+        match (&self.what, of) {
+            (Controls::Surface(made), look::Options::Surface(surface)) => made.takes(surface, cx),
+            _ => self.of == *of,
+        }
     }
 
     pub(super) fn draw(&self) -> AnyElement {
@@ -351,21 +390,31 @@ impl Options {
             Controls::Knobs(knobs) => knobs.clone().into_any_element(),
             Controls::Fonts(fonts) => fonts.clone().into_any_element(),
             Controls::Stickers(stick, _) => stick.clone().into_any_element(),
+            Controls::Surface(made) => made.draw(),
         }
     }
 
-    /// The handles of the stickers, which lie over the window.
-    fn overlay(&self) -> Option<AnyElement> {
+    /// Nothing runs any more that the person's hand would be ahead of.
+    pub(super) fn rests(&self, cx: &mut App) {
+        if let Controls::Surface(made) = &self.what {
+            made.rests(cx);
+        }
+    }
+
+    /// What of it lies over the window: the handles of the stickers, say.
+    fn overlay(&self, cx: &App) -> Option<AnyElement> {
         match &self.what {
             Controls::Stickers(_, handles) => Some(handles.clone().into_any_element()),
+            Controls::Surface(made) => made.overlay(cx),
             _ => None,
         }
     }
 
-    /// The sticker that is chosen isn't any more. Whether there was one.
+    /// What is chosen on it isn't any more. Whether there was anything.
     fn lets_go(&self, cx: &mut App) -> bool {
         match &self.what {
             Controls::Stickers(stick, _) => stick.update(cx, Stick::let_go),
+            Controls::Surface(made) => made.lets_go(cx),
             _ => false,
         }
     }
@@ -374,6 +423,7 @@ impl Options {
     pub(super) fn key(&self, event: &KeyDownEvent, cx: &mut App) -> bool {
         match &self.what {
             Controls::Stickers(stick, _) => stick.update(cx, |stick, cx| stick.key(event, cx)),
+            Controls::Surface(made) => made.key(event, cx),
             _ => false,
         }
     }

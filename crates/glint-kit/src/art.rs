@@ -10,14 +10,20 @@
 //! [`Light`], [`scene()`], [`pattern()`], [`weather()`], [`stickers()`] and [`film()`] are what is behind the window, on it
 //! and over it.
 
+mod backdrop;
+mod blend;
 mod emblem;
 mod film;
 mod focus;
+mod folder_icon;
+mod frame;
 mod light;
 mod looks;
+mod lying;
 mod motif;
 mod own;
 mod page;
+mod particles;
 mod pattern;
 mod scene;
 mod small;
@@ -27,39 +33,50 @@ mod tiled;
 mod weather;
 mod windows_icon;
 
+pub use backdrop::{backdrop, backdrop_color, backdrop_sample, post_effects};
+pub(crate) use blend::fill_over_all;
+pub use blend::{blend, blend_over_all};
 pub use emblem::{Emblem, drive_letter, is_system_drive};
 pub use film::film;
+pub use folder_icon::{folder_icon, folder_icon_pictures};
+pub use frame::{Frame, frame, frame_edges, has_frame};
 pub use light::Light;
 pub use looks::dressed;
+pub use lying::folder_under;
 pub use motif::{motif, motif_on_folders, name_of_sign, sign_named, signs, signs_like, sticker_names, turns, wide};
 pub use own::{Pose, fitted};
+pub use particles::emitters;
 pub use pattern::pattern;
 pub use scene::{Lettering, Part, banner, has_banner, has_head_drawing, poster, scene, scene_is_in_head, scene_swatch};
 pub use small::{Clock, Small};
 pub use stickers::{
-    FilesAt, HeadAt, Lines, hold_stickers, kept_clear, no_stickers_on_head, out_of_head, put_sticker, sides_of,
-    sticker_box, stickers, stickers_on_head, stickers_under_files,
+    FilesAt, HeadAt, Lines, files_scrolled, hold_stickers, kept_clear, no_stickers_on_head, out_of_head, put_sticker,
+    sides_of, sticker_box, sticker_room, stickers, stickers_on_head, stickers_under_files,
 };
 pub use strokes::{Assets, RIBBON, RIBBON_LINE, path_for};
 pub use weather::{tints, weather};
-pub use windows_icon::{WindowsIcon, of_folder, of_program, of_type};
+pub use windows_icon::{WindowsIcon, of_every_folder, of_folder, of_program, of_type};
 #[cfg(any(test, feature = "test-support"))]
-pub use windows_icon::{read_folders_with, read_types_with};
+pub use windows_icon::{read_every_folder_with, read_folders_with, read_types_with};
 
 use crate::kit::IconName;
 use crate::theme;
 use glint_model::cut::Cut;
 use glint_model::file_types::{Icon as KindIcon, Kind};
 use glint_model::num::{nearest_f32, saturating_u8, saturating_u16};
-use glint_model::style::{Drawings, Motif};
+use glint_model::paths::KnownId;
+use glint_model::style::{Buttons, Drawing, Drawings, Motif};
+use gpui_kit::component::{WindowSign, WindowSigns};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, DevicePixels, Div, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Size, SvgRenderer, SvgSize, div, img, px, size,
+    App, CornerShape, DevicePixels, Div, Hsla, ObjectFit, Pixels, RenderImage, Rgba, Size, SvgRenderer, SvgSize, div,
+    img, px, size,
 };
 use looks::Look;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::thread::LocalKey;
 
@@ -95,6 +112,8 @@ enum Shape {
     FolderBack,
     /// Its pocket, in front.
     FolderFront,
+    /// The icon that one folder was given ([`folder_icon()`]), which is the same in every theme.
+    FolderIcon,
     Page,
     /// A sculpted place or hardware emblem, themed and optionally lit as the active place.
     Emblem {
@@ -368,6 +387,8 @@ pub fn take_evicted() -> Vec<Arc<RenderImage>> {
         let mut evicted = evicted.borrow_mut();
         MADE.with(|made| made.borrow_mut().begin_frame(back, &mut evicted));
         light::begin_frame(back, &mut evicted);
+        blend::begin_frame(back, &mut evicted);
+        backdrop::begin_frame(back, &mut evicted);
         pattern::begin_frame(back, &mut evicted);
         film::begin_frame(back, &mut evicted);
         scene::begin_frame(back, &mut evicted);
@@ -486,13 +507,18 @@ fn folder_gradients(color: Hsla) -> String {
 }
 
 fn folder_svg(px: u16, color: Hsla, mark: Option<&str>) -> String {
-    let defs = folder_gradients(color);
     // A known folder's glyph, pressed into the front.
     let mark = mark
         .map(|inside| placed(inside, 16.5, 20.5, 15., 2.3, 0.92))
         .unwrap_or_default();
+    closed_folder(px, "0 0 48 48", color, &mark)
+}
+
+/// A closed folder in `color` with `mark` on its front, in a picture `px` pixels wide: the part of its 48 units that is `seen`.
+fn closed_folder(px: u16, seen: &str, color: Hsla, mark: &str) -> String {
+    let defs = folder_gradients(color);
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{px}\" height=\"{px}\" viewBox=\"0 0 48 48\"><defs>{defs}</defs>\
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{px}\" height=\"{px}\" viewBox=\"{seen}\"><defs>{defs}</defs>\
          {FOLDER_BACK}\
          <rect x=\"4\" y=\"17\" width=\"40\" height=\"23.5\" rx=\"4.5\" fill=\"url(#f)\"/>\
          <path d=\"M8.5 17.7H39.5\" stroke=\"#fff\" stroke-opacity=\".55\" stroke-width=\"1.1\" stroke-linecap=\"round\"/>\
@@ -559,6 +585,7 @@ fn picture(key: Key, color: Hsla, cx: &App) -> Option<Arc<RenderImage>> {
             Shape::Folder => folder_svg(key.device, color, inside.as_deref()),
             Shape::FolderBack => folder_back_svg(key.device, color),
             Shape::FolderFront => folder_front_svg(key.device, color),
+            Shape::FolderIcon => folder_icon::svg(key.device, color, inside.as_deref()),
             Shape::Page => page_svg(key.device, color, inside.as_deref()),
             Shape::Emblem { emblem, dark, active } => emblem::svg(key.device, emblem, color, dark, active),
         }
@@ -797,9 +824,112 @@ pub fn has_own_folder(cx: &App) -> bool {
     looks::own(&[Drawings::FOLDER], cx).is_some()
 }
 
+/// Whether a folder can be shown open with prints in it ([`folder_holding`]): Glint's own can, and a theme's own where
+/// it has both halves of an open one, for the folder of `place` or for every folder.
+pub fn folder_opens(place: Option<KnownId>, cx: &App) -> bool {
+    !has_own_folder(cx) || has_own_pocket(place, cx)
+}
+
+/// Whether the theme has drawings of both halves of an open folder, for the folder of `place` or for every folder: then
+/// the prints of that folder stand in a pocket of the theme's own.
+#[must_use]
+pub fn has_own_pocket(place: Option<KnownId>, cx: &App) -> bool {
+    let has = |front| looks::own_pocket(place, front, cx).is_some();
+    has(false) && has(true)
+}
+
+/// Whether any folder can be shown open with prints in it: every one ([`folder_opens`]), or that of a place alone.
+#[must_use]
+pub fn some_folder_opens(cx: &App) -> bool {
+    const PLACES: [KnownId; 7] = [
+        KnownId::Home,
+        KnownId::Desktop,
+        KnownId::Documents,
+        KnownId::Downloads,
+        KnownId::Pictures,
+        KnownId::Music,
+        KnownId::Videos,
+    ];
+    folder_opens(None, cx) || PLACES.iter().any(|place| has_own_pocket(Some(*place), cx))
+}
+
+/// The prints of an open folder `across` wide between its `back` and its `pocket`, which begins `opens_at` from the top,
+/// `lower` than Glint's own does once it is open.
+fn prints_between(
+    across: Pixels,
+    (back, pocket): (Div, Div),
+    (opens_at, lower): (f32, f32),
+    (front, behind): (&Print, Option<&Print>),
+    cx: &App,
+) -> Div {
+    let unit = across / 48.;
+    let stand = Stand {
+        // It makes room as the other one comes out behind it.
+        y: IN_FRONT.y + lower + LOWER * behind.map_or(0., |print| theme::motion::enter(print.out)),
+        ..IN_FRONT
+    };
+    let stand_behind = Stand {
+        y: BEHIND.y + lower,
+        ..BEHIND
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(across)
+        .child(back)
+        .children(behind.map(|print| {
+            // In the shade of the one in front.
+            let shade = div().absolute().inset_0().bg(gpui_kit::black().opacity(0.14));
+            let foot = stand.y + front.sunk() + PRINT_CORNER + LAP;
+            print
+                .card(stand_behind, foot.min(opens_at + LAP), POCKET + lower, unit, cx)
+                .child(shade.rounded_t(unit * print_corner(cx)))
+        }))
+        .child(front.card(stand, opens_at + LAP, POCKET + lower, unit, cx))
+        .child(pocket)
+}
+
+/// [`folder_holding`] between the two halves of an open folder that the theme has drawings of, for the folder of `place`
+/// or for every folder. `None` where it hasn't both.
+fn in_own_pocket(
+    place: Option<KnownId>,
+    across: Pixels,
+    color: Hsla,
+    prints: (&Print, Option<&Print>),
+    cx: &App,
+) -> Option<Div> {
+    let (back, pocket) = (
+        looks::own_pocket(place, false, cx)?,
+        looks::own_pocket(place, true, cx)?,
+    );
+    // Where the half in front begins is where the pocket does. It stays as it was drawn while a print comes out.
+    let opens_at = own::margins(&pocket, cx).top * 48.;
+    let lower = (opens_at - POCKET).clamp(-POCKET / 2., POCKET / 2.);
+    let half = |drawing: &Drawing| Some(fitted(drawing, across, color, None, cx)?.absolute().top_0().left_0());
+    Some(prints_between(
+        across,
+        (half(&back)?, half(&pocket)?),
+        (opens_at, lower),
+        prints,
+        cx,
+    ))
+}
+
 /// A folder `across` wide, in `color`, open, with one print standing in its pocket or two. The pocket opens as the
-/// print in `front` comes out. Where the pocket of a theme's own drawing is isn't known: that is shown as it is.
-pub fn folder_holding(across: Pixels, color: Hsla, front: &Print, behind: Option<&Print>, cx: &App) -> Div {
+/// print in `front` comes out. A theme's own drawing of a folder is shown as it is, where the theme has not the two
+/// halves of an open one too ([`folder_opens`]): where its pocket is isn't known. `place`: whose folder it is, where
+/// it is that of a place.
+pub fn folder_holding(
+    place: Option<KnownId>,
+    across: Pixels,
+    color: Hsla,
+    front: &Print,
+    behind: Option<&Print>,
+    cx: &App,
+) -> Div {
+    if let Some(own) = in_own_pocket(place, across, color, (front, behind), cx) {
+        return own;
+    }
     if has_own_folder(cx) {
         return folder(across, color, None, cx);
     }
@@ -815,30 +945,13 @@ pub fn folder_holding(across: Pixels, color: Hsla, front: &Print, behind: Option
     // The pocket sinks from where a closed folder has it: until then its picture is stretched, up from its foot.
     let opens_at = CLOSED_POCKET + (POCKET - CLOSED_POCKET) * theme::motion::enter(front.out);
     let stretch = (POCKET_FOOT - opens_at) / (POCKET_FOOT - POCKET);
-    let stand = Stand {
-        // It makes room as the other one comes out behind it.
-        y: IN_FRONT.y + LOWER * behind.map_or(0., |print| theme::motion::enter(print.out)),
-        ..IN_FRONT
-    };
-    div()
-        .relative()
-        .flex_none()
-        .size(across)
-        .child(layer(back).top_0().h(across))
-        .children(behind.map(|print| {
-            // In the shade of the one in front.
-            let shade = div().absolute().inset_0().bg(gpui_kit::black().opacity(0.14));
-            let foot = stand.y + front.sunk() + PRINT_CORNER + LAP;
-            print
-                .card(BEHIND, foot.min(opens_at + LAP), POCKET, unit, cx)
-                .child(shade.rounded_t(unit * print_corner(cx)))
-        }))
-        .child(front.card(stand, opens_at + LAP, POCKET, unit, cx))
-        .child(
-            layer(pocket)
-                .top(unit * (POCKET_FOOT * (1. - stretch)))
-                .h(across * stretch),
-        )
+    let back = div().child(layer(back).top_0().h(across));
+    let pocket = div().child(
+        layer(pocket)
+            .top(unit * (POCKET_FOOT * (1. - stretch)))
+            .h(across * stretch),
+    );
+    prints_between(across, (back, pocket), (opens_at, 0.), (front, behind), cx)
 }
 
 /// A file: a page in `color` with the corner turned down and `mark` on it.
@@ -936,26 +1049,143 @@ pub fn kind_mark(icon: KindIcon) -> Option<IconName> {
 }
 
 /// A known folder's picture (Documents, Pictures…): the folder in the place's own color, its sign on it.
-pub fn known_folder(id: glint_model::paths::KnownId, across: Pixels, cx: &App) -> Div {
+pub fn known_folder(id: KnownId, across: Pixels, cx: &App) -> Div {
     let tone = theme::place_tone(theme::Place::Known(id), cx);
     let names = [Drawings::of_place(id), Drawings::FOLDER];
     folder_named(&names, across, tone, Some(crate::kit::known_icon(id)), cx)
 }
 
+/// One of the window's own buttons, in the order a theme's drawings for them have ([`Drawings::buttons`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowButton {
+    /// The one that makes the window small.
+    Minimize,
+    /// The one that makes it as large as the screen, and as it was again.
+    Maximize,
+    /// The one that closes it.
+    Close,
+}
+
+/// The theme's own drawing for `button`, `across` wide, with `color` for its own. `None` where it has none: then the
+/// button is what Windows or Glint draws.
+#[must_use]
+pub fn window_button(button: WindowButton, across: Pixels, color: Hsla, cx: &App) -> Option<Div> {
+    let name = Drawings::buttons()[button as usize];
+    looks::own(&[name], cx).and_then(|drawing| fitted(&drawing, across, color, None, cx))
+}
+
+/// Who draws the signs of the window's own buttons where the theme has them another way than Windows: a line, a
+/// square and a diamond, or the theme's own drawings. `None` where they are Windows' own, or dots.
+#[must_use]
+pub fn window_signs(cx: &App) -> Option<WindowSigns> {
+    /// How wide a sign is.
+    const ACROSS: Pixels = px(10.);
+    let buttons = theme::buttons(cx);
+    if !matches!(buttons, Buttons::Geometric | Buttons::Own) {
+        return None;
+    }
+    Some(Rc::new(move |sign, _, cx| {
+        let color = theme::tokens(cx).foreground;
+        if buttons == Buttons::Own {
+            let button = match sign {
+                WindowSign::Minimize => WindowButton::Minimize,
+                WindowSign::Maximize | WindowSign::Restore => WindowButton::Maximize,
+                WindowSign::Close => WindowButton::Close,
+            };
+            // Windows' own for one that the theme has not.
+            return window_button(button, ACROSS * 1.4, color, cx).map(IntoElement::into_any_element);
+        }
+        let line = px(1.5);
+        let shape = div().flex_none().border_color(color);
+        let shape = match sign {
+            WindowSign::Minimize => shape.w(ACROSS).h(line).bg(color),
+            WindowSign::Maximize => shape.size(ACROSS).border(line),
+            // The square it was, behind the one it is.
+            WindowSign::Restore => shape.size(ACROSS).border(line).rounded(px(3.)),
+            // A square that stands on a corner.
+            WindowSign::Close => shape
+                .size(ACROSS)
+                .border(line)
+                .rounded(ACROSS / 2.)
+                .corner_shape(CornerShape::Chamfer),
+        };
+        Some(shape.into_any_element())
+    }))
+}
+
 /// A kind of file's picture: the folder, or the kind's page.
 pub fn kind(kind: &Kind, across: Pixels, cx: &App) -> Div {
+    kind_ending(kind, "", across, cx)
+}
+
+/// Whether the theme has a drawing for the files whose names end in `ending` alone ([`kind_ending`]). Asked by what
+/// would else not keep the ending.
+#[must_use]
+pub fn has_own_ending(ending: &str, cx: &App) -> bool {
+    looks::has_own_ending(ending, cx)
+}
+
+/// [`kind()`] for a file whose name ends in `ending`, with its dot or without: a theme can have a drawing for those
+/// alone (`ext-rs`), which comes before the one for their kind and the one for every file.
+pub fn kind_ending(kind: &Kind, ending: &str, across: Pixels, cx: &App) -> Div {
     let tone = theme::kind_tone(kind, cx);
     if kind.icon == KindIcon::Folder {
         return folder(across, tone.color, None, cx);
     }
-    let names = [Drawings::of_kind(kind.icon).unwrap_or(Drawings::FILE), Drawings::FILE];
-    page_named(&names, across, tone.color, kind_mark(kind.icon), cx)
+    let mark = kind_mark(kind.icon);
+    let own = looks::own_file(ending, kind.icon, cx);
+    let own = own.and_then(|drawing| fitted(&drawing, across, tone.color, mark, cx));
+    own.unwrap_or_else(|| shown(Shape::Page, across, tone.color, mark, IconName::File, cx))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glint_model::store::Settings;
+    use glint_model::style::Style;
     use gpui_kit::hsla;
+
+    #[gpui_kit::test]
+    fn the_windows_buttons_are_drawn_here_only_as_shapes_or_as_the_themes_own(cx: &mut gpui_kit::TestAppContext) {
+        let _guard = crate::testing::lock();
+        cx.update(crate::testing::init);
+        let (mut window, _) = crate::testing::open_window(cx, |_, cx| cx.new(|_| crate::testing::Host));
+        for &buttons in Buttons::ALL {
+            window.update(|_, cx| {
+                let settings = Settings {
+                    style: Style {
+                        buttons,
+                        ..Style::default()
+                    },
+                    ..Settings::default()
+                };
+                theme::set_looks(cx, theme::Looks::from(&settings));
+                theme::apply(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                let signs = window_signs(cx);
+                let drawn = matches!(buttons, Buttons::Geometric | Buttons::Own);
+                assert_eq!(signs.is_some(), drawn, "{buttons:?}: Windows' own, or dots");
+                let Some(signs) = signs else { return };
+                let all = [
+                    WindowSign::Minimize,
+                    WindowSign::Maximize,
+                    WindowSign::Restore,
+                    WindowSign::Close,
+                ];
+                for sign in all {
+                    // A theme that says its own and has none drawn leaves Windows' own there.
+                    let has = signs(sign, window, cx).is_some();
+                    assert_eq!(has, buttons == Buttons::Geometric, "{buttons:?}");
+                }
+            });
+        }
+        window.update(|_, cx| {
+            theme::set_looks(cx, theme::Looks::from(&Settings::default()));
+            theme::apply(cx);
+        });
+    }
 
     fn key(device: u16, n: u32) -> Key {
         let [r, g, b, _] = n.to_le_bytes();

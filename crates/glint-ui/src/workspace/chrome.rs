@@ -6,6 +6,7 @@ mod escape;
 mod gallery;
 mod handlers;
 mod layout;
+mod one_row;
 mod paste;
 mod sheet;
 mod slim;
@@ -15,6 +16,7 @@ mod titled;
 pub(super) use behind::Light;
 pub(super) use docked::{Docked, Wide};
 pub(super) use gallery::Open as Gallery;
+pub(super) use one_row::OneRow;
 pub(super) use slim::SlimRail;
 
 use super::{ADDRESS_FIRST, BAR_START_LEAST, MARK_MENU_GAP, MARK_MENU_UNPLACED, MARK_SIZE, TITLE_BAR_ENDS, Workspace};
@@ -53,6 +55,7 @@ impl Workspace {
             .border_b_0()
             .text_color(theme::tokens(cx).foreground)
             .dots(theme::button_dots(cx))
+            .signs(crate::art::window_signs(cx))
     }
 
     pub(super) fn mark_nodes() -> Vec<Node> {
@@ -169,16 +172,8 @@ impl Workspace {
     /// everything else in the bar take the pointer. A window that answers a dialog has the program that asks there,
     /// and its dialog's title, which take no pointer either.
     fn bar_start(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The address begins where the sheet does. With the rail at the other side that is where the window does.
         let at_start = state::settings(cx).style.sidebar == SidebarAt::Start;
-        let rail = if at_start { self.rail_room() } else { px(0.) };
-        let width = bar_start_width(
-            f32::from(window.viewport_size().width),
-            f32::from(rail),
-            f32::from(theme::rem_size(cx)),
-            crate::i18n::is_rtl(),
-            title_bar_ends(window),
-        );
+        let width = self.bar_start_wide(window, cx);
         let start = row_start().id("bar-start").test_support().flex_none();
         // Tabs begin beside the mark.
         let start = if self.has_tabs_in_title(cx) {
@@ -204,6 +199,7 @@ impl Workspace {
             .id("bar-end")
             // Pressing these never drags the window.
             .occlude()
+            .relative()
             .flex_none()
             .gap(space(0.5))
             .px(space(1.))
@@ -211,6 +207,7 @@ impl Workspace {
             .children(crate::updater::update_button(cx))
             // Last, so that it stays where it is while Update comes and goes.
             .children(self.mode_switch(cx))
+            .child(self.end_probe(cx))
     }
 
     /// The switch between the light and the dark, for whoever has it in the bar. A theme that is only tried on stays so:
@@ -256,7 +253,13 @@ impl Workspace {
             if self.has_tabs_in_title(cx) {
                 self.tabs_in_title(cx).into_any_element()
             } else {
-                self.address.clone().into_any_element()
+                match self.bar_beside(cx) {
+                    Some(bar) => {
+                        let row = row_start().flex_1().min_w_0().h_full();
+                        row.child(self.address.clone()).child(bar).into_any_element()
+                    }
+                    None => self.address.clone().into_any_element(),
+                }
             }
         });
         let end = region::on(Region::Title, || self.bar_end(cx));
@@ -277,6 +280,24 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Tells the theme what kind of place the pane with the keyboard shows, for one that is another in some: the
+    /// window in front does, and the others are as that one is.
+    fn follow_place(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        let explorer = explorer::explorer(cx).read(cx);
+        let kind = explorer
+            .active_tab()
+            .and_then(|tab| self.known_place.kind(tab, explorer.known_folders()));
+        if theme::place(cx) != kind {
+            // Once this frame is drawn: the theme is not to change under it.
+            cx.defer(move |cx| theme::set_place(cx, kind));
+        }
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span = crate::perf::span("workspace");
@@ -284,6 +305,7 @@ impl Render for Workspace {
         self.cue_stages(window, cx);
         self.follow_window_title(window, cx);
         self.follow_active_pane(cx);
+        self.follow_place(window, cx);
         self.follow_slim(window, cx);
         // Its room changes with the window's width and with what else is in it.
         self.sync_preview(window, cx);
@@ -310,6 +332,7 @@ impl Render for Workspace {
         let in_dialog = self.dialog.is_some();
         let fills = self.has_tabs_in_title(cx);
         self.address.update(cx, |address, cx| address.fill(fills, cx));
+        self.place_bar(window, cx);
         let root = col()
             .id("workspace")
             // The keys of a dialog's window are bound in its own context.
@@ -317,7 +340,7 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(theme::window_ground(cx))
+            .ground(theme::window_ground(cx), Corners::default())
             .text_color(t.foreground)
             .text_size(theme::size::SM)
             // Text starts at the reading direction's start edge (text alignment is inherited by everything below).
@@ -367,7 +390,14 @@ impl Render for Workspace {
                 crate::art::stickers(theme::stickers(cx), StickOn::Top, Corners::default(), cx)
                     .map(|stuck| self.beside_docked(stuck, window).bottom(self.trial_high(cx))),
             )
+            .children(
+                crate::art::emitters(theme::emitters(cx), StickOn::Top, cx)
+                    .map(|specks| self.beside_docked(specks, window).bottom(self.trial_high(cx))),
+            )
             .children(crate::art::film(theme::film(cx), Corners::default(), cx))
+            // What is done to the picture of the whole window, and what has its glass lit from where the pointer is.
+            .children(crate::art::post_effects(cx))
+            .children(theme::glass::follows_pointer(cx))
             .children(self.docked_overlay(window, cx))
             .children(self.trial_bar(cx))
             .into_any_element()

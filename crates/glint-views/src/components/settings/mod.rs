@@ -13,6 +13,7 @@ mod appearance;
 mod backend;
 mod cleanup;
 pub(crate) mod custom_menu;
+pub mod everything;
 mod file_dialogs;
 mod files;
 mod frame;
@@ -20,9 +21,10 @@ mod general;
 pub mod instant;
 pub mod integration;
 mod keyboard;
-mod labels;
+pub(crate) mod labels;
 mod language;
 pub(crate) mod level;
+pub(crate) mod menu_rows;
 pub(crate) mod mixer;
 mod overview;
 pub mod pages;
@@ -56,6 +58,8 @@ mod tests_labels;
 mod tests_language;
 #[cfg(test)]
 mod tests_look;
+#[cfg(test)]
+mod tests_menu_rows;
 #[cfg(test)]
 mod tests_plugins;
 #[cfg(test)]
@@ -197,6 +201,7 @@ pub struct SettingsView {
     pub(crate) quick_folders: Entity<PatternEditor>,
     pub(crate) icon_types: Entity<PatternEditor>,
     pub(crate) custom_menu: Entity<custom_menu::CommandRows>,
+    pub(crate) menu_rows: Entity<menu_rows::MenuRowList>,
     pub(crate) keyboard: Entity<keyboard::ShortcutRows>,
     pub(crate) text: Entity<text::TextPanel>,
     /// The sections about Glint's look that were on screen, by their names.
@@ -208,6 +213,7 @@ pub struct SettingsView {
     pub(crate) themes: Entity<themes::ThemesPanel>,
     pub(crate) wallpaper: Entity<wallpaper::WallpaperPanel>,
     pub(crate) instant: Entity<instant::InstantSearch>,
+    pub(crate) everything: Entity<everything::EverythingCard>,
     pub(crate) tools: Entity<tools::Tools>,
     pub(crate) integration: Entity<integration::FileExplorerRows>,
     pub about: Option<AnyView>,
@@ -303,6 +309,7 @@ impl SettingsView {
         let search = cx.new(|cx| text_box(|| t!("Search settings"), window, cx));
 
         let (instant, tools, integration, about) = Self::panels(&backend, store, window, cx);
+        let everything = cx.new(|cx| everything::EverythingCard::new(backend.clone(), window, cx));
         let text = cx.new(|cx| text::TextPanel::new(&backend, window, cx));
         let scroll = ScrollHandle::new();
         let themes = cx.new(|cx| themes::ThemesPanel::new(&backend, cx));
@@ -345,6 +352,7 @@ impl SettingsView {
             cx.observe_global::<persistence::Persistence>(|_, cx| cx.notify()),
             cx.observe(&tools, |_, _, cx| cx.notify()),
             cx.observe(&instant, |_, _, cx| cx.notify()),
+            cx.observe(&everything, |_, _, cx| cx.notify()),
             cx.observe(&integration, |_, _, cx| cx.notify()),
         ];
         widgets::mark(None);
@@ -374,6 +382,10 @@ impl SettingsView {
             quick_folders: Self::editor(Which::QuickFolders, window, cx),
             icon_types: Self::editor(Which::IconTypes, window, cx),
             custom_menu: cx.new(|cx| custom_menu::CommandRows::new(scroll.clone(), window, cx)),
+            menu_rows: cx.new(|cx| {
+                let is_asked_for = section.is_some_and(menu_rows::is_section);
+                menu_rows::MenuRowList::new(scroll.clone(), is_asked_for, cx)
+            }),
             keyboard: cx.new(|cx| keyboard::ShortcutRows::new(scroll, window, cx)),
             text,
             knobs: HashMap::new(),
@@ -382,6 +394,7 @@ impl SettingsView {
             themes,
             wallpaper: cx.new(wallpaper::WallpaperPanel::new),
             instant,
+            everything,
             tools,
             integration,
             about,
@@ -551,6 +564,9 @@ impl SettingsView {
         let Some(page) = Page::of_section(section) else {
             return;
         };
+        if menu_rows::is_section(section) {
+            self.menu_rows.update(cx, menu_rows::MenuRowList::unfold);
+        }
         if page != self.page {
             self.go(page, cx);
             self.pending_section = Some(section.to_string());

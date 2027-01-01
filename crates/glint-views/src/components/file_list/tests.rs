@@ -806,6 +806,31 @@ fn the_row_being_renamed_shows_a_box_with_the_name_selected_and_enter_renames(cx
     assert_eq!(renames(&disk).len(), 1);
 }
 
+/// Issue #186: the press went on to the row, whose menu closed the box.
+#[gpui_kit::test]
+fn a_right_click_in_the_rename_box_is_the_boxs_own(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut ui = open(cx, &small_disk(), "C:\\x");
+    ui.begin_rename("C:\\x\\alpha.txt");
+    let name = ui.visual.update(|window, _| window.find_by_label("New name").bounds());
+    // Beside the name, which stays selected (Copy in the box's menu is for it), and on the box's edge.
+    for past in [px(-4.), px(6.)] {
+        let beside = point(name.right() + past, name.center().y);
+        for button in [MouseButton::Right, MouseButton::Middle] {
+            ui.visual.simulate_mouse_down(beside, button, Modifiers::default());
+            ui.visual.simulate_mouse_up(beside, button, Modifiers::default());
+            ui.frame();
+            assert_eq!(ui.role_of("New name"), Some(Role::TextInput), "{button:?}, {past:?}");
+            assert_eq!(ui.events(), [], "{button:?}, {past:?}");
+            let selected = ui.list.read_with(&ui.visual, |list, cx| {
+                let input = list.rename.as_ref()?.state.read(cx);
+                Some(input.selected_value())
+            });
+            assert_eq!(selected.as_deref(), Some("alpha"), "{button:?}, {past:?}");
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn escape_cancels_the_rename_and_leaving_the_box_renames(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -1950,6 +1975,11 @@ impl Ui {
             window.right_click("file-list-header", cx);
         });
         self.frame();
+        self.choose_in_header_menu(path);
+    }
+
+    /// Chooses the row named by `path` of the header's menu, which is open.
+    fn choose_in_header_menu(&mut self, path: &[&str]) {
         // The menu is capped and scrolls, so a row far down isn't on screen to click: choose it as a click would.
         let menu = self
             .list
@@ -2007,8 +2037,8 @@ fn the_headers_menu_is_a_menu_view_that_closes_after_a_choice(cx: &mut TestAppCo
         })
         .collect();
     assert_eq!(shape, vec!["heading Columns", "submenu Sort by", "submenu Group by"]);
-    // (Eleven columns since the marks' three.)
-    assert!(nodes.len() <= 15, "{} rows", nodes.len());
+    // (Thirteen columns since the pictures' sides.)
+    assert!(nodes.len() <= 17, "{} rows", nodes.len());
     ui.visual.update(|window, cx| window.click(("menu-row", 1usize), cx));
     ui.frame();
     assert!(
@@ -2050,11 +2080,11 @@ fn the_headers_menu_chooses_columns_group_by_and_what_to_sort_by(cx: &mut TestAp
     ui.header_menu(&["Sort by", "Type"]);
     let sort = ui.explorer.read_with(&ui.visual, |e, _| e.active_tab().map(|t| t.sort));
     assert_eq!(sort.map(|s| (s.key, s.desc)), Some((SortKey::Type, false)));
-    // One side of the pictures has no column of its own: the one of both shows (#152).
+    // One side of the pictures: its column shows, as any that is sorted by does.
     ui.header_menu(&["Sort by", "Width"]);
     let sort = ui.explorer.read_with(&ui.visual, |e, _| e.active_tab().map(|t| t.sort));
     assert_eq!(sort.map(|s| (s.key, s.desc)), Some((SortKey::Width, true)));
-    let columns = vec![ColumnId::Modified, ColumnId::Type, ColumnId::Dimensions, ColumnId::Size];
+    let columns = vec![ColumnId::Modified, ColumnId::Type, ColumnId::Width, ColumnId::Size];
     assert_eq!(ui.events().last(), Some(&FileListEvent::SetColumns { columns }));
     // Under what to sort by: where the folders are.
     ui.header_menu(&["Sort by", "Files first"]);
@@ -3120,6 +3150,7 @@ fn a_folder_row_shows_its_measured_size_and_an_ellipsis_while_it_is_measured(cx:
 mod added;
 mod facts;
 mod find_states;
+mod folds;
 mod held;
 mod into_archive;
 mod marks;
@@ -3127,8 +3158,11 @@ mod name_click;
 mod name_line;
 mod on_disk;
 mod open_in;
+mod order;
 mod rename_ideas;
 mod rest;
+mod shown_name;
+mod sideways;
 mod sweep;
 mod titles;
 mod whereabouts;
@@ -3161,6 +3195,31 @@ fn a_folder_read_ahead_says_what_it_holds_in_its_row(cx: &mut TestAppContext) {
     ui.press("enter");
     assert_eq!(ui.path(), "C:\\x\\docs");
     assert_eq!(said(&mut ui, 0), None);
+}
+
+#[gpui_kit::test]
+fn hidden_items_count_in_a_folders_row_only_while_they_are_shown(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let disk = FakeDisk::new();
+    disk.folder("C:\\x", vec![folder("C:\\x", "docs"), file("C:\\x", "a.txt", 5, 0)]);
+    disk.folder("C:\\x\\docs", vec![hidden("C:\\x\\docs", "desktop.ini")]);
+    let mut ui = open(cx, &disk, "C:\\x");
+    let said = |ui: &mut Ui| -> Option<String> {
+        ui.visual.update(|window, cx| {
+            window.render_frame(cx);
+            let peek = window.try_find(("file-list-peek", 0_usize))?;
+            peek.label().map(str::to_string)
+        })
+    };
+    ui.press("down");
+    ui.visual.executor().advance_clock(Duration::from_millis(300));
+    ui.frame();
+    assert_eq!(said(&mut ui).as_deref(), Some("Empty"));
+    ui.visual
+        .update(|_, cx| state::update(cx, |settings| settings.show_hidden = true));
+    ui.settle();
+    let words = said(&mut ui).expect("the folder's row says what it holds");
+    assert!(words.starts_with("1 file"), "{words}");
 }
 
 /// Of what a folder holds the words say more than the band of its kinds.
@@ -3672,13 +3731,13 @@ fn eight_folders_read_ahead_cost_a_frame_nothing_while_they_stay_as_they_are(cx:
     ui.settle();
     let mut peeks = Peeks::default();
     let ((walked_ns, walked_allocs), (steady_ns, steady_allocs)) = ui.explorer.read_with(&ui.visual, |e, _| {
-        assert_eq!(peeks.read(e).len(), 8);
+        assert_eq!(peeks.read(e, false).len(), 8);
         let walked = a_frame(|| {
-            peeks.generation = None;
-            std::hint::black_box(peeks.read(e));
+            peeks.made_of = None;
+            std::hint::black_box(peeks.read(e, false));
         });
         let steady = a_frame(|| {
-            std::hint::black_box(peeks.read(e));
+            std::hint::black_box(peeks.read(e, false));
         });
         (walked, steady)
     });

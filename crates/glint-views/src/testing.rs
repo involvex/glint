@@ -16,9 +16,9 @@ pub use glint_explorer::testing::{
     Board, drag_for, entry_of, marks, name_of, page_of, plain_drag, read_of, send_answer, share, under,
 };
 pub use glint_kit::testing::{
-    Host, bounds_of, by_id, choose_keys, click, click_label, drags_out, element, frame_after, frames, has, has_id,
-    heard, lock, mirror, on_scrollbar, open_window, passes_on, press, press_at, press_with_at, role_of,
-    second_click_at, set_rtl, set_windows_accent, settle, settle_notifications, tab_reaches, type_into, until,
+    Host, assert_comes_with_tab, bounds_of, by_id, choose_keys, click, click_label, drags_out, element, frame_after,
+    frames, has, has_id, heard, lock, mirror, on_scrollbar, open_window, passes_on, press, press_at, press_with_at,
+    role_of, second_click_at, set_rtl, set_windows_accent, settle, settle_notifications, tab_reaches, type_into, until,
 };
 
 use crate::clipboard::{NotCopied, Refusing, refusing};
@@ -40,11 +40,11 @@ use glint_core::thumbs::{FolderIcon, Pixels as IconPixels};
 use glint_model::entries::{FileEntry, attr};
 use glint_model::store::AppState;
 #[cfg(test)]
-use glint_model::style::Color;
+use glint_model::style::{Color, Style};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{App, AppContext as _, ClipboardItem, TestAppContext, VisualTestContext};
 #[cfg(test)]
-use gpui_kit::{ElementId, Hsla, Modifiers, Pixels, Point, Window, point, px};
+use gpui_kit::{ElementId, Hsla, Modifiers, Pixels, Point, Window, WindowControlArea, point, px};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -195,6 +195,17 @@ pub fn color_drive_bars(cx: &mut VisualTestContext) -> Hsla {
     theme::of_color(own)
 }
 
+/// Has the window wear what `change` makes of the style there is, as a theme does that is put on.
+#[cfg(test)]
+pub fn restyle(cx: &mut VisualTestContext, change: impl FnOnce(&mut Style)) {
+    cx.update(|_, cx| {
+        state::update(cx, |s| change(&mut s.style));
+        theme::set_looks(cx, theme::Looks::from(state::settings(cx)));
+        theme::apply(cx);
+    });
+    cx.run_until_parked();
+}
+
 /// Renders a frame, then gives each plain color that something inside the element `id` is filled with.
 #[cfg(test)]
 pub fn fills_in(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Vec<Hsla> {
@@ -246,6 +257,38 @@ pub fn take_down_not_copied(cx: &mut VisualTestContext) -> bool {
     cx.update(WindowExt::remove_notification::<NotCopied>);
     settle_notifications(cx);
     notices(cx) < before
+}
+
+/// Asserts that Windows takes the buttons `minimize` and `close` in the first row `title` of a window for its own, edge
+/// to edge, and moves the window by the rest of the row.
+#[cfg(test)]
+pub fn assert_frame_buttons(
+    cx: &mut VisualTestContext,
+    title: &'static str,
+    minimize: &'static str,
+    close: &'static str,
+) {
+    let [row, minimize, close] = [title, minimize, close].map(|id| bounds_of(cx, id));
+    let y = row.center().y;
+    for (x, area) in [
+        (row.left() + px(1.), WindowControlArea::Drag),
+        (row.center().x, WindowControlArea::Drag),
+        (minimize.left() - px(1.), WindowControlArea::Drag),
+        (minimize.left() + px(1.), WindowControlArea::Min),
+        (minimize.center().x, WindowControlArea::Min),
+        (minimize.right() - px(1.), WindowControlArea::Min),
+        (close.left() + px(1.), WindowControlArea::Close),
+        (close.center().x, WindowControlArea::Close),
+        (close.right() - px(1.), WindowControlArea::Close),
+    ] {
+        cx.simulate_mouse_move(point(x, y), None, Modifiers::none());
+        let there = cx.update(|window, _| window.window_control_at_mouse());
+        assert_eq!(
+            there,
+            Some(area),
+            "at {x:?} of {row:?}, with {minimize:?} and {close:?}"
+        );
+    }
 }
 
 /// What the clipboard holds as text.

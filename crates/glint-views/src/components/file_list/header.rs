@@ -1,7 +1,9 @@
 //! The list's header: a button per column that sorts by it, the edges that resize the columns, and the menu on a
-//! right-click.
+//! right-click. A column is put elsewhere by its button too (`order.rs`).
 
-use super::{Added, FileList, FileListEvent, Frame, Resize, Source, TabView, Track, layout};
+use super::order::{Moves, OpenedOn};
+use super::sideways::Across;
+use super::{Added, FileList, FileListEvent, Frame, Line, Resize, Source, TabView, Track, layout};
 use crate::components::menus::{Entry, Glyph, MenuViewEvent, Node, OpenMenu, Opens, visible_items};
 use crate::dialogs::plugin::allow;
 use crate::explorer::Explorer;
@@ -11,7 +13,7 @@ use crate::plugins::draw::is_at_its_end;
 use crate::plugins::showing::waits_for_engine;
 use crate::theme::{self, Tokens};
 use crate::{i18n, state, t};
-use glint_model::columns::{COLUMN_ORDER, ColumnId, DESCENDING, FolderKind, media_sort_label};
+use glint_model::columns::{COLUMN_ORDER, ColumnId, DESCENDING, FolderKind, with_column};
 use glint_model::entries::{FoldersAt, Sort, SortKey};
 use glint_model::groups::{GROUP_BYS, GroupBy};
 use glint_model::num::nearest_f32;
@@ -22,76 +24,84 @@ use std::time::{Duration, Instant};
 /// A press on the header that closed its menu is the same press as the click that would open it again.
 const SAME_PRESS: Duration = Duration::from_millis(300);
 
+/// The room between two heads and at both ends of them, in spacing units.
+pub(super) const ROOM: f32 = 3.;
+
 /// The strip along a column's start edge that takes the drag (`w-2`), and how far it sits outside the column
 /// (`-start-2.5`), in spacing units: it is in the middle of the room between two columns.
 const EDGE_WIDTH: f32 = 2.;
 const EDGE_OUTSET: f32 = 2.5;
 
+/// What the edge at the end of the last column is called, where the list scrolls sideways.
+const LAST_EDGE: &str = "end";
+
 /// How far from the column the middle is where there is twice that room ([`Track::Column`]'s `apart`).
 const EDGE_OUTSET_APART: f32 = 4.;
+
+/// Whether the columns of `view` are always the same ones: a search's and the Recycle Bin's are.
+pub(super) fn is_fixed(view: &TabView) -> bool {
+    view.find.is_some() || view.source.recycled()
+}
+
+/// What the head of the column `id` says, which is `added` where it is a plugin's.
+fn head_label(id: ColumnId, source: Source, added: Option<&Added>) -> SharedString {
+    match source {
+        // The date there is when each was deleted, taken or last used.
+        Source::RecycleBin if id == ColumnId::Modified => t!("Date deleted"),
+        Source::Gallery if id == ColumnId::Modified => t!("Date"),
+        Source::Recent if id == ColumnId::Modified => t!("Last used"),
+        _ => added.map_or_else(|| i18n::translate(id.def().label), |added| added.name.clone()),
+    }
+}
 
 impl FileList {
     /// The header row: the Name button, where each item is (in a list of items from many folders), and a
     /// button for each column, in the widths the rows use.
     pub(super) fn header_row(&self, frame: &Frame, view: &TabView, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let sort = view.sort;
-        let held = self.resizing.as_ref().map(|resize| resize.after);
+        let held = self.resizing.as_ref().map(|resize| resize.line);
         let mut cells: Vec<AnyElement> = Vec::new();
-        // The column that ends where the next one starts.
-        let mut before = None;
+        // The column that ends where the next one starts, and what it is called.
+        let mut before: Option<(Column, SharedString)> = None;
         for track in &frame.tracks {
             match *track {
                 Track::Name => cells.push(
                     Self::sort_cell(SortKey::Name, &t!("Name"), sort, t, cx)
                         .flex_1()
                         .min_w_0()
+                        .when_some(frame.across, |cell, across| across.named(cell))
                         .test_support()
                         .into_any_element(),
                 ),
-                Track::Where => {
-                    let label = if view.source.recycled() {
-                        t!("Deleted from")
-                    } else {
-                        t!("Folder")
-                    };
-                    cells.push(
-                        super::cells::where_track(
-                            div()
-                                .id("file-list-where")
-                                .role(Role::ColumnHeader)
-                                .aria_label(label.clone()),
-                        )
-                        .truncate()
-                        .child(label)
-                        .test_support()
-                        .into_any_element(),
-                    );
-                }
+                Track::Where => cells.push(Self::where_head(view)),
                 Track::Column { id, width, apart } => {
                     if apart {
                         cells.push(super::cells::apart().into_any_element());
                     }
                     let def = id.def();
                     let added = frame.added.iter().find(|added| ColumnId::Plugin(added.of) == id);
-                    // The Recycle Bin's date is when each was deleted; the Gallery's, when each was taken; Recent's,
-                    // when each was last used.
-                    let label = if id == ColumnId::Modified && view.source.recycled() {
-                        t!("Date deleted")
-                    } else if id == ColumnId::Modified && view.source == Source::Gallery {
-                        t!("Date")
-                    } else if id == ColumnId::Modified && view.source == Source::Recent {
-                        t!("Last used")
-                    } else {
-                        added.map_or_else(|| i18n::translate(def.label), |added| added.name.clone())
-                    };
+                    let label = head_label(id, view.source, added);
                     let outset = if apart { EDGE_OUTSET_APART } else { EDGE_OUTSET };
-                    let edge = Self::column_edge((id, before), outset, held == Some(def.width), &label, t, cx);
+                    let (line, name) = if frame.across.is_some() {
+                        Self::end_of(before.take())
+                    } else {
+                        let (before, after) = (before.take().map(|(column, _)| column), def.width);
+                        (Line::Between { before, after }, label.clone())
+                    };
+                    let edge = Self::column_edge(id.as_str(), line, (outset, held), &name, t, cx);
+                    let name = label.clone();
                     let cell = match added {
                         Some(added) => self.added_cell(frame, added, sort, t, cx),
                         None => Self::sort_cell(def.sort, &label, sort, t, cx),
                     };
                     cells.push(
-                        cell.w(width)
+                        Self::dragged_by(cell, (id, label), view, cx)
+                            // The header opens the menu, after this.
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _: &MouseDownEvent, _, _| this.on_head = Some(id)),
+                            )
+                            .w(width)
                             .flex_none()
                             .when(
                                 added.map_or(def.end, |added| is_at_its_end(added.kind)),
@@ -101,20 +111,27 @@ impl FileList {
                             .test_support()
                             .into_any_element(),
                     );
-                    before = Some(def.width);
+                    before = Some((def.width, name));
                 }
             }
         }
-        row_start()
+        if let Some(across) = frame.across {
+            // The last column has an edge at its end too, or it could be no wider.
+            let (line, name) = Self::end_of(before);
+            let edge = Self::column_edge(LAST_EDGE, line, (EDGE_WIDTH, held), &name, t, cx);
+            cells = Self::heads_across(across, cells, edge, cx);
+        }
+        let header = row_start()
             .id("file-list-header")
+            .relative()
             .role(Role::Row)
             .aria_label(t!("Columns"))
             .aria_description(t!("Right-click for the columns to show and what to sort by"))
             .test_support()
             .h(rems(2.))
             .flex_none()
-            .gap(space(3.))
-            .px(space(3.))
+            .gap(space(ROOM))
+            .px(space(ROOM))
             .border_b_1()
             .border_color(t.border)
             .text_size(theme::size::XS)
@@ -124,10 +141,58 @@ impl FileList {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.open_header_menu(event.position, window, cx);
+                    let on = this.on_head.take().map_or(OpenedOn::Header, OpenedOn::Column);
+                    this.open_header_menu(event.position, on, window, cx);
                 }),
-            )
+            );
+        self.takes_columns(header, t, cx).into_any_element()
+    }
+
+    /// The head over where each item is.
+    fn where_head(view: &TabView) -> AnyElement {
+        let label = if view.source.recycled() {
+            t!("Deleted from")
+        } else {
+            t!("Folder")
+        };
+        let head = div()
+            .id("file-list-where")
+            .role(Role::ColumnHeader)
+            .aria_label(label.clone());
+        super::cells::where_track(head)
+            .truncate()
+            .child(label)
+            .test_support()
             .into_any_element()
+    }
+
+    /// The line at the end of `column` where the list scrolls sideways, or of the names, and what ends there is called.
+    fn end_of(column: Option<(Column, SharedString)>) -> (Line, SharedString) {
+        match column {
+            Some((column, name)) => (Line::After(Some(column)), name),
+            None => (Line::After(None), t!("Name")),
+        }
+    }
+
+    /// The heads of a list that scrolls sideways, of `cells`: the names' stays, and the others go by with their columns,
+    /// `edge` after the last of them. The wheel does it over them too.
+    fn heads_across(
+        across: Across,
+        mut cells: Vec<AnyElement>,
+        edge: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let end = div().relative().flex_none().w(px(0.)).h_full().ms(-ROOM);
+        cells.push(end.child(edge).into_any_element());
+        let strip = across.strip("file-list-heads").children(cells.split_off(1));
+        cells.push(across.window(strip).into_any_element());
+        let list = cx.weak_entity();
+        let wheel = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| Self::hears_sideways(list, hitbox.id, window),
+        );
+        cells.insert(0, wheel.absolute().size_full().into_any_element());
+        cells
     }
 
     /// A header cell: a button that sorts by `key`, with the arrow when it is the sort.
@@ -200,21 +265,20 @@ impl FileList {
         }
     }
 
-    /// The edge between a column and the one `before` it, or the name, `outset` from the column: dragged, it gives one the
-    /// room of the other, and the rest stay where they are. A double-click gives both columns their usual widths back. A
-    /// faint line shows where it is. All of it is lit under the pointer and while it is `held`, when the pointer may be
-    /// elsewhere.
+    /// The edge that is `line`, `outset` from the column after it, whose widths it changes as it is dragged ([`Line`]). A
+    /// double-click gives the columns their usual widths back. A faint line shows where it is. All of it is lit under the
+    /// pointer and while it is the one that is `held`, when the pointer may be elsewhere.
     fn column_edge(
-        (id, before): (ColumnId, Option<Column>),
-        outset: f32,
-        held: bool,
+        id: &str,
+        line: Line,
+        (outset, held): (f32, Option<Line>),
         label: &SharedString,
         t: &Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let after = id.def().width;
+        let held = held == Some(line);
         let lit = t.primary.opacity(0.4);
-        let edge_id = SharedString::from(format!("file-list-edge-{}", id.as_str()));
+        let edge_id = SharedString::from(format!("file-list-edge-{id}"));
         let edge = div()
             .id(edge_id.clone())
             .role(Role::Splitter)
@@ -229,7 +293,10 @@ impl FileList {
             .flex()
             .items_center()
             .justify_center()
-            .child(div().w(px(1.)).h(rems(0.875)).bg(t.border))
+            // The last column ends where the list does.
+            .when(id != LAST_EDGE, |edge| {
+                edge.child(div().w(px(1.)).h(rems(0.875)).bg(t.border))
+            })
             .cursor_col_resize()
             .when(held, |edge| edge.bg(lit))
             .hover(|style| style.bg(lit));
@@ -244,37 +311,55 @@ impl FileList {
                 // Not a click on the button it sits on: that would sort.
                 cx.stop_propagation();
                 if window.clicks_on(edge_id.clone(), event.click_count) >= 2 {
+                    let (before, after) = line.columns();
                     state::update(cx, |settings| {
-                        for column in before.into_iter().chain([after]) {
+                        for column in before.into_iter().chain(after) {
                             layout::set_saved_width(&mut settings.columns, column, None);
+                        }
+                        if line == Line::After(None) {
+                            settings.columns.name = None;
                         }
                     });
                     return;
                 }
-                this.start_resize(before, after, event.position.x, window, cx);
+                this.start_resize(line, event.position.x, window, cx);
             }),
         )
         .test_support()
     }
 
-    /// A press on the edge: the drag starts from the widths now of the columns `before` and `after` it.
-    fn start_resize(
-        &mut self,
-        before: Option<Column>,
-        after: Column,
-        x: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// A press on the edge `line`: the drag starts from the widths now of the columns beside it.
+    fn start_resize(&mut self, line: Line, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let width = |column| f32::from(self.column_width(column, window, cx));
+        let (before, after) = line.columns();
+        let before = if line == Line::After(None) {
+            // As wide as it is: a narrow pane has less for it than it asks for.
+            self.frame.across.map(|across| f32::from(across.name))
+        } else {
+            before.map(width)
+        };
         self.resizing = Some(Resize {
-            before,
-            after,
+            line,
             from: x,
-            start: (before.map(width), width(after)),
+            start: (before, after.map(width)),
             now: None,
         });
         cx.notify();
+    }
+
+    /// The least that the names' column takes where the list scrolls sideways: being dragged, else as dragged before, else
+    /// the room it keeps in any list.
+    pub(super) fn name_width(&self, window: &Window, cx: &App) -> Pixels {
+        let dragged = self
+            .resizing
+            .as_ref()
+            .filter(|resize| resize.line == Line::After(None))
+            .and_then(|resize| resize.now?.0);
+        let saved = || state::settings(cx).columns.name.map(nearest_f32);
+        match dragged.or_else(saved) {
+            Some(width) => px(layout::clamp_name(width)),
+            None => rems(layout::NAME_ROOM).to_pixels(window.rem_size()),
+        }
     }
 
     /// A column's width now: being dragged, else as dragged before, else the usual one.
@@ -282,10 +367,11 @@ impl FileList {
         if let Some(resize) = &self.resizing
             && let Some((before, after)) = resize.now
         {
-            if resize.after == name {
+            let columns = resize.line.columns();
+            if let Some(after) = after.filter(|_| columns.1 == Some(name)) {
                 return px(after);
             }
-            if let Some(before) = before.filter(|_| resize.before == Some(name)) {
+            if let Some(before) = before.filter(|_| columns.0 == Some(name)) {
                 return px(before);
             }
         }
@@ -311,8 +397,16 @@ impl FileList {
         } else {
             resize.from - x
         };
-        let (before, after) = resize.start;
-        resize.now = Some(layout::drag_line(before, after, f32::from(travelled)));
+        let travelled = f32::from(travelled);
+        resize.now = Some(match (resize.line, resize.start) {
+            (Line::After(None), (Some(name), _)) => (Some(layout::clamp_name(name - travelled)), None),
+            (_, (Some(before), None)) => (Some(layout::clamp_width(before - travelled)), None),
+            (_, (before, Some(after))) => {
+                let (before, after) = layout::drag_line(before, after, travelled);
+                (before, Some(after))
+            }
+            (_, (None, None)) => return,
+        });
         cx.notify();
     }
 
@@ -320,11 +414,16 @@ impl FileList {
     pub(super) fn end_resize(&mut self, cx: &mut Context<Self>) {
         let Some(resize) = self.resizing.take() else { return };
         if let Some((before, after)) = resize.now {
+            let columns = resize.line.columns();
             state::update(cx, |settings| {
-                if let Some(column) = resize.before {
-                    layout::set_saved_width(&mut settings.columns, column, before.map(f64::from));
+                for (column, width) in [(columns.0, before), (columns.1, after)] {
+                    if let Some(column) = column {
+                        layout::set_saved_width(&mut settings.columns, column, width.map(f64::from));
+                    }
                 }
-                layout::set_saved_width(&mut settings.columns, resize.after, Some(f64::from(after)));
+                if resize.line == Line::After(None) {
+                    settings.columns.name = before.map(f64::from);
+                }
             });
         }
         cx.notify();
@@ -350,8 +449,9 @@ impl FileList {
         self.arrange(cx, |explorer, cx| explorer.set_sort(next, cx));
     }
 
-    /// Sorts or groups this list. That acts on the pane the keyboard is in: a choice at this header makes it that pane.
-    fn arrange(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Explorer, &mut Context<Explorer>)) {
+    /// Sorts or groups this list, or chooses its columns. That acts on the pane the keyboard is in: a choice at this header
+    /// makes it that pane.
+    pub(super) fn arrange(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Explorer, &mut Context<Explorer>)) {
         let pane = self.pane;
         self.explorer.update(cx, |explorer, cx| {
             explorer.focus_pane(pane, cx);
@@ -359,11 +459,22 @@ impl FileList {
         });
     }
 
-    /// What the header's menu is made of, taken now so the menu can be built later.
-    fn header_menu_data(&self, view: &TabView, cx: &App) -> HeaderMenu {
+    /// What the header's menu is made of, opened `on` that, taken now so the menu can be built later.
+    fn header_menu_data(&self, view: &TabView, on: OpenedOn, cx: &App) -> HeaderMenu {
         let plugins = self.columns.read(cx).known(cx).plugins().iter();
         let plugins = plugins.filter(|plugin| !plugin.columns.is_empty());
+        let in_sight = self.frame.tracks.iter().filter_map(|track| match *track {
+            Track::Column { id, .. } if !is_fixed(view) => {
+                let added = self.frame.added.iter().find(|added| ColumnId::Plugin(added.of) == id);
+                Some((id, head_label(id, view.source, added)))
+            }
+            _ => None,
+        });
         HeaderMenu {
+            moves: Moves {
+                in_sight: in_sight.collect(),
+                on,
+            },
             added: plugins
                 .map(|plugin| {
                     let column = |label: &String| {
@@ -382,7 +493,7 @@ impl FileList {
             folders_at: view.folders_at,
             group: view.group,
             // A search's or the Recycle Bin's columns are fixed; so is Group by in the grid.
-            fixed: view.find.is_some() || view.source.recycled(),
+            fixed: is_fixed(view),
             on_disk: {
                 let tab = self.explorer.read(cx).pane_tab(self.pane);
                 tab.is_some_and(|tab| tab.says_on_disk(state::settings(cx)))
@@ -400,11 +511,17 @@ impl FileList {
         } else {
             area.left() + inset
         };
-        self.open_header_menu(point(start, area.top()), window, cx);
+        self.open_header_menu(point(start, area.top()), OpenedOn::Keyboard, window, cx);
     }
 
-    /// A right-click on the header: its menu opens at the pointer, taking the keyboard.
-    pub(super) fn open_header_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// A right-click `on` a part of the header: its menu opens at the pointer, taking the keyboard.
+    pub(super) fn open_header_menu(
+        &mut self,
+        at: Point<Pixels>,
+        on: OpenedOn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The press that closed this menu is this click's own: it closes the menu, not opens it again.
         if self
             .header_dismissed
@@ -415,7 +532,7 @@ impl FileList {
         }
         let Some(view) = self.read_tab(cx) else { return };
         self.close_header_menu(cx);
-        let data = self.header_menu_data(&view, cx);
+        let data = self.header_menu_data(&view, on, cx);
         let nodes = visible_items(data.nodes());
         let menu = OpenMenu::open(nodes, t!("Columns"), at, Opens::Down, window, cx, Self::on_header_menu);
         self.header_menu = Some(HeaderOpen { menu, data });
@@ -460,7 +577,7 @@ impl FileList {
                 let next = if is_shown {
                     data.columns.iter().copied().filter(|&c| c != id).collect()
                 } else {
-                    data.with_column(id)
+                    with_column(&data.columns, id)
                 };
                 cx.emit(FileListEvent::SetColumns { columns: next });
                 // Nothing is in it before the person has agreed to the plugin.
@@ -474,6 +591,7 @@ impl FileList {
                     allow(of.plugin().to_owned(), title, window, cx);
                 }
             }
+            HeaderPick::Move { id, to } => self.move_column(&data.columns, id, to, cx),
             HeaderPick::LikeOthers => cx.emit(FileListEvent::ResetFolderView),
             HeaderPick::Group(by) => self.arrange(cx, |explorer, cx| explorer.set_group(by, cx)),
             HeaderPick::Folders(at) => self.arrange(cx, |explorer, cx| explorer.set_folders_at(at, cx)),
@@ -484,7 +602,7 @@ impl FileList {
                 // Sorted by a column that isn't shown: it shows.
                 if let Some(id) = column.filter(|id| !data.fixed && !data.columns.contains(id)) {
                     cx.emit(FileListEvent::SetColumns {
-                        columns: data.with_column(id),
+                        columns: with_column(&data.columns, id),
                     });
                 }
             }
@@ -541,9 +659,14 @@ pub(super) struct HeaderOpen {
 
 /// What a row of the header's menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeaderPick {
+pub(super) enum HeaderPick {
     /// Shows or hides a column.
     Column(ColumnId),
+    /// Puts the column `id` where `to` stands.
+    Move {
+        id: ColumnId,
+        to: ColumnId,
+    },
     /// "Like other folders again".
     LikeOthers,
     Group(GroupBy),
@@ -566,9 +689,10 @@ struct OfOne {
     columns: Vec<(ColumnId, SharedString)>,
 }
 
-/// The header's right-click menu: the columns to show, Group by, Sort by.
+/// The header's right-click menu: the columns to show and their order, Group by, Sort by.
 #[derive(Clone)]
 struct HeaderMenu {
+    moves: Moves,
     /// The columns of each plugin that has some.
     added: Vec<OfOne>,
     columns: Vec<ColumnId>,
@@ -582,16 +706,9 @@ struct HeaderMenu {
 }
 
 impl HeaderMenu {
-    /// The columns shown with `id` added, in their usual order.
-    fn with_column(&self, id: ColumnId) -> Vec<ColumnId> {
-        let mut all = self.columns.clone();
-        all.push(id);
-        glint_model::columns::in_order(&all)
-    }
-
     /// The rows, each carrying what choosing it does.
     fn nodes(&self) -> Vec<Node> {
-        let mut nodes = Vec::new();
+        let mut nodes = self.moves.of_the_head();
         let row =
             |nodes: &mut Vec<Node>, label: SharedString, icon: IconName, check: Option<bool>, pick: HeaderPick| {
                 let mut entry = Entry::pick(label, icon, pick);
@@ -627,6 +744,7 @@ impl HeaderMenu {
                 }
                 nodes.push(submenu(title.clone(), Glyph::Plugin(plugin.clone()), items));
             }
+            nodes.extend(self.moves.of_any());
         }
         if let Some(label) = &self.like_others {
             row(
@@ -652,11 +770,6 @@ impl HeaderMenu {
         let mut keys: Vec<(SortKey, SharedString, Option<ColumnId>)> = vec![(SortKey::Name, t!("Name"), None)];
         for id in own.filter(|&id| !self.fixed || shown(id)) {
             keys.push((id.def().sort, i18n::translate(id.def().label), Some(id)));
-            // Each side by itself, which the column of both shows.
-            if id == ColumnId::Dimensions {
-                let sides = [SortKey::Width, SortKey::Height].into_iter();
-                keys.extend(sides.filter_map(|key| Some((key, i18n::translate(media_sort_label(key)?), Some(id)))));
-            }
         }
         // Plugins can have many, and most aren't for the files here: only those that are shown.
         keys.extend(
@@ -706,6 +819,10 @@ mod tests {
     #[test]
     fn the_columns_menu_lists_label_tags_and_comment_and_group_by_lists_label() {
         let menu = HeaderMenu {
+            moves: Moves {
+                in_sight: Vec::new(),
+                on: OpenedOn::Header,
+            },
             added: Vec::new(),
             columns: vec![ColumnId::Modified],
             sort: Sort {

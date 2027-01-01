@@ -3,7 +3,7 @@
 //! between two frames. On the way everything is drawn as at any other time, in the colors of that moment: no view
 //! knows of it.
 
-use super::ground::Ground;
+use super::ground::{Ground, Rich};
 use super::palette::Dress;
 use super::region::Region;
 use super::{Tokens, motion};
@@ -166,7 +166,7 @@ impl Colors {
             let t = &colors.dress.sheet;
             let grounds = (t.background, t.popover, t.foreground, t.folder);
             let fill = colors.fill.map(|color| Hsla { a: 1., ..color });
-            (t.dark, t.primary, fill, colors.bars, grounds)
+            (t.dark, t.primary, fill, colors.fill.pictured(), colors.bars, grounds)
         };
         of(self) != of(to) || self.dress.parts != to.dress.parts
     }
@@ -201,6 +201,7 @@ fn tokens_between(from: &Tokens, to: &Tokens, t: f32) -> Tokens {
                 darkness: from.darkness + (to.darkness - from.darkness) * t,
                 ground: grounds_between(from.ground, to.ground, t),
                 drive_bar: chosen_between(from.drive_bar, to.drive_bar, t),
+                code: if t < 0.5 { from.code.clone() } else { to.code.clone() },
                 $($name: between(from.$name, to.$name, t),)+
             }
         };
@@ -210,6 +211,7 @@ fn tokens_between(from: &Tokens, to: &Tokens, t: f32) -> Tokens {
         primary_foreground muted muted_foreground accent pressed selected selected_hover selected_inactive
         stroke glint_from glint_to destructive destructive_foreground border input ring field field_focus
         success warning folder folder_fill tk_keyword tk_string tk_number tk_function tk_tag tk_attr
+        tk_key
     }
 }
 
@@ -225,6 +227,7 @@ fn grounds_between(a: Ground, b: Ground, t: f32) -> Ground {
         from: between(a.from, b.from, t),
         to: between(a.to, b.to, t),
         angle,
+        rich: Rich::between(a.rich, b.rich, t),
     }
 }
 

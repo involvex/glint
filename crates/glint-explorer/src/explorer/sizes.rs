@@ -22,7 +22,7 @@ use super::errors::SizesError;
 use super::model::Explorer;
 use super::rows::RowSizes;
 use super::tab::Tab;
-use super::types::{ExplorerEvent, TabId, ViewMode};
+use super::types::{ExplorerEvent, TabId};
 use glint_core::sizes::SizesOnDisk;
 use glint_model::entries::SortKey;
 use glint_model::groups::GroupBy;
@@ -126,8 +126,7 @@ impl Explorer {
     /// The sizes the rows of `tab` are ordered or grouped by: only while the sort or the grouping is by size,
     /// and not for search results.
     pub(super) fn row_sizes(&self, tab: &Tab) -> Option<RowSizes> {
-        let by_size = matches!(tab.sort.key, SortKey::Size | SortKey::OnDisk)
-            || (tab.view == ViewMode::List && tab.group == GroupBy::Size);
+        let by_size = matches!(tab.sort.key, SortKey::Size | SortKey::OnDisk) || tab.group == GroupBy::Size;
         if tab.find.is_some() || !by_size {
             return None;
         }
@@ -179,27 +178,38 @@ impl Explorer {
                 }),
                 cx,
             );
-        } else if self.indexed_location(&shown.location) {
-            self.size_folder(tab, Asks::Listing, cx);
+        } else {
+            if self.sized_at_once(&shown.location) {
+                self.size_folder(tab, Asks::Listing, cx);
+            }
+            self.look_at_everything_again(cx);
         }
     }
 
-    /// The folders on screen and whether the index has each one's drive: taken before instant search's state
-    /// changes, to tell a folder whose drive just became ready.
-    pub(super) fn indexed_on_screen(&self) -> Vec<(TabId, Location, bool)> {
+    /// Whether the sizes of the folders in `location` are there without measuring: the index has its drive, or Everything
+    /// knows them.
+    fn sized_at_once(&self, location: &Location) -> bool {
+        self.indexed_location(location) || self.everything_sizes(&location.text())
+    }
+
+    /// The folders on screen and whether each one's sizes are there without measuring: taken before that changes, to tell
+    /// a folder whose drive just became ready.
+    pub(super) fn sized_on_screen(&self) -> Vec<(TabId, Location, bool)> {
         self.visible_tabs()
             .into_iter()
             .filter_map(|id| self.tabs.get(&id))
-            .map(|tab| (tab.id, tab.location.clone(), self.indexed_location(&tab.location)))
+            .map(|tab| (tab.id, tab.location.clone(), self.sized_at_once(&tab.location)))
             .collect()
     }
 
     /// Instant search's state changed: a folder on screen whose drive just became ready shows its sizes without
-    /// waiting for a navigation.
+    /// waiting for a navigation. So does one that got none as it opened, though its drive was ready before: the service
+    /// is replaced a few seconds after the start of an updated Glint.
     pub(super) fn sizes_after_index(&mut self, before: Vec<(TabId, Location, bool)>, cx: &mut Context<Self>) {
         for (tab, location, was) in before {
             let still_there = self.tabs.get(&tab).is_some_and(|t| t.location.same(&location));
-            if !was && still_there && self.indexed_location(&location) {
+            let is_due = !was || self.size_run(&location).is_none();
+            if is_due && still_there && self.sized_at_once(&location) {
                 self.size_folder(tab, Asks::Listing, cx);
             }
         }

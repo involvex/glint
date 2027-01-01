@@ -491,6 +491,78 @@
       "id": "section"
     },
     {
+      "id": "surface",
+      "surface": {
+        "kind": "wheel",
+        "turns": [
+          0
+        ],
+        "handles": [
+          {
+            "across": 0.75,
+            "down": 0.5,
+            "light": 0.7,
+            "label": "Accent",
+            "sets": [
+              "accent"
+            ]
+          }
+        ],
+        "move": "move surface",
+        "relight": "relight surface"
+      }
+    },
+    {
+      "id": "surface 2",
+      "surface": {
+        "kind": "fill",
+        "of": "window"
+      }
+    },
+    {
+      "id": "surface 3",
+      "surface": {
+        "kind": "contrast"
+      }
+    },
+    {
+      "id": "surface 4",
+      "surface": {
+        "kind": "blocks"
+      }
+    },
+    {
+      "id": "surface 5",
+      "surface": {
+        "kind": "specks"
+      }
+    },
+    {
+      "id": "surface 6",
+      "surface": {
+        "kind": "day"
+      }
+    },
+    {
+      "id": "surface 7",
+      "surface": {
+        "kind": "places"
+      }
+    },
+    {
+      "id": "surface 8",
+      "surface": {
+        "kind": "handles"
+      }
+    },
+    {
+      "id": "surface 9",
+      "surface": {
+        "kind": "pad",
+        "of": "scene"
+      }
+    },
+    {
       "id": "changed",
       "changed": "changed"
     },

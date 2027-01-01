@@ -12,6 +12,7 @@ use crate::components::menus::kinds::in_shell;
 use crate::components::menus::{tooltip_if_cut, tooltip_under};
 use crate::components::preview::Found;
 use crate::components::row_facts::{Media, MediaCells, media_cells};
+use crate::components::shown_name::shown_name;
 use crate::dialogs::tags::{label_color, tag_dots};
 use crate::explorer::{Explorer, HitLine, Line};
 use crate::kit::label_and_value;
@@ -42,8 +43,10 @@ use marks::{RowMarks, comment_cell, ghost_name, label_cell, note_mark, tags_cell
 #[cfg(test)]
 pub(super) use marks::{chips_fit, first_line};
 pub(super) use marks::{describe_marked, row_marks};
-pub(super) use values::header_count;
-use values::{added_cell, date_cell, found_at, hit_parts, place_of, said_cell, size_cell, taken_cell, text_cell};
+pub(crate) use values::header_count;
+use values::{
+    added_cell, date_cell, found_at, hit_parts, number_cell, place_of, said_cell, size_cell, taken_cell, text_cell,
+};
 
 /// The height of a line, 2 rem (32 px at the usual size): a 30 px highlight with a pixel of air above and below, so rows
 /// selected together read as rows, not as one slab. A line that is a card is higher, by the gap to the next.
@@ -194,7 +197,7 @@ impl FileList {
             Line::Header(index, header) => match frame.rows.sections() {
                 // A search's two parts: what it found by name, and inside files.
                 Some(sections) => Self::section_header(frame, header, index, index == sections.inside, t, cx),
-                None => Self::group_title(header, index, t, cx),
+                None => Self::group_title(frame, header, index, t, cx),
             },
             Line::Hit(at) => Self::hit_element(frame, t, line, at, cx),
             Line::Blank => div().h(ROW_HEIGHT).into_any_element(),
@@ -433,6 +436,10 @@ impl FileList {
         let text = RowText::of(frame, entry);
         let mut read = self.read_row(&row, cx);
         let name_cell = self.name_cell(&row, &mut read, cx);
+        let name_cell = match frame.across {
+            None => name_cell,
+            Some(across) => across.named(name_cell),
+        };
 
         // The row's highlight: a rounded fill inside the line (hover, selection, the folder files will drop into),
         // holding the cells. The line around it is what is clicked, named and measured.
@@ -445,6 +452,7 @@ impl FileList {
             .px(px(5.))
             .gap(space(3.))
             .rounded(theme::size::RADIUS_ROW)
+            .cut_as(theme::Cornered::Rows, cx)
             .border_1()
             .border_color(hsla(0., 0., 0., 0.))
             .text_size(theme::size::SM)
@@ -464,7 +472,13 @@ impl FileList {
                 cx,
             ))
             .child(name_cell);
-        let fill = track_cells(fill, &row, &read, &text, cx);
+        let fill = match frame.across {
+            None => track_cells(fill, &row, &read, &text, cx),
+            Some(across) => {
+                let strip = across.strip(("file-row-columns", i));
+                fill.child(across.window(track_cells(strip, &row, &read, &text, cx)))
+            }
+        };
         let fill = Self::lego_badge(fill, &row, cx);
         let fill = row_state(fill, &row, cx);
         let fill =
@@ -484,13 +498,13 @@ impl FileList {
                 fill.into_any_element()
             };
 
-        let line = Self::row_line(&row, &read, &text, fill);
+        let line = Self::row_line(&row, &read, &text, fill, cx);
         Self::row_handlers(line, &row, cx).test_support().into_any_element()
     }
 
     /// The line a row is: named for a screen reader, dimmed when hidden, cut or being dragged, and holding the row's
     /// fill.
-    fn row_line(row: &RowCtx, read: &RowRead, text: &RowText, fill: AnyElement) -> Stateful<Div> {
+    fn row_line(row: &RowCtx, read: &RowRead, text: &RowText, fill: AnyElement, cx: &App) -> Stateful<Div> {
         let RowCtx {
             frame,
             entry,
@@ -507,7 +521,7 @@ impl FileList {
         let mut line = div()
             .id(("file-row", i))
             .role(Role::ListBoxOption)
-            .aria_label(entry.name.clone())
+            .aria_label(shown_name(entry, cx).to_owned())
             .when(frame.a11y_active, |line| {
                 line.aria_description(described(row, read, text))
             })
@@ -640,10 +654,11 @@ impl FileList {
         name_cell = if let Some(rename) = self.rename.as_ref().filter(|_| renaming) {
             name_cell.child(mark).child(Self::rename_input(rename, cx))
         } else {
-            let (name, tip) = name_line(entry.name.clone().into(), move |cx, away| {
-                let rows = &list.read(cx).frame.rows;
-                Some(rows.get(i.checked_add_signed(away)?)?.name.as_str())
-            });
+            let (name, tip) = name_line(
+                entry,
+                move |cx, away| list.read(cx).frame.rows.get(i.checked_add_signed(away)?),
+                cx,
+            );
             let name = name
                 .when_some(theme::name_tone(kind_of(entry), cx), Styled::text_color)
                 .when(row.alone(), |name| NameClick::on(&self.name_click, &entry.path, name));
@@ -932,6 +947,9 @@ fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &Row
     let RowCtx { frame, entry, i, t, .. } = *row;
     let (media, marked) = (&read.media, read.marked.as_ref());
     let mut added = frame.added.iter().zip(&read.added);
+    // The family that was chosen for sizes, dates and counts, where one was.
+    let numbers = theme::number_font(cx);
+    let numbers = numbers.as_ref();
     for track in &frame.tracks {
         fill = match *track {
             Track::Name => fill,
@@ -971,18 +989,21 @@ fn track_cells(mut fill: Stateful<Div>, row: &RowCtx, read: &RowRead, text: &Row
                     text.date_text.clone(),
                     (entry.modified, frame.source.recycled()),
                     text.hot,
+                    numbers,
                     t,
                 ),
                 ColumnId::Type => said_cell(("file-list-type", i), width, type_label(entry), t),
                 // What photos, videos and songs say about themselves, empty until read.
-                ColumnId::Taken => taken_cell(i, width, media, t),
-                ColumnId::Dimensions => text_cell(width, media.dimensions.clone(), false, t),
-                ColumnId::Duration => text_cell(width, media.duration.clone(), true, t),
-                ColumnId::FrameRate => text_cell(width, media.frame_rate.clone(), true, t),
+                ColumnId::Taken => taken_cell(i, width, media, numbers, t),
+                ColumnId::Dimensions => number_cell(width, media.dimensions.clone(), false, numbers, t),
+                ColumnId::Width => number_cell(width, media.width.clone(), true, numbers, t),
+                ColumnId::Height => number_cell(width, media.height.clone(), true, numbers, t),
+                ColumnId::Duration => number_cell(width, media.duration.clone(), true, numbers, t),
+                ColumnId::FrameRate => number_cell(width, media.frame_rate.clone(), true, numbers, t),
                 ColumnId::Artist => said_cell(("file-list-artist", i), width, media.artist.clone(), t),
                 ColumnId::Album => said_cell(("file-list-album", i), width, media.album.clone(), t),
-                ColumnId::Size => size_cell(width, text.size_text.clone(), text.percent, t),
-                ColumnId::OnDisk => size_cell(width, text.on_disk_text.clone(), 0, t),
+                ColumnId::Size => size_cell(width, text.size_text.clone(), text.percent, numbers, t),
+                ColumnId::OnDisk => size_cell(width, text.on_disk_text.clone(), 0, numbers, t),
                 // The marks', drawn only for an item whose marks are read and not empty.
                 ColumnId::Label => label_cell(i, width, marked, t, cx),
                 // `box_px` is 1.25 rem: the text size's rem, for the chips' estimated widths.
@@ -1032,6 +1053,7 @@ fn row_state(fill: Stateful<Div>, row: &RowCtx, cx: &App) -> Stateful<Div> {
             .when_some(card.filter(|_| eases), Styled::bg)
             .hover(move |style| style.bg(over))
             .children(mark.line.map(|line| edge_line(line, LineAt::Start)))
+            .children(mark.trim(theme::size::RADIUS_ROW.now(), cx))
     } else {
         let over = t.accent;
         let ground = match frame.apart {

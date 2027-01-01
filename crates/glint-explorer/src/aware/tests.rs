@@ -5,7 +5,7 @@ use super::model::{Cache, INSIDE_FRESH, MOST_KEPT, OPENS_WITH_FRESH, Roots};
 use super::pulse::{Pulses, buckets};
 use super::*;
 use crate::explorer::fake::{FakeDisk, file, folder};
-use crate::explorer::{ClipboardMode, Drive, Explorer, NavOptions};
+use crate::explorer::{ClipboardMode, Drive, DriveKind, Explorer, NavOptions};
 use crate::testing;
 use glint_model::aware::{Algo, Origin, Part, Sums, Verdict, copied_hash, verdict};
 use glint_model::entries::attr;
@@ -252,6 +252,28 @@ fn identical_copies_are_looked_for_only_when_one_item_is_looked_at(cx: &mut Test
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[2].wants.len(), 1);
     assert!(calls[2].wants[0].has(Kind::Twins), "a single file gets its twins");
+}
+
+/// Issue #187: when a file was made is read only for a status bar that says it, and of what is selected as that is chosen.
+#[gpui_kit::test]
+fn when_an_item_was_made_is_asked_only_once_the_dates_are_chosen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Fake::new();
+    let world = world(cx, &fake, &folders_disk(), "C:\\x");
+    select(cx, &world, &["C:\\x\\a.bin"]);
+    let asks_of = |call: usize| -> Vec<(String, bool)> {
+        let calls = fake.calls.borrow();
+        let wants = calls[call].wants.iter().map(|want| want.has(Kind::Created));
+        calls[call].paths.iter().cloned().zip(wants).collect()
+    };
+    assert_eq!(asks_of(0), [("C:\\x\\a.bin".to_owned(), false)]);
+    cx.update(|cx| crate::state::update(cx, |settings| settings.status.dates = true));
+    cx.run_until_parked();
+    assert_eq!(fake.asked(), 2);
+    assert_eq!(asks_of(1), [("C:\\x\\a.bin".to_owned(), true)]);
+    // Several have no dates to say.
+    select(cx, &world, &["C:\\x\\one", "C:\\x\\two"]);
+    assert!(asks_of(2).iter().all(|(_, is_asked)| !is_asked));
 }
 
 #[gpui_kit::test]

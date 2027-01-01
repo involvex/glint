@@ -7,6 +7,7 @@ mod on_disk;
 
 use crate::AppState;
 use crate::archive::Failure;
+use crate::everything;
 use crate::fsx::{ms_since, wants_on_disk};
 use crate::host::State;
 use crate::host::async_runtime::{JoinError, spawn_blocking};
@@ -68,7 +69,7 @@ pub struct FolderSizes {
     pub on_disk: Option<SizesOnDisk>,
     /// How long the measuring took, in milliseconds.
     pub elapsed: f64,
-    /// "index", "pdu" or "Glint", or the archive's format ("zip", "7z") for a folder in one.
+    /// "Everything", "index", "pdu" or "Glint", or the archive's format ("zip", "7z") for a folder in one.
     pub engine: &'static str,
 }
 
@@ -122,9 +123,15 @@ pub fn worker() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next()?;
     let tree = if mode == WORKER_ARG {
-        worker_args(args).map(|(max_depth, min_ratio, paths)| measure_tree(paths, max_depth, min_ratio))
+        worker_args(args).map(|(max_depth, min_ratio, paths)| {
+            spare_hard_disks(&paths);
+            measure_tree(paths, max_depth, min_ratio)
+        })
     } else if mode == DISK_WORKER_ARG {
-        disk_worker_args(args).map(|(wanted, path)| on_disk::measure(&path, wanted))
+        disk_worker_args(args).map(|(wanted, path)| {
+            spare_hard_disks(std::slice::from_ref(&path));
+            on_disk::measure(&path, wanted)
+        })
     } else {
         return None;
     };
@@ -172,6 +179,23 @@ fn disk_worker_args(mut args: impl Iterator<Item = OsString>) -> Option<(Wanted,
     }
     let path = args.next()?;
     args.next().is_none().then(|| (wanted, path.into()))
+}
+
+/// Has this process read with one thread where something of `paths` is on a hard disk, as pdu's command line does. Several
+/// would send the disk back and forth between folders, which takes longer and leaves it to nobody else.
+fn spare_hard_disks(paths: &[PathBuf]) {
+    // A folder on a network and most drives on USB can't tell. They are read as an SSD is.
+    let seeks = |root: &Path| glint_win::volumes::seeks(root).unwrap_or(false);
+    if any_drive(paths, seeks) {
+        // It fails only where the threads were made already, and nothing ran before.
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(1).build_global();
+    }
+}
+
+/// Whether `is` holds of the drive that any of `paths` is on.
+fn any_drive(paths: &[PathBuf], is: impl Fn(&Path) -> bool) -> bool {
+    let mut roots = paths.iter().filter_map(|path| path.ancestors().last());
+    roots.any(is)
 }
 
 /// What pdu's command line does with these options, as its `app/sub.rs` does it: each path's tree built in
@@ -389,10 +413,23 @@ pub async fn folder_sizes(
     }
     let asked = path.clone();
     let on_disk = wants_on_disk();
-    let indexed = spawn_blocking(move || index_sizes(&asked, on_disk)).await?;
+    let indexed = spawn_blocking(move || {
+        // Everything doesn't say what is taken up on the disk.
+        let known = if on_disk { None } else { everything::sizes_of(&asked) };
+        let known = known.map(|known| Found {
+            total: known.total,
+            sizes: known.folders,
+            on_disk: None,
+        });
+        known
+            .map(|found| (found, "Everything"))
+            .or_else(|| index_sizes(&asked, on_disk).map(|found| (found, "index")))
+    })
+    .await?;
     // A service from before sizes on the disk leaves them to the worker, once it isn't the index alone that is asked.
-    let is_enough = |found: &Found| !on_disk || found.on_disk.is_some() || index_only == Some(true);
-    if let Some(Found { total, sizes, on_disk }) = indexed.filter(is_enough) {
+    let is_enough = |(found, _): &(Found, &str)| !on_disk || found.on_disk.is_some() || index_only == Some(true);
+    if let Some((found, engine)) = indexed.filter(is_enough) {
+        let Found { total, sizes, on_disk } = found;
         // A run still going in this tab is for a folder no longer wanted.
         slot.kill();
         return Ok(FolderSizes {
@@ -401,7 +438,7 @@ pub async fn folder_sizes(
             sizes,
             on_disk,
             elapsed: ms_since(started),
-            engine: "index",
+            engine,
         });
     }
     if index_only == Some(true) {
@@ -558,6 +595,14 @@ mod tests {
         let gone = measure_tree(vec![dir.join("gone")], 2, 0.0);
         assert_eq!((gone.size, gone.children.len()), (0, 0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_folder_on_a_hard_disk_is_enough_for_it_to_be_spared() {
+        let is_disk = |root: &Path| root == Path::new(r"D:\");
+        let is_spared = |paths: &[&str]| any_drive(&Vec::from_iter(paths.iter().map(PathBuf::from)), is_disk);
+        assert!(is_spared(&[r"C:\Users", r"D:\Films\2024"]) && is_spared(&[r"D:\"]));
+        assert!(!is_spared(&[r"C:\Users"]) && !is_spared(&[r"\\server\share\D"]) && !is_spared(&[]));
     }
 
     #[test]

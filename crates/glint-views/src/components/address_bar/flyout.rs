@@ -323,7 +323,7 @@ impl AddressBar {
         let drive = explorer::drive_at(&self.seen.drives, &Location::from_path(here.ancestors().last()?))?;
         let rest = here.strip_prefix(marked).ok()?;
         // Among the drives themselves, each is asked by its own kind.
-        let is_near = at == At::Roots || drive.kind == explorer::DriveKind::Fixed;
+        let is_near = at == At::Roots || drive.kind.is_hard_disk();
         (is_near && !rest.as_os_str().is_empty()).then(|| rest.to_path_buf())
     }
 
@@ -343,7 +343,11 @@ impl AddressBar {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| matches!(item.look, Look::Folder | Look::Drive(explorer::DriveKind::Fixed)))
+            .filter(|(_, item)| match item.look {
+                Look::Folder => true,
+                Look::Drive(kind) => kind.is_hard_disk(),
+                _ => false,
+            })
             .filter_map(|(index, item)| match &item.location {
                 Location::Disk(folder) if !item.location.same(marked) => Some((index, folder.join(&rest))),
                 _ => None,
@@ -570,15 +574,7 @@ impl AddressBar {
                         this.peek.update(cx, PeekHost::hide);
                         this.open_flyout(at, Items::Of(folder.clone()), active_child.clone(), window, cx);
                     }))
-                    // It points along the path: right in English, left in Arabic.
-                    .child(
-                        icon(if i18n::is_rtl() {
-                            IconName::ChevronLeft
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size_3p5(),
-                    ),
+                    .child(super::between_folders(space(3.5), None, cx)),
             )
             .children(menu)
     }

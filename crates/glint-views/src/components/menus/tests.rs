@@ -246,11 +246,24 @@ fn a_folder_can_be_pasted_into_pinned_opened_beside_and_in_a_terminal() {
             "Quick Look",
             "Open in new window",
             "Show in File Explorer",
+            "Marks>",
+            "Folder icon…",
             "Search here",
             "Disk usage",
             "Inspect & check>",
         ],
     );
+    let icon = |menu: &[Node]| find(menu, "Folder icon…").map(|row| row.run.clone());
+    let asked = MenuEvent::FolderIcon {
+        folder: docs.path.clone(),
+    };
+    assert_eq!(icon(&menu), Some(Run::Ask(asked)));
+    // There is one to a dialog, and a file has none.
+    assert_eq!(
+        icon(&item_menu(&[docs.clone(), folder("C:\\x", "other")], &ctx())),
+        None
+    );
+    assert_eq!(icon(&item_menu(&[text("alpha.txt")], &ctx())), None);
     let folder = Location::from_path("C:\\x\\docs");
     assert_eq!(
         find(&menu, "Disk usage").map(|e| e.run.clone()),
@@ -1897,7 +1910,7 @@ impl Ui {
     }
 
     /// A right-click on the empty part of the folder shown, with Shift held or not.
-    fn ask_on_background(&mut self, at: Point<Pixels>, shift: bool) {
+    pub(super) fn ask_on_background(&mut self, at: Point<Pixels>, shift: bool) {
         let menus = self.menus.clone();
         self.visual.update(|window, cx| {
             menus.update(cx, |m, cx| m.open_background_menu(0, Some(at), shift, window, cx));
@@ -2384,42 +2397,6 @@ fn the_folder_shown_dispatches_new_folder_and_select_all_and_tells_the_window_th
             MenuEvent::Cleanup { folder: "C:\\x".into() },
         ]
     );
-}
-
-#[gpui_kit::test]
-fn shift_right_click_shows_windows_own_menu_alone_at_once(cx: &mut TestAppContext) {
-    let _guard = testing::lock();
-    let disk = disk();
-    let mut ui = open(cx, &disk, "C:\\x");
-    ui.select(&[ALPHA]);
-    ui.open_menu(Some(ALPHA), Some(at(210., 40.)), true);
-    assert!(!ui.is_open(), "no menu of ours");
-    let calls = |ui: &mut Ui| ui.menus.read_with(&ui.visual, |m, _| m.shell_calls.take());
-    let alpha = Subject::chosen([PathBuf::from(ALPHA)].into());
-    assert_eq!(calls(&mut ui), [(alpha, at(210., 40.))]);
-    // A zip on disk is an ordinary file for Windows.
-    ui.select(&["C:\\x\\pack.zip"]);
-    ui.open_menu(Some("C:\\x\\pack.zip"), Some(at(10., 10.)), true);
-    assert!(!ui.is_open());
-    assert_eq!(calls(&mut ui).len(), 1);
-    // On empty space it is the folder's own: the grid keeps what is chosen, and in the list nothing is.
-    let space = Subject::space(PathBuf::from("C:\\x"));
-    ui.ask_on_background(at(20., 30.), true);
-    assert!(!ui.is_open());
-    assert_eq!(calls(&mut ui), [(space.clone(), at(20., 30.))]);
-    ui.select(&[]);
-    ui.open_menu(None, Some(at(30., 30.)), true);
-    assert!(!ui.is_open());
-    assert_eq!(calls(&mut ui), [(space, at(30., 30.))]);
-    // In an archive Windows has none, and Glint's opens.
-    disk.archive_folder("C:\\x\\pack.zip", "C:\\x\\pack.zip", vec![]);
-    ui.explorer.clone().update(&mut ui.visual, |e, cx| {
-        e.navigate(Location::parse("C:\\x\\pack.zip"), NavOptions::default(), cx);
-    });
-    ui.frame();
-    ui.ask_on_background(at(20., 30.), true);
-    assert_eq!(calls(&mut ui), []);
-    assert!(ui.is_open());
 }
 
 #[gpui_kit::test]

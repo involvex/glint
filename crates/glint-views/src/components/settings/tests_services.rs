@@ -2,16 +2,19 @@
 //! switches.
 
 use super::backend::{IndexState, Origin, Volume};
+use super::everything::{EverythingCard, hint};
 use super::instant::{describe_volume, state_hint};
 use super::tests::*;
 use super::*;
 use crate::components::status_bar::index::{self, Index, IndexError, IndexModel};
 use crate::core_bridge::CallError;
 use crate::{plugins, testing};
+use glint_core::everything::{Failure, Info, State};
 use glint_core::index::VolumeState;
 use glint_core::tools::ENGINE;
-use gpui_kit::TestAppContext;
+use glint_core::verbs::Entries;
 use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{TestAppContext, VisualTestContext};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -266,23 +269,62 @@ fn file_explorer_switches_change_together(cx: &mut TestAppContext) {
     reveal(&mut visual, &view, "settings-switch-file-explorer-menu");
     click(&mut visual, "settings-switch-file-explorer-menu");
     settle(&mut visual, |_| {
-        fake.calls()
-            .contains(&"set_explorer_integration true false Some(false)".to_string())
+        fake.calls().contains(&"set_explorer_integration [menu]".to_string())
     });
     // "By default" turns the menu on with it.
     reveal(&mut visual, &view, "settings-switch-file-explorer-default");
     click(&mut visual, "settings-switch-file-explorer-default");
     settle(&mut visual, |_| {
         fake.calls()
-            .contains(&"set_explorer_integration true true Some(false)".to_string())
+            .contains(&"set_explorer_integration [menu default]".to_string())
     });
     // The menu's row says that the others go off with it, and they do. No switch moves away from under the pointer.
     let flags = |visual: &mut VisualTestContext| view.read_with(visual, |view, cx| view.integration.read(cx).flags());
-    settle(&mut visual, |visual| flags(visual) == (true, true, true, false));
+    let with_default = Entries {
+        menu: true,
+        by_default: true,
+        ..Entries::default()
+    };
+    settle(&mut visual, |visual| flags(visual) == (true, with_default));
+    // What programs open is asked for by itself, and goes off with the default.
+    reveal(&mut visual, &view, "settings-switch-file-explorer-open");
+    click(&mut visual, "settings-switch-file-explorer-open");
+    settle(&mut visual, |visual| {
+        flags(visual)
+            == (
+                true,
+                Entries {
+                    open: true,
+                    ..with_default
+                },
+            )
+    });
+    click(&mut visual, "settings-switch-file-explorer-default");
+    settle(&mut visual, |visual| {
+        flags(visual)
+            == (
+                true,
+                Entries {
+                    by_default: false,
+                    ..with_default
+                },
+            )
+    });
+    click(&mut visual, "settings-switch-file-explorer-open");
+    settle(&mut visual, |visual| {
+        flags(visual)
+            == (
+                true,
+                Entries {
+                    open: true,
+                    ..with_default
+                },
+            )
+    });
     assert_hint_says(&mut visual, "settings-row-file-explorer-menu", "go off with it");
     let by_default = testing::by_id(&mut visual, "settings-switch-file-explorer-default").bounds();
     click(&mut visual, "settings-switch-file-explorer-menu");
-    settle(&mut visual, |visual| flags(visual) == (true, false, false, false));
+    settle(&mut visual, |visual| flags(visual) == (true, Entries::default()));
     let now = testing::by_id(&mut visual, "settings-switch-file-explorer-default").bounds();
     assert_eq!(now, by_default);
 }
@@ -312,15 +354,14 @@ fn one_switch_makes_glint_the_main_explorer_and_gives_the_place_back(cx: &mut Te
     click(&mut visual, "settings-switch-main-explorer");
     settle(&mut visual, |_| {
         fake.calls()
-            .contains(&"set_explorer_integration true true Some(true)".to_string())
+            .contains(&"set_explorer_integration [menu default win+e]".to_string())
     });
     settle(&mut visual, is_main);
     let now = settings(&mut visual);
     assert!(now.file_dialogs.on && now.startup.keep_in_tray && now.startup.start_with_windows);
     click(&mut visual, "settings-switch-main-explorer");
     settle(&mut visual, |_| {
-        fake.calls()
-            .contains(&"set_explorer_integration true false Some(false)".to_string())
+        fake.calls().contains(&"set_explorer_integration [menu]".to_string())
     });
     settle(&mut visual, |visual| !is_main(visual));
     let now = settings(&mut visual);
@@ -381,6 +422,71 @@ fn the_icons_settings_draws_are_in_the_embedded_assets(_cx: &mut TestAppContext)
     ] {
         let path = name.path();
         assert!(matches!(AllAssets.load(&path), Ok(Some(_))), "{path} is not embedded");
+    }
+}
+
+/// An Everything as it is once it has read its index.
+fn everything() -> Info {
+    Info {
+        state: State::Ready,
+        version: Some("1.5.0.1423".into()),
+        program: Some(r"C:\Everything\Everything.exe".into()),
+        drives: vec!["C:".into(), "D:".into()],
+        knows_sizes: true,
+    }
+}
+
+#[gpui_kit::test]
+fn everything_is_offered_while_one_runs_and_stays_once_it_was_chosen(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    go_to(&mut visual, "instant-search");
+    assert!(!has(&mut visual, "Search with Everything"), "there is none");
+    *lock(&fake.everything) = everything;
+    visual.update(|window, _| window.activate_window());
+    let card = visual.update(|_, cx| view.read(cx).everything.clone());
+    settle(&mut visual, |cx| cx.update(|_, cx| card.read(cx).is_offered(cx)));
+    let line = |visual: &mut VisualTestContext| {
+        frame(visual);
+        testing::by_id(visual, "settings-switch-ask-everything")
+            .label()
+            .map(str::to_owned)
+    };
+    assert_eq!(line(&mut visual).as_deref(), Some("Search with Everything"));
+    assert!(!settings(&mut visual).instant.everything, "off at first");
+    click(&mut visual, "settings-switch-ask-everything");
+    assert!(settings(&mut visual).instant.everything);
+    // It is closed, and the switch is still there to turn it off.
+    *lock(&fake.everything) = Info::default;
+    visual.update(|_, cx| card.update(cx, EverythingCard::refresh));
+    visual.run_until_parked();
+    assert!(has(&mut visual, "Search with Everything"));
+    click(&mut visual, "settings-switch-ask-everything");
+    assert!(!has(&mut visual, "Search with Everything"));
+}
+
+#[test]
+fn the_line_under_everything_says_where_names_and_sizes_come_from() {
+    let said = |info: &Info, is_on| hint(info, is_on).to_string();
+    let mut info = everything();
+    assert!(said(&info, false).contains("1.5.0.1423 is running"));
+    assert_eq!(
+        said(&info, true),
+        "Names and folder sizes on C:, D: come from Everything 1.5.0.1423"
+    );
+    info.knows_sizes = false;
+    assert!(said(&info, true).starts_with("Names on C:, D: come from Everything 1.5.0.1423."));
+    info.drives.clear();
+    assert!(said(&info, true).contains("knows none"));
+    for (state, words) in [
+        (State::Away, "isn't running"),
+        (State::TooOld, "is older"),
+        (State::Reading, "still reads its index"),
+        (State::Failed(Failure::Silent), "can't be asked: it doesn't answer."),
+    ] {
+        info.state = state;
+        assert!(said(&info, true).contains(words), "{info:?}");
     }
 }
 

@@ -38,6 +38,8 @@ enum Asked {
 #[derive(Clone, Default)]
 struct Played {
     asked: Arc<Mutex<Vec<Asked>>>,
+    /// Whether it was last to have what Shift adds, without Shift.
+    extended: Arc<AtomicBool>,
     /// Where it was last to be shown.
     place: Arc<Mutex<Option<Place>>>,
     heard: Arc<Mutex<Option<Channel<Said>>>>,
@@ -126,8 +128,9 @@ fn rig_on(cx: &mut TestAppContext, disk: &FakeDisk) -> Rig {
     let menus = ui.menus.clone();
     ui.visual.update(|_, cx| {
         menus.update(cx, |host, _| {
-            host.sources.windows_menu = Arc::new(move |subject, heard, _| {
+            host.sources.windows_menu = Arc::new(move |subject, extended, heard, _| {
                 played.note(Asked::Read(subject));
+                played.extended.store(extended, Ordering::Relaxed);
                 *played.heard.lock().unwrap() = Some(heard);
                 Some(Box::new(Held(played.clone())))
             });
@@ -212,6 +215,16 @@ impl Rig {
         self.ui
             .visual
             .update(|window, _| window.find_by_label(MORE).description() == Some(crate::t!("Loading…").as_ref()))
+    }
+
+    /// Whether the row or button `label` is painted as one that the pointer is on.
+    fn lights_up(&mut self, label: &str) -> bool {
+        let row = self.row(label);
+        self.ui.visual.update(|window, _| {
+            let row = row.scale(window.scale_factor());
+            let mut painted = window.painted_quads().into_iter();
+            painted.any(|quad| quad.bounds == row && !quad.background.is_transparent())
+        })
     }
 
     fn notices(&mut self) -> usize {
@@ -333,6 +346,35 @@ fn on_its_way_across_other_rows_the_pointer_keeps_it_open(cx: &mut TestAppContex
     rig.point(point(row.right() - px(20.), row.center().y));
     rig.wait(GRACE * 2);
     assert_eq!(rig.windows.asked(), [Asked::Hide]);
+}
+
+#[gpui_kit::test]
+fn a_press_in_a_submenu_over_the_menu_isnt_heard_by_the_row_under_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, &[ALPHA]);
+    rig.up();
+    rig.windows.pointer.store(true, Ordering::Relaxed);
+    rig.leave();
+    // The press takes the front from the window for a moment, and GPUI looks where the pointer is: on a row, on one that
+    // opens a flyout, on a button.
+    for under in ["Quick Look", "Compress to", "Cut"] {
+        rig.rest_on(under);
+        rig.wait(OPEN_AFTER.max(GRACE) * 2);
+        assert_eq!(rig.windows.asked(), [], "the button is still down over {under}");
+        assert_eq!(rig.expanded(), Some(true));
+        assert_eq!(rig.ui.selected().as_deref(), Some(MORE));
+        assert!(!rig.lights_up(under), "{under}");
+    }
+    // From Windows' menu onto the one that GPUI took it to be on all along.
+    rig.windows.pointer.store(false, Ordering::Relaxed);
+    rig.rest_on("Cut");
+    assert_eq!(rig.windows.asked(), [Asked::Hide]);
+    assert_eq!(rig.ui.selected().as_deref(), Some("Cut"));
+    rig.wait(OPEN_AFTER);
+    assert!(rig.lights_up("Cut"));
+    rig.rest_on("Quick Look");
+    rig.wait(OPEN_AFTER);
+    assert!(rig.lights_up("Quick Look") && !rig.lights_up("Cut"));
 }
 
 #[gpui_kit::test]
@@ -563,10 +605,30 @@ fn a_command_that_fails_is_said_after_the_menus_are_gone(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn it_has_what_shift_adds_once_that_is_always_wanted(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, &[ALPHA]);
+    for extended in [false, true] {
+        rig.ui
+            .visual
+            .update(|_, cx| crate::state::update(cx, |s| s.right_click.extended = extended));
+        rig.open_on(&[ALPHA]);
+        rig.up();
+        assert_eq!(rig.windows.extended.load(Ordering::Relaxed), extended);
+        rig.ui.press("escape");
+    }
+}
+
+#[gpui_kit::test]
 fn typing_closes_it_and_the_row_found_shows_it_alone(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let mut rig = rig(cx, &[ALPHA]);
     rig.up();
+    let alone = alone_fake::Played::new();
+    let (menus, played) = (rig.ui.menus.clone(), Arc::new(alone.clone()));
+    rig.ui
+        .visual
+        .update(|_, cx| menus.update(cx, |host, _| host.sources.alone = played));
     for letter in ["m", "o", "r", "e", " ", "o"] {
         rig.ui.press(letter);
     }
@@ -574,11 +636,14 @@ fn typing_closes_it_and_the_row_found_shows_it_alone(cx: &mut TestAppContext) {
     assert_eq!(rig.ui.selected().as_deref(), Some(MORE));
     rig.ui.press("enter");
     assert!(!rig.ui.is_open());
-    let shown = rig
-        .ui
-        .menus
-        .read_with(&rig.ui.visual, |host, _| host.shell_calls.borrow().clone());
-    assert_eq!(shown, [(of_alpha(), at(100., 10.))]);
+    let opening = glint_core::shellmenu::Opening {
+        x: 100.,
+        y: 10.,
+        extended: false,
+        last: None,
+    };
+    let asked = [alone_fake::Asked::Find(of_alpha()), alone_fake::Asked::Show(opening)];
+    assert_eq!(alone.asked(), asked);
 }
 
 #[gpui_kit::test]
@@ -595,4 +660,37 @@ fn in_arabic_it_opens_to_the_left_by_the_arrow_to_the_left(cx: &mut TestAppConte
     ));
     assert!(rig.windows.place().right_to_left);
     testing::set_rtl(false);
+}
+
+#[gpui_kit::test]
+fn beside_a_menu_in_a_window_of_its_own_it_takes_the_front_for_a_moment(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig_on(cx, &disk());
+    rig.ui.visual.update(|_, cx| {
+        crate::state::update(cx, |s| s.right_click.past_window = true);
+        sheet::prepare(cx);
+    });
+    rig.open_on(&[ALPHA]);
+    rig.ui.frame();
+    let view = rig.ui.view();
+    let row = view.read_with(&rig.ui.visual, |view, _| {
+        let hangs = |node: &Node| matches!(node, Node::Item(entry) if entry.label == MORE);
+        view.nodes().iter().position(hangs).expect(MORE)
+    });
+    view.update(&mut rig.ui.visual, |view, cx| view.open_windows(0, row, false, cx));
+    rig.says(Said::Read);
+    assert!(view.read_with(&rig.ui.visual, |view, _| view.has_windows_menu()));
+
+    // A press in Windows' menu, and the front is back.
+    rig.ui.visual.deactivate_window();
+    rig.ui.visual.update(|window, _| window.activate_window());
+    rig.wait(Duration::from_millis(150));
+    assert!(rig.ui.is_open());
+    // Another program comes to the front, for which Windows' menu closes.
+    rig.ui.visual.deactivate_window();
+    rig.wait(Duration::from_millis(150));
+    assert!(rig.ui.is_open(), "it may still be a press");
+    rig.says(Said::Closed);
+    rig.wait(Duration::from_millis(150));
+    assert!(!rig.ui.is_open());
 }

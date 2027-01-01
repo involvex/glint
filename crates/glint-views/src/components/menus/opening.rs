@@ -1,14 +1,11 @@
 //! How the host opens each kind of menu: for the items, a folder's background, a folder and the windows.
 
-use super::windows::own_run;
 use super::{Awaited, FolderHead, LOOK_FIRST, MenuHost, Shown, Waiting, editor_name, folder_entry};
 use super::{Connection, FolderCtx, FolderView, ItemCtx, SidebarSeat, folder_menu, on_disk, shell_menu_fits};
 use super::{custom, folder};
 use crate::components::disk_usage;
-use crate::components::preview::Cover;
 use crate::components::this_pc::is_ejectable;
-use crate::core_bridge::{self, main_window};
-use crate::explorer::{drive_name, same_item, try_explorer};
+use crate::explorer::{Tab, eject_name, same_item, try_explorer};
 use crate::kit::prelude::*;
 use crate::{aware, persistence, plugins, state, t};
 use glint_core::shellmenu::Subject;
@@ -21,11 +18,71 @@ impl MenuHost {
     /// Where a menu asked for with no point goes: the middle of the window, a third of the way down.
     // The file list and grid pass the focused row's place as `at` for the keyboard's menu; this fallback is for
     // a window with no list.
-    fn anchor(at: Option<Point<Pixels>>, window: &Window) -> Point<Pixels> {
+    pub(super) fn anchor(at: Option<Point<Pixels>>, window: &Window) -> Point<Pixels> {
         at.unwrap_or_else(|| {
             let size = window.viewport_size();
             point(size.width * 0.5, size.height / 3.)
         })
+    }
+
+    /// Opens the menu of `what` that a right-click asks for: Glint's, or Windows' own with Shift held, as in File Explorer. Once
+    /// that was chosen in Settings (`RightClickSettings::windows_first`) it is the other way round. Where Windows has no
+    /// menu, it is Glint's.
+    fn open_asked(
+        &mut self,
+        pane: usize,
+        what: Awaited,
+        at: Point<Pixels>,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let windows_first = state::settings(cx).right_click.windows_first;
+        let subject = (shift != windows_first).then(|| Self::subject_of(pane, &what, cx));
+        match subject.flatten() {
+            Some(subject) => {
+                let instead = windows_first.then_some(what);
+                self.show_windows_menu(pane, subject, instead, at, window, cx);
+            }
+            None => self.open_own(pane, what, at, window, cx),
+        }
+    }
+
+    /// What Windows' own menu would be for in place of Glint's of `what`. None where it has none.
+    fn subject_of(pane: usize, what: &Awaited, cx: &App) -> Option<Subject> {
+        match what {
+            Awaited::Items(chosen) => {
+                shell_menu_fits(chosen).then(|| Subject::chosen(chosen.iter().map(|e| e.path.clone()).collect()))
+            }
+            Awaited::Folder(_) => folder::space_shown(try_explorer(cx)?.read(cx).pane_tab(pane)?),
+            Awaited::Place(place, _) => folder::subject_of_place(place),
+        }
+    }
+
+    /// Opens Glint's own menu of `what`.
+    pub(super) fn open_own(
+        &mut self,
+        pane: usize,
+        what: Awaited,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &what {
+            Awaited::Items(chosen) => {
+                // What the menu says from what is found out and isn't known yet is asked for at once ([`Self::look`]),
+                // and the menu waits up to [`LOOK_FIRST`] for it. It opens the moment every item's answers are in, or when
+                // the run that looks for them has ended. What is suggested is decided once, when the menu opens. A
+                // selection bigger than [`aware::MOST_TO_LOOK_AT`] isn't probed, so its menu opens at once.
+                let aware = aware::try_shared(cx).filter(|_| chosen.len() <= aware::MOST_TO_LOOK_AT);
+                if let Some(aware) = &aware {
+                    aware.update(cx, |aware, cx| Self::look(aware, chosen, cx));
+                }
+                self.open_once_known(pane, what, at, aware.as_ref(), window, cx);
+            }
+            Awaited::Folder(_) => self.open_background(pane, at, window, cx),
+            Awaited::Place(..) => self.open_once_known(pane, what, at, None, window, cx),
+        }
     }
 
     /// The right-click on a row or on the empty part of the list or grid, or the menu key or Shift+F10 (from
@@ -33,8 +90,8 @@ impl MenuHost {
     ///
     /// `target` is the item pressed (selected already) or the one the keyboard is on; `at` is the pointer, or None
     /// for the keyboard. What is selected gets its menu (the item pressed alone when it isn't part of the
-    /// selection); with nothing selected the folder's own menu shows. `shift` is Shift+right-click: Windows' own
-    /// menu at once, as in File Explorer, when it has these items or this folder.
+    /// selection); with nothing selected the folder's own menu shows. `shift` is Shift+right-click, which asks for the
+    /// other menu: Windows' own, or Glint's where Windows' comes first.
     pub fn open_list_menu(
         &mut self,
         pane: usize,
@@ -46,23 +103,7 @@ impl MenuHost {
     ) {
         let at = Self::anchor(at, window);
         let chosen = Self::chosen(pane, target, cx);
-        if chosen.is_empty() {
-            return self.open_background_menu(pane, Some(at), shift, window, cx);
-        }
-        // Shift+right-click: Windows' own menu at once.
-        if shift && shell_menu_fits(&chosen) {
-            let items = Subject::chosen(chosen.iter().map(|e| e.path.clone()).collect());
-            return self.show_windows_menu(items, at, window, cx);
-        }
-        // What the menu says from what is found out and isn't known yet is asked for at once ([`Self::look`]),
-        // and the menu waits up to [`LOOK_FIRST`] for it. It opens the moment every item's answers are in, or when
-        // the run that looks for them has ended. What is suggested is decided once, when the menu opens. A
-        // selection bigger than [`aware::MOST_TO_LOOK_AT`] isn't probed, so its menu opens at once.
-        let aware = aware::try_shared(cx).filter(|_| chosen.len() <= aware::MOST_TO_LOOK_AT);
-        if let Some(aware) = &aware {
-            aware.update(cx, |aware, cx| Self::look(aware, &chosen, cx));
-        }
-        self.open_once_known(pane, Awaited::Items(chosen), at, aware.as_ref(), window, cx);
+        self.open_entries_menu(pane, chosen, at, shift, window, cx);
     }
 
     /// Opens the menu of `what` once all is known that it says, at once if it is already, and after [`LOOK_FIRST`]
@@ -76,8 +117,7 @@ impl MenuHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.opening = self.opening.wrapping_add(1);
-        let turn = self.opening;
+        let turn = self.next_turn();
         let wake = aware.map(|aware| {
             cx.subscribe_in(aware, window, move |this, _, _: &aware::Answered, window, cx| {
                 this.open_if_known(turn, window, cx);
@@ -216,31 +256,29 @@ impl MenuHost {
         );
     }
 
-    /// The item menu for `entries` as they are, at `at`: items the tab's rows don't hold, such as the disk usage
-    /// map's items deeper than its folder. With none, the folder's own menu.
+    /// The item menu for `entries` as they are, at `at`: what is chosen in the list, or items that the tab's rows don't
+    /// hold, such as the disk usage map's items deeper than its folder. With none, the folder's own menu. `shift` asks for
+    /// the other menu, as in [`Self::open_list_menu`].
     pub fn open_entries_menu(
         &mut self,
         pane: usize,
         entries: Vec<FileEntry>,
         at: Point<Pixels>,
+        shift: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if entries.is_empty() {
-            return self.open_background_menu(pane, Some(at), false, window, cx);
-        }
-        self.open_once_known(pane, Awaited::Items(entries), at, None, window, cx);
+        let what = if entries.is_empty() {
+            Awaited::Folder(None)
+        } else {
+            Awaited::Items(entries)
+        };
+        self.open_asked(pane, what, at, shift, window, cx);
     }
 
     /// The folder's own menu: right-click on the empty part of the list, the grid, or a folder with nothing
-    /// selected for the keyboard. With `shift` it is Windows' own for the folder's empty space.
-    ///
-    /// For a real folder on a drive, its date is read off the UI thread first
-    /// ([`crate::explorer::Explorer::folder_date`]): with it, the folder's own menu and its row in the parent's list
-    /// share what Aware finds out until the folder changes. Then what isn't known about it yet (its size, what a build
-    /// left in it) is asked for at once, and the menu waits for it as the item menus do (`LOOK_FIRST`, the read
-    /// included), so that its Suggested rows can offer "Clean up…" in a project folder; what comes in later, the date
-    /// too, still goes into its head.
+    /// selected for the keyboard. `shift` asks for the other menu, as in [`Self::open_list_menu`]: Windows' for the folder's
+    /// empty space.
     pub fn open_background_menu(
         &mut self,
         pane: usize,
@@ -250,10 +288,18 @@ impl MenuHost {
         cx: &mut Context<Self>,
     ) {
         let at = Self::anchor(at, window);
-        let space = || folder::space_shown(try_explorer(cx)?.read(cx).pane_tab(pane)?);
-        if let Some(space) = shift.then(space).flatten() {
-            return self.show_windows_menu(space, at, window, cx);
-        }
+        self.open_asked(pane, Awaited::Folder(None), at, shift, window, cx);
+    }
+
+    /// Glint's own menu for the empty space of the folder that `pane` shows.
+    ///
+    /// For a real folder on a drive, its date is read off the UI thread first
+    /// ([`crate::explorer::Explorer::folder_date`]): with it, the folder's own menu and its row in the parent's list
+    /// share what Aware finds out until the folder changes. Then what isn't known about it yet (its size, what a build
+    /// left in it) is asked for at once, and the menu waits for it as the item menus do (`LOOK_FIRST`, the read
+    /// included), so that its Suggested rows can offer "Clean up…" in a project folder; what comes in later, the date
+    /// too, still goes into its head.
+    fn open_background(&mut self, pane: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let dates = aware::try_shared(cx)
             .zip(try_explorer(cx))
             .zip(Self::folder_shown(pane, cx));
@@ -272,7 +318,7 @@ impl MenuHost {
         .detach();
     }
 
-    /// The open folder's date was read ([`Self::open_background_menu`]): what isn't known about the folder is
+    /// The open folder's date was read ([`Self::open_background`]): what isn't known about the folder is
     /// asked for at once. The menu that waits for it opens when that is known, at once if nothing is left to ask;
     /// a menu that opened before the date came in follows what is found out from now on.
     fn dated(&mut self, turn: u64, folder: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
@@ -308,6 +354,35 @@ impl MenuHost {
         (plain && !tab.is_recycle_bin() && tab.location.is_folder_path()).then(|| tab.location.text().into_owned())
     }
 
+    /// What `tab` shows of its folder, and how.
+    pub(super) fn view_of(tab: &Tab, cx: &App) -> FolderView {
+        let settings = state::settings(cx);
+        let restore_shown = (tab.is_recycle_bin() && !tab.rows.is_empty()).then(|| {
+            let label = restore_label(tab.rows.len(), tab.entries().len());
+            (label, tab.rows.iter().map(|e| e.path.clone()).collect())
+        });
+        FolderView {
+            find: tab.find.is_some(),
+            archive: tab.archive().cloned(),
+            no_access: tab.no_access().copied(),
+            from_index: tab.listing.as_ref().is_some_and(|l| l.from_index),
+            tab: Some(tab.id),
+            restore_shown,
+            can_reselect: folder::can_reselect(tab, cx),
+            look: folder::Look {
+                view: tab.view,
+                sort: tab.sort,
+                media_sorts: tab.rows.media_sorts(),
+                folders_at: tab.place_of_folders(),
+                group: tab.group,
+                hidden: settings.show_hidden,
+                preview: settings.preview.show_preview_pane,
+                on_disk: tab.says_on_disk(settings),
+                tile: tab.tile_size(settings),
+            },
+        }
+    }
+
     /// Shows the folder's own menu at `at`, with what is known about the folder now. `dated` is the open folder as
     /// Aware keeps what it finds out about it, once its date has been read.
     fn show_background(
@@ -321,41 +396,11 @@ impl MenuHost {
         let Some(explorer) = try_explorer(cx) else { return };
         let (folder, view, title, rows) = {
             let ex = explorer.read(cx);
-            let settings = state::settings(cx);
             let Some(tab) = ex.pane_tab(pane) else { return };
-            let restore_shown = (tab.is_recycle_bin() && !tab.rows.is_empty()).then(|| {
-                let label = restore_label(tab.rows.len(), tab.entries().len());
-                (label, tab.rows.iter().map(|e| e.path.clone()).collect())
-            });
-            let look = folder::Look {
-                view: tab.view,
-                sort: tab.sort,
-                media_sorts: tab.rows.media_sorts(),
-                folders_at: tab.place_of_folders(),
-                group: tab.group,
-                hidden: settings.show_hidden,
-                preview: settings.preview.show_preview_pane,
-                on_disk: tab.says_on_disk(settings),
-                tile: tab.tile_size(settings),
-            };
             let folder = tab.location.clone();
             // The title names the folder by its text.
             let title = Self::folder_title(&folder.text(), cx);
-            (
-                folder,
-                FolderView {
-                    find: tab.find.is_some(),
-                    archive: tab.archive().cloned(),
-                    no_access: tab.no_access().copied(),
-                    from_index: tab.listing.as_ref().is_some_and(|l| l.from_index),
-                    tab: Some(tab.id),
-                    restore_shown,
-                    can_reselect: folder::can_reselect(tab, cx),
-                    look,
-                },
-                title,
-                tab.rows.len(),
-            )
+            (folder, Self::view_of(tab, cx), title, tab.rows.len())
         };
         let mut ctx = self.folder_ctx(&folder, cx);
         ctx.view = Some(view);
@@ -387,7 +432,21 @@ impl MenuHost {
         );
     }
 
-    /// The menu of a folder that isn't the one shown: a tile of This PC, a folder of a path.
+    /// The menu of a folder that isn't the one shown: a tile of This PC, the folder a side column lists. `shift` asks for
+    /// the other menu, as in [`Self::open_list_menu`].
+    pub fn open_place_menu(
+        &mut self,
+        folder: &Location,
+        at: Point<Pixels>,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = Awaited::Place(folder.clone(), SidebarSeat::default());
+        self.open_asked(Self::active_pane(cx), what, at, shift, window, cx);
+    }
+
+    /// Glint's own menu of a folder of a path.
     pub fn open_folder_menu(
         &mut self,
         folder: &Location,
@@ -398,7 +457,7 @@ impl MenuHost {
         self.open_sidebar_menu(folder, SidebarSeat::default(), at, window, cx);
     }
 
-    /// The menu of a place or a folder in the sidebar. `seat` is where it is there.
+    /// Glint's own menu of a place or a folder in the sidebar. `seat` is where it is there.
     pub fn open_sidebar_menu(
         &mut self,
         folder: &Location,
@@ -407,8 +466,18 @@ impl MenuHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = try_explorer(cx).map_or(0, |e| e.read(cx).active_pane());
-        self.open_once_known(pane, Awaited::Place(folder.clone(), seat), at, None, window, cx);
+        self.open_own(
+            Self::active_pane(cx),
+            Awaited::Place(folder.clone(), seat),
+            at,
+            window,
+            cx,
+        );
+    }
+
+    /// The pane that a menu of a folder that no pane shows is for.
+    pub(super) fn active_pane(cx: &App) -> usize {
+        try_explorer(cx).map_or(0, |e| e.read(cx).active_pane())
     }
 
     /// Shows the menu of `folder`, which isn't the one that `pane` shows, at `at`.
@@ -442,70 +511,9 @@ impl MenuHost {
         );
     }
 
-    /// Windows' own menu alone for `subject` at `at` in the window: File Explorer's "Show more options", for
-    /// Shift+right-click and for the row found by typing. The shell draws and runs it, on the UI thread's message loop,
-    /// outside every GPUI callback; what is Glint's own of it (`own_run`) comes back and runs here.
-    pub fn show_windows_menu(
-        &mut self,
-        subject: Subject,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close(cx);
-        #[cfg(any(test, feature = "test-support"))]
-        self.shell_calls.borrow_mut().push((subject.clone(), at));
-        // Headless tests can't show the shell's menu.
-        if cfg!(any(test, feature = "test-support")) {
-            return;
-        }
-        let Some(main) = main_window(cx) else {
-            window.push_notification(
-                Notification::error(t!("Windows didn't answer")).title(t!("Couldn't show Windows' menu")),
-                cx,
-            );
-            return;
-        };
-        let focus = window.focused(cx);
-        let (x, y) = (f64::from(f32::from(at.x)), f64::from(f32::from(at.y)));
-        let pane = try_explorer(cx).map_or(0, |e| e.read(cx).active_pane());
-        let cover = Cover::new(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = core_bridge::call(glint_core::shellmenu::shell_menu(main, subject.clone(), x, y)).await;
-            drop(cover);
-            let ran = match chosen {
-                Ok(None) => return,
-                Ok(Some(chosen)) => match own_run(chosen.choice.clone(), &subject) {
-                    None => chosen.ran().await,
-                    Some(own) => {
-                        this.update_in(cx, |this, window, cx| {
-                            if let Some(focus) = &focus {
-                                focus.focus(window, cx);
-                            }
-                            this.run(own, pane, at, window, cx);
-                        })
-                        .ok();
-                        return;
-                    }
-                },
-                Err(reason) => Err(reason),
-            };
-            if let Err(reason) = ran {
-                cx.update(|window, cx| {
-                    window.push_notification(
-                        Notification::error(reason.to_string()).title(t!("Couldn't show Windows' menu")),
-                        cx,
-                    );
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
     /// The items to act on: what is selected in `pane`, in the order shown, or the item named when it isn't part of the
     /// selection.
-    fn chosen(pane: usize, target: Option<&Path>, cx: &App) -> Vec<FileEntry> {
+    pub(super) fn chosen(pane: usize, target: Option<&Path>, cx: &App) -> Vec<FileEntry> {
         let Some(explorer) = try_explorer(cx) else {
             return Vec::new();
         };
@@ -590,7 +598,7 @@ impl MenuHost {
     }
 
     /// The facts about `folder` that decide the folder menu's items (not its view, which only a pane has).
-    fn folder_ctx(&self, folder: &Location, cx: &App) -> FolderCtx {
+    pub(super) fn folder_ctx(&self, folder: &Location, cx: &App) -> FolderCtx {
         let mut ctx = FolderCtx {
             data: self.data.clone(),
             ..FolderCtx::default()
@@ -605,7 +613,7 @@ impl MenuHost {
             ctx.data.redo = explorer.next_redo().cloned();
             let mut drives = explorer.drives().iter().filter(|drive| is_ejectable(drive.kind));
             let drive = drives.find(|drive| Location::parse(&drive.path).same(folder));
-            ctx.eject = drive.map(|drive| drive_name(drive).into());
+            ctx.eject = drive.map(|drive| eject_name(drive, explorer.drives()).into());
             let shown = explorer.active_tab().filter(|tab| tab.location.same(folder));
             ctx.mapped = shown.is_some_and(|tab| disk_usage::visible(cx, tab.id));
         }

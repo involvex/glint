@@ -29,7 +29,7 @@ use glint_model::columns::{ColumnId, FolderKind, FolderPlace, folder_kind_of, wi
 use glint_model::entries::{FileEntry, FoldersAt, Sort, SortKey, ready_query};
 use glint_model::format::now_ms;
 use glint_model::grid::{GridRoom, TileSize};
-use glint_model::groups::GroupBy;
+use glint_model::groups::{Folds, GroupBy};
 use glint_model::location::{Location, Place};
 use glint_model::mosaic::Mosaic;
 use glint_model::paths::{into_text, same_path};
@@ -125,6 +125,7 @@ pub(super) struct Prefs {
     pub list_columns: Vec<ColumnId>,
     pub restore_tabs: bool,
     pub start_folder: StartFolder,
+    pub picked_start_folder: PathBuf,
     /// Copies and moves go to Glint's copy queue rather than Windows' dialog.
     pub copy_queue: bool,
     /// Who moves items that don't go to the queue.
@@ -139,11 +140,17 @@ pub(super) struct Prefs {
 
 /// How a folder's items are arranged and which are shown.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of its own in the settings"
+)]
 pub(super) struct ListPrefs {
     pub folders_at: FoldersAt,
     pub show_hidden: bool,
     pub per_folder_views: bool,
     pub group_by: GroupBy,
+    /// Downloads is grouped by date where nothing was chosen for it.
+    pub group_downloads: bool,
     pub sort: Sort,
     /// Lists can say what is taken up on the disk.
     pub on_disk: bool,
@@ -186,12 +193,14 @@ impl Prefs {
                 show_hidden: settings.show_hidden,
                 per_folder_views: settings.folder.per_folder_views,
                 group_by: settings.group_by,
+                group_downloads: settings.list.group_downloads,
                 sort: settings.sort,
                 on_disk: settings.list.on_disk,
             },
             list_columns: settings.list_columns.clone(),
             restore_tabs: settings.startup.restore_tabs,
             start_folder: settings.start_folder,
+            picked_start_folder: settings.picked_start_folder.clone(),
             copy_queue: settings.file_ops.copy_queue,
             mover: mover(settings),
             find: FindPrefs {
@@ -295,6 +304,8 @@ pub struct Explorer {
     pub(super) recent_kept: Option<bool>,
     /// Whether the source was last told to say what is taken up on the disk ([`Explorer::follow_on_disk_setting`]).
     pub(super) on_disk_wanted: Option<bool>,
+    /// What Everything answers for, while Settings wants it asked.
+    pub(super) everything: super::everything::Asked,
     /// Settings' tile size, as the tabs follow it ([`Explorer::follow_tile_setting`]).
     pub(super) tile_setting: TileSize,
     /// The room each pane's grid has, as it last said.
@@ -313,6 +324,8 @@ pub struct Explorer {
     pub(super) opened_from: Option<(TabId, TabId)>,
     pub(super) tab_seq: u32,
     pub(super) memory: Memory,
+    /// The groups that are folded, by the folder or search and what it is grouped by (`folds.rs`).
+    pub(super) folds: HashMap<(String, GroupBy), Folds>,
     pub(super) watching: String,
     /// While nobody sees the window: the folders that changed meanwhile ([`Explorer::set_seen`]).
     unseen: Option<HashSet<String>>,
@@ -389,9 +402,11 @@ impl Explorer {
             known: Arc::from(Vec::new()),
             plugins: Arc::from(Vec::new()),
             known_reading: None,
+            folds: HashMap::new(),
             gallery_sent: None,
             recent_kept: None,
             on_disk_wanted: None,
+            everything: super::everything::Asked::default(),
             tile_setting: Prefs::one(cx, |settings| settings.tile_size),
             grid_rooms: HashMap::new(),
             view_setting,
@@ -428,6 +443,7 @@ impl Explorer {
         };
         explorer.follow_recent_setting(cx);
         explorer.follow_on_disk_setting(cx);
+        explorer.follow_everything_setting(cx);
         explorer
     }
 
@@ -819,6 +835,7 @@ impl Explorer {
         self.push_gallery_folders(cx);
         self.follow_recent_setting(cx);
         self.follow_on_disk_setting(cx);
+        self.follow_everything_setting(cx);
         self.follow_tile_setting(cx);
         self.follow_view_setting(cx);
         self.refresh_views(cx);
@@ -949,6 +966,10 @@ impl Explorer {
             .results_group
             .filter(|_| find && per_folder)
             .or_else(|| kept.and_then(|v| v.group_by))
+            .or_else(|| {
+                let by_date = prefs.list.group_downloads && !find && self.is_downloads(&tab.location);
+                by_date.then_some(GroupBy::Date)
+            })
             .unwrap_or(prefs.list.group_by);
         let changed = tab.sort != sort || tab.folders_at != folders_at || tab.group != group || tab.columns != columns;
         self.update_tab(id, |t| {
@@ -968,11 +989,7 @@ impl Explorer {
             return FolderKind::General;
         };
         let find = tab.find.is_some();
-        let downloads = !find
-            && self
-                .known
-                .iter()
-                .any(|k| k.id == KnownId::Downloads && tab.location.same(&Location::from_path(&k.path)));
+        let downloads = !find && self.is_downloads(&tab.location);
         let place = if tab.location.is_recent() && !find {
             Some(FolderPlace::Recent)
         } else if tab.location.is_gallery() && !find {
@@ -989,20 +1006,21 @@ impl Explorer {
         folder_kind_of(entries.iter().step_by(step), place)
     }
 
+    /// Whether `location` is the person's Downloads folder.
+    pub(super) fn is_downloads(&self, location: &Location) -> bool {
+        self.known
+            .iter()
+            .any(|known| known.id == KnownId::Downloads && location.same(&Location::from_path(&known.path)))
+    }
+
     /// Whether a tab is frozen: its listing is in the order to show, and the rows take it as it is (what the engine's
     /// own order gets), whatever the sort says.
     fn held(&self, tab: &Tab) -> bool {
         self.freezes.holds(tab.id) && tab.find.is_none()
     }
 
-    /// The sort and the grouping a tab's rows follow: a frozen tab's rows keep the listing's order, and only the list
-    /// has headers (the grid and the columns view show items plain).
+    /// The sort and the grouping a tab's rows follow: a frozen tab's rows keep the listing's order.
     fn rows_order(&self, tab: &Tab) -> (Sort, GroupBy) {
-        let group = if tab.view == ViewMode::List {
-            tab.group
-        } else {
-            GroupBy::None
-        };
         let sort = if self.held(tab) {
             Sort {
                 key: SortKey::Name,
@@ -1011,7 +1029,7 @@ impl Explorer {
         } else {
             tab.sort
         };
-        (sort, group)
+        (sort, tab.group)
     }
 
     /// The row spec for a tab under the current settings.
@@ -1035,6 +1053,7 @@ impl Explorer {
             choosing: self.narrowed_to(),
             filter,
             group,
+            folds: self.folds_of(tab),
             language: i18n::language(),
             // A listing arrives sorted; a search's results are sorted here.
             presorted: tab.find.is_none(),
@@ -1160,6 +1179,19 @@ impl Explorer {
         if tab.rows_spec.as_ref() == Some(&spec) && tab.rows_source_is(&source) {
             return;
         }
+        // Only groups were folded or unfolded: the rows are laid out again, however many there are.
+        let folded = tab
+            .rows_spec
+            .as_ref()
+            .filter(|was| spec.differs_in_folds(was))
+            .filter(|_| tab.rows_source_is(&source) && tab.rows_on_their_way().is_none())
+            .and_then(|_| tab.rows.folded_as(&spec.folds));
+        if let Some(rows) = folded {
+            tab.rows = rows;
+            tab.rows_spec = Some(spec);
+            cx.emit(ExplorerEvent::RowsChanged(id));
+            return;
+        }
         let seq = tab.rows_seq.fetch_add(1, Relaxed) + 1;
         let newest = tab.rows_seq.clone();
         tab.rows_spec = Some(spec.clone());
@@ -1207,7 +1239,9 @@ impl Explorer {
                 // A newer rebuild (or a closed tab) makes this result stale.
                 let unshown = if let Some(tab) = this.tabs.get_mut(&id).filter(|t| t.rows_seq.load(Relaxed) == seq) {
                     let old = std::mem::replace(&mut tab.rows, rows);
+                    tab.rows_coming = None;
                     cx.emit(ExplorerEvent::RowsChanged(id));
+                    this.unfold_waiting(id, cx);
                     cx.notify();
                     old
                 } else {

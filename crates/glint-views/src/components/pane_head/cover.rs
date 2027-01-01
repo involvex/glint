@@ -4,15 +4,17 @@
 use super::PaneHead;
 use super::head::Head;
 use crate::art::{Lettering, Lines};
+use crate::components::command_bar::beside::bar_at;
 use crate::components::places::KnownPlace;
 use crate::kit::joined::{TabLook, bar_fill, rows_fill, sheet_fill};
 use crate::kit::prelude::*;
+use crate::theme::glass::{OnPane, Pane, is_glass};
 use crate::theme::{self, Region, Tokens};
 use crate::{explorer, state};
 use glint_model::mosaic::Side;
 use glint_model::num::nearest_f32;
 use glint_model::style::{BarAt, BarShape, HeadCover, HeadSize, SheetShape, StickOn, Style, TabsAt};
-use gpui_kit::{linear_color_stop, linear_gradient};
+use gpui_kit::{Corners, linear_color_stop, linear_gradient};
 use std::cell::Cell;
 
 /// How much of the place's color there is at the top of a wash, at most.
@@ -85,7 +87,7 @@ impl SheetTop {
             let tab = explorer.pane_tab(pane)?;
             place.light(&tab.location, explorer.known_folders(), cx)
         };
-        Self::with(&settings.style, settings.bar_at(), is_headed, tone, cx)
+        Self::with(&settings.style, bar_at(cx), is_headed, tone, cx)
     }
 
     /// What a window with the parts of `style` has there, with the toolbar at `bar` and a head under it or without. `tone` is
@@ -155,10 +157,16 @@ impl SheetTop {
     }
 }
 
-/// Whether a toolbar that is a strip is in the rows under a title bar with tabs in it, where the toolbar is at `bar`.
+/// Whether a toolbar that is a strip is in the rows under a title bar with tabs in it, where the toolbar is at `bar`. Beside
+/// the address it is where these rows are a part of the window: they are the strip then.
 #[must_use]
 pub fn has_strip(style: &Style, bar: Option<BarAt>) -> bool {
-    bar == Some(BarAt::Rows) && style.bar.shape == BarShape::Strip
+    let is_there = match bar {
+        Some(BarAt::Rows) => true,
+        Some(BarAt::BesideAddress) => style.tabs == TabsAt::Title && style.tabs_are_joined(),
+        Some(BarAt::OverFiles | BarAt::UnderFiles) | None => false,
+    };
+    is_there && style.bar.shape == BarShape::Strip
 }
 
 /// The part of the window whose colors those rows have: the toolbar's, where that is a strip of them.
@@ -221,7 +229,16 @@ impl PaneHead {
             crate::art::no_stickers_on_head();
             return None;
         }
-        crate::art::stickers_on_head(theme::stickers(cx), lines?, self.told.round.get(), cx)
+        // What drifts there needs no word of where the lines are: it is faint enough under any of them.
+        let specks = crate::art::emitters(theme::emitters(cx), StickOn::Head, cx);
+        let stuck =
+            lines.and_then(|lines| crate::art::stickers_on_head(theme::stickers(cx), lines, self.told.round.get(), cx));
+        match (specks, stuck) {
+            (Some(specks), Some(stuck)) => {
+                Some(div().absolute().inset_0().child(specks).child(stuck).into_any_element())
+            }
+            (specks, stuck) => specks.or(stuck),
+        }
     }
 
     /// The color of the place the head is of: its own, or else the accent.
@@ -233,7 +250,7 @@ impl PaneHead {
 
     /// `front`, the box of the head, on its `cover`. What is behind it is its first child, so this comes before the others. A
     /// picture is there once it is known where its `words` are.
-    pub(super) fn on_cover<E: Styled + ParentElement>(
+    pub(super) fn on_cover<E: Styled + ParentElement + OnPane>(
         &mut self,
         front: E,
         head: &Head,
@@ -248,14 +265,34 @@ impl PaneHead {
                 .rounded_tl(round.top_left)
                 .rounded_tr(round.top_right)
         };
-        let ground = theme::tokens(cx).ground.paint();
-        match cover {
+        // A fill of many colors has all of them, and the frame that a theme has for a head is round whatever it is on.
+        let ground = theme::tokens(cx).ground;
+        let frame = crate::art::frame(crate::art::Frame::Head, cx);
+        let front = match cover {
             HeadCover::None => front,
-            HeadCover::Block => front.child(layer().bg(ground)),
-            HeadCover::Card => front
-                .rounded(theme::size::RADIUS_SHEET)
-                .bg(ground)
-                .shadow(theme::elevation::raised(cx)),
+            HeadCover::Block => {
+                let top = Corners {
+                    top_left: round.top_left,
+                    top_right: round.top_right,
+                    ..Corners::default()
+                };
+                front.child(layer().ground(ground, top))
+            }
+            HeadCover::Card => {
+                let all = Corners::all(theme::size::RADIUS_SHEET.now());
+                // Of the material a theme says heads are made of.
+                if is_glass(Pane::Head, cx) {
+                    front
+                        .rounded(theme::size::RADIUS_SHEET)
+                        .pane(Pane::Head, ground.under_picture(), cx)
+                } else {
+                    front
+                        .rounded(theme::size::RADIUS_SHEET)
+                        .bg(ground.under_picture().paint())
+                        .children(ground.picture(all))
+                        .shadow(theme::elevation::raised(cx))
+                }
+            }
             HeadCover::Scene if crate::art::has_banner(cx) => {
                 let (chosen, second) = (theme::scene(cx), theme::second(cx));
                 let t = theme::settled(cx);
@@ -266,7 +303,8 @@ impl PaneHead {
                 let down = linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(top.opacity(0.), 1.));
                 front.child(layer().bg(down))
             }
-        }
+        };
+        front.children(frame)
     }
 }
 

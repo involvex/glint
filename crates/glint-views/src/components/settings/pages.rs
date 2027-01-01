@@ -223,6 +223,7 @@ impl Page {
             Page::Layout => &[
                 "layout",
                 "hidden-parts",
+                "status-bar",
                 "folder-header",
                 "toolbar",
                 "corners",
@@ -230,7 +231,7 @@ impl Page {
                 "file-look",
                 "icons",
             ],
-            Page::Scenery => &["scene", "pattern", "weather", "glow"],
+            Page::Scenery => &["scene", "pattern", "weather", "glow", "backdrop", "effects"],
             Page::Wallpaper => &["wallpaper"],
             Page::Files => &[
                 "files",
@@ -247,11 +248,11 @@ impl Page {
             Page::Preview => &["preview", "quick-look", "properties"],
             Page::Copying => &["copying", "deleting", "archives"],
             Page::Labels => &["labels", "label-signs", "marks"],
-            Page::Menu => &["context-menu", "plugins", "quick-names"],
+            Page::Menu => &["context-menu", "menu-rows", "windows-menu", "plugins", "quick-names"],
             Page::Shortcuts => &["shortcuts"],
             Page::History => &["history"],
             Page::Cleanup => &["cleanup"],
-            Page::Instant => &["instant-search"],
+            Page::Instant => &["instant-search", "everything"],
             Page::Find => &["find-files-by-name", "search-text-ripgrep", "text-search-skips"],
             Page::Quick => &["quick-search", "background"],
             Page::Tools => &["tools"],
@@ -353,7 +354,7 @@ pub const SEARCH: &[Entry] = &[
         Page::Appearance,
         glint_model::english!("Interface language"),
         "translation locale speak words english german deutsch spanish español polish polski portuguese português brasil \
-         turkish türkçe russian русский hebrew עברית arabic العربية chinese 简体中文 中文",
+         turkish türkçe russian русский hebrew עברית arabic العربية vietnamese tiếng việt chinese 简体中文 中文",
     ),
     entry(
         Page::Appearance,
@@ -369,6 +370,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Appearance,
         glint_model::english!("Font of titles"),
         "heading header font family typeface letters",
+    ),
+    entry(
+        Page::Appearance,
+        glint_model::english!("Font of numbers"),
+        "digits figures sizes dates counts font family typeface tabular",
     ),
     entry(
         Page::Appearance,
@@ -555,6 +561,46 @@ pub const SEARCH: &[Entry] = &[
         glint_model::english!("Over everything"),
         "scanlines film grain vignette crt",
     ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Living backdrop"),
+        "aurora nebula mesh waves grid contour shader animated moving background",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Drifting over the window"),
+        "particles specks snow dust sparks rings streaks falling",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Old screen"),
+        "crt scanlines retro curved tube",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Printed"),
+        "halftone risograph dots paper ink",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Few colors"),
+        "dither pixels retro bayer palette",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Light round what is bright"),
+        "bloom glow halo",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Film grain"),
+        "noise speckle analog texture",
+    ),
+    entry(
+        Page::Scenery,
+        glint_model::english!("Shaded corners"),
+        "vignette edges shade lens",
+    ),
     // Layout
     entry(
         Page::Layout,
@@ -588,6 +634,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Layout,
+        glint_model::english!("Address and toolbar in one row"),
+        "command bar buttons icons symbols thin slim compact lower title breadcrumbs beside space room",
+    ),
+    entry(
+        Page::Layout,
         glint_model::english!("Hide the folder header"),
         "folder name title heading facts remove off space room",
     ),
@@ -605,6 +656,16 @@ pub const SEARCH: &[Entry] = &[
         Page::Layout,
         glint_model::english!("Hide the loading times"),
         "status bar bottom corner speed milliseconds ms seconds read in shown in found in time count remove off",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Dates of the selected item"),
+        "status bar bottom created modified changed creation date time file selection",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Where notices appear"),
+        "status bar notification message toast popup corner undo cover files position",
     ),
     entry(Page::Layout, glint_model::english!("Corners"), "rounded square radius"),
     entry(
@@ -636,6 +697,61 @@ pub const SEARCH: &[Entry] = &[
         Page::Layout,
         glint_model::english!("Corners of the toolbar"),
         "rounded square radius pill command bar",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Cut of the corners"),
+        "squircle chamfer notch step bevel shape cut",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("How lines are drawn"),
+        "borders dashed dotted double bevel raised sunken ridge glow",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Width of lines"),
+        "borders thick thin hairline",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Shape of tabs"),
+        "pills angled trapezoid ribbons bookmark editorial numbers",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("How the sidebar stands"),
+        "rail floating detached pill ruled column",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Lines of the folder tree"),
+        "guides indent hairline dotted curved tree",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Room between the window's parts"),
+        "gap cards spacing compact wide airy",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Between the folders of the address"),
+        "breadcrumbs chevrons slashes pills ribbons tags",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Bars that fill up"),
+        "capacity drive copy meter segmented striped thin blocks leds",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Room between the name's letters"),
+        "tracking letter spacing title header tight wide",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Round the name's letters"),
+        "title header gradient shadow glow outline effect",
     ),
     entry(
         Page::Layout,
@@ -891,6 +1007,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Hide file extensions"),
+        "suffix ending file name extension known file types show whole names",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Folders and files"),
         "folders first files first mixed together sort order on top bottom",
     ),
@@ -898,6 +1019,16 @@ pub const SEARCH: &[Entry] = &[
         Page::Files,
         glint_model::english!("Folders open as"),
         "default view layout list grid tiles thumbnails gallery photos masonry justified columns",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Keep all columns"),
+        "scroll sideways horizontal width list header narrow more hidden",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Group Downloads by date"),
+        "today yesterday week month sections headers collapse folder",
     ),
     entry(
         Page::Files,
@@ -956,6 +1087,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Windows' icons for folders"),
+        "system default original yellow folder icons directory look file explorer",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Windows' icons for files"),
         "system default original icons extensions types exclusion list word excel office winrar programs file explorer",
     ),
@@ -963,6 +1099,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Preview,
         glint_model::english!("Play music and videos with Space"),
         "autoplay auto start quick look mp3 audio sound video",
+    ),
+    entry(
+        Page::Preview,
+        glint_model::english!("Open Quick Look in its own window"),
+        "separate detached floating pop out popout second monitor screen display outside edge space",
     ),
     entry(
         Page::Preview,
@@ -983,6 +1124,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Preview,
         glint_model::english!("Use Windows' previewers"),
         "preview handlers office word excel powerpoint fonts explorer",
+    ),
+    entry(
+        Page::Preview,
+        glint_model::english!("Edit text files in the preview"),
+        "change write save editor notepad txt code ctrl+s quick look",
     ),
     entry(
         Page::Preview,
@@ -1071,8 +1217,18 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Larger pictures on folders"),
+        "folder thumbnails preview cover bigger front flap pocket whole",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Larger folders in the grid"),
         "bigger wide size icons tiles thumbnails",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Type icons on thumbnails"),
+        "badge corner overlay display file icon tell picture photo video apart",
     ),
     entry(
         Page::Files,
@@ -1121,6 +1277,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Windows,
+        glint_model::english!("Folders that programs open too"),
+        "explorer default open verb other apps launch directory shellexecute replace",
+    ),
+    entry(
+        Page::Windows,
         glint_model::english!("Win+E opens Glint"),
         "explorer windows key shortcut this pc replace",
     ),
@@ -1143,6 +1304,26 @@ pub const SEARCH: &[Entry] = &[
         Page::Menu,
         glint_model::english!("Right-click menu"),
         "context menu custom commands add a command program open with terminal prompt powershell",
+    ),
+    entry(
+        Page::Menu,
+        glint_model::english!("Rows of the menu"),
+        "context menu customize hide remove rows entries items order sort move rearrange turn off declutter right-click",
+    ),
+    entry(
+        Page::Menu,
+        glint_model::english!("Menus may go past the window"),
+        "context menu right-click outside beyond over edge cut off clipped small window height monitor popup",
+    ),
+    entry(
+        Page::Menu,
+        glint_model::english!("Open Windows' menu on a right-click"),
+        "context menu native classic default file explorer shift show more options 7-zip winrar shell",
+    ),
+    entry(
+        Page::Menu,
+        glint_model::english!("Always show what Shift adds"),
+        "context menu extended hidden entries powershell window here copy as path show more options fastcopy",
     ),
     entry(
         Page::Menu,
@@ -1269,7 +1450,7 @@ pub const SEARCH: &[Entry] = &[
     entry(
         Page::Instant,
         glint_model::english!("Instant search"),
-        "index indexing everything drives ntfs mft service fast search",
+        "index indexing everything voidtools drives ntfs mft service fast search",
     ),
     entry(
         Page::Shortcuts,

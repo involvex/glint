@@ -1111,7 +1111,10 @@ mod scrollbars {
 mod boxes {
     use crate::kit::prelude::*;
     use crate::testing;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::component::input::{InputContextMenuCapabilities, set_context_menu};
+    use gpui_kit::component::native_menu::NativeMenu;
+    use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use std::cell::RefCell;
 
     /// A box with an icon before its text.
     struct LineBox(Entity<InputState>);
@@ -1124,11 +1127,11 @@ mod boxes {
         }
     }
 
-    /// Bug: a press there drew the box as the one that has the keyboard, and what was typed then went nowhere.
-    #[gpui_kit::test]
-    fn a_press_beside_the_text_of_a_box_gives_it_the_keyboard(cx: &mut TestAppContext) {
-        let _guard = testing::lock();
-        cx.update(testing::init);
+    /// A place in the box, by its name.
+    type Spot = (&'static str, Point<Pixels>);
+
+    /// A window with a box, and the places in the box that are beside its text.
+    fn open(cx: &mut TestAppContext) -> (VisualTestContext, Entity<LineBox>, [Spot; 5]) {
         let (mut visual, text) = testing::open_window(cx, |window, cx| {
             let state = cx.new(|cx| InputState::new(window, cx));
             cx.new(|_| LineBox(state))
@@ -1149,11 +1152,59 @@ mod boxes {
                 around.contains(&at) && !line.contains(&at),
                 "{place}: {at:?} in {around:?}, {line:?}"
             );
+        }
+        (visual, text, beside)
+    }
+
+    /// Bug: a press there drew the box as the one that has the keyboard, and what was typed then went nowhere.
+    #[gpui_kit::test]
+    fn a_press_beside_the_text_of_a_box_gives_it_the_keyboard(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(testing::init);
+        let (mut visual, text, beside) = open(cx);
+        for (place, at) in beside {
             visual.update(|window, cx| {
                 text.read(cx).0.clone().update(cx, |line, cx| line.clean(window, cx));
                 window.blur(cx);
             });
             testing::press_at(&mut visual, at, 1);
+            visual.simulate_input("typed");
+            let typed = text.read_with(&visual, |text, cx| text.0.read(cx).value());
+            assert_eq!(typed, "typed", "{place}");
+        }
+    }
+
+    thread_local! {
+        /// Whether Copy was on, for each menu that a box asked for.
+        static ASKED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Issue #186: with the right button a press there took the keyboard from the text, and no menu opened.
+    #[gpui_kit::test]
+    fn a_right_click_beside_the_text_of_a_box_opens_its_menu(cx: &mut TestAppContext) {
+        let _guard = testing::lock();
+        cx.update(|cx| {
+            testing::init(cx);
+            let asked = |can: InputContextMenuCapabilities| {
+                ASKED.with_borrow_mut(|asked| asked.push(can.is_copyable()));
+                NativeMenu::new()
+            };
+            set_context_menu(asked, cx);
+        });
+        let (mut visual, text, beside) = open(cx);
+        for (place, at) in beside {
+            visual.update(|window, cx| {
+                text.read(cx).0.clone().update(cx, |line, cx| {
+                    line.set_value("name", window, cx);
+                    line.set_selected_range(0..4, cx);
+                    line.focus(window, cx);
+                });
+            });
+            visual.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            visual.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            visual.run_until_parked();
+            assert_eq!(ASKED.take(), [true], "{place}: one menu, with Copy");
+            // The name is still selected, and has the keyboard.
             visual.simulate_input("typed");
             let typed = text.read_with(&visual, |text, cx| text.0.read(cx).value());
             assert_eq!(typed, "typed", "{place}");
@@ -1685,6 +1736,43 @@ mod hover_styles {
             hovered.push(lines.iter().filter(|line| line.color == red()).count());
         }
         assert_eq!(hovered, [1, 0, 1, 0, 1]);
+    }
+}
+
+/// A right-click for a button's menu took the keyboard from the files, and so did a press on a button that is off.
+#[gpui_kit::test]
+fn a_press_on_a_button_leaves_the_keyboard_where_it_is(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton};
+
+    struct Beside {
+        files: FocusHandle,
+    }
+    impl Render for Beside {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            col()
+                .size_full()
+                .child(div().id("files").track_focus(&self.files).h(px(100.)).w_full())
+                .child(Button::new("on").label("On").on_click(|_, _, _| {}))
+                .child(Button::new("off").label("Off").disabled(true))
+        }
+    }
+
+    let _guard = crate::testing::lock();
+    cx.update(crate::testing::init);
+    let (mut visual, view) = crate::testing::open_window(cx, |_, cx| {
+        cx.new(|cx| Beside {
+            files: cx.focus_handle(),
+        })
+    });
+    visual.update(|window, cx| view.read(cx).files.clone().focus(window, cx));
+    for id in ["on", "off"] {
+        let at = crate::testing::bounds_of(&mut visual, id).center();
+        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            visual.simulate_mouse_down(at, button, Modifiers::default());
+            visual.simulate_mouse_up(at, button, Modifiers::default());
+            let has_it = visual.update(|window, cx| view.read(cx).files.is_focused(window));
+            assert!(has_it, "{button:?} on the button that is {id}");
+        }
     }
 }
 

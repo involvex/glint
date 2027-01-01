@@ -9,6 +9,7 @@ use crate::components::file_list::FileListEvent;
 use crate::components::menus;
 use crate::components::sidebar::{Sidebar, SidebarEvent, SidebarRequest};
 use crate::components::status_bar::{Insight, StatusBar, StatusBarEvent};
+use crate::components::tab_strip::{AsksForSidebarMenu, TabStrip};
 use crate::components::this_pc::ThisPcEvent;
 use crate::components::time_machine::TimeMachineEvent;
 use crate::explorer::{Explorer, Tab, TabId, UndoAction, UndoWhat};
@@ -177,6 +178,19 @@ impl Workspace {
             }
             SidebarEvent::AddConnection => dialogs::remote::open_add(window, cx),
         }
+    }
+
+    /// The head of the tabs opens the sidebar's own menu: nothing of the sidebar may be empty under many tabs.
+    pub(in crate::workspace) fn on_sidebar_menu(
+        &mut self,
+        _: &Entity<TabStrip>,
+        asks: &AsksForSidebarMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = asks.0;
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.open_empty_menu(at, window, cx));
     }
 
     /// The sidebar's places and folders open the shared folder menu.
@@ -367,9 +381,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ThisPcEvent::ContextMenu { path, position } => self
-                .menus
-                .update(cx, |menus, cx| menus.open_folder_menu(path, *position, window, cx)),
+            ThisPcEvent::ContextMenu { path, position, shift } => self.menus.update(cx, |menus, cx| {
+                menus.open_place_menu(path, *position, *shift, window, cx);
+            }),
             ThisPcEvent::RecentChanges { path } => dialogs::timeline::open(window, cx, path.clone()),
             // The drive's tile: This PC already opened the drive in the tab; its map comes up.
             ThisPcEvent::DiskUsage { tab } => {
@@ -390,12 +404,20 @@ impl Workspace {
     ) {
         match event {
             // The map's items can sit deeper than the folder's own rows: the menu takes them as they are.
-            DiskUsageEvent::ItemMenu { entries, position } => self.menus.update(cx, |menus, cx| {
-                menus.open_entries_menu(pane, entries.clone(), *position, window, cx);
+            DiskUsageEvent::ItemMenu {
+                entries,
+                position,
+                shift,
+            } => self.menus.update(cx, |menus, cx| {
+                menus.open_entries_menu(pane, entries.clone(), *position, *shift, window, cx);
             }),
-            DiskUsageEvent::FolderMenu { folder, position } => self
-                .menus
-                .update(cx, |menus, cx| menus.open_folder_menu(folder, *position, window, cx)),
+            DiskUsageEvent::FolderMenu {
+                folder,
+                position,
+                shift,
+            } => self.menus.update(cx, |menus, cx| {
+                menus.open_place_menu(folder, *position, *shift, window, cx);
+            }),
             DiskUsageEvent::FreeUpSpace { folder } => {
                 dialogs::cleanup::open(window, cx, &Location::parse(folder));
             }

@@ -339,6 +339,7 @@ impl SettingsView {
         Some(match slot {
             "appearance" => self.appearance(&s, t, cx),
             "hidden-parts" => Self::hidden_parts(&s, t),
+            "status-bar" => Self::status_bar(&s, t, cx),
             "touchpad" => Self::touchpad(&s, t),
             "text" => self.text.clone().into_any_element(),
             "themes" => self.themes.clone().into_any_element(),
@@ -364,6 +365,8 @@ impl SettingsView {
             "file-dialogs" => Self::file_dialogs(&s, t),
             "others-operations" => Self::others_operations(&s, t),
             "context-menu" => self.custom_menu.clone().into_any_element(),
+            "menu-rows" => self.menu_rows.clone().into_any_element(),
+            "windows-menu" => Self::windows_menu(&s, t),
             "shortcuts" => self.keyboard.clone().into_any_element(),
             "plugins" => super::plugins::section(t, cx),
             "labels" => labels::panels(cx).0.into_any_element(),
@@ -377,6 +380,13 @@ impl SettingsView {
                 vec![self.instant.clone().into_any_element()],
                 t,
             ),
+            "everything" => {
+                if !self.everything.read(cx).is_offered(cx) {
+                    return None;
+                }
+                let rows = vec![self.everything.clone().into_any_element()];
+                widgets::section("everything", "Everything".into(), None, rows, t)
+            }
             "find-files-by-name" => self.find(&s, t, cx),
             "quick-search" => self.quick_search(&s, t, cx),
             "background" => Self::background(&s, t),
@@ -394,6 +404,35 @@ impl SettingsView {
     fn in_small(&self, cx: &mut App) -> Div {
         let small = self.themes.clone().update(cx, |themes, cx| themes.small(cx));
         row_start().w_full().justify_center().child(small)
+    }
+
+    /// Which menu a right-click opens, Glint's or Windows', and what Windows' has.
+    fn windows_menu(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        let rows = vec![
+            Self::flag(
+                "windows-menu-first",
+                t!("Open Windows' menu on a right-click"),
+                Some(t!(
+                    "For files, folders and drives, but not in the sidebar. Its last row shows Glint's menu, and so does Shift+right-click. Where Windows has no menu, as inside an archive, Glint's still opens"
+                )),
+                s.right_click.windows_first,
+                |s, v| s.right_click.windows_first = v,
+                t,
+            ),
+            Self::flag(
+                "windows-menu-extended",
+                // For translators: a switch. Some entries come in Windows' own right-click menu only while the Shift key is
+                // held. This has them always there.
+                t!("Always show what Shift adds"),
+                Some(t!(
+                    "Some entries, such as Open PowerShell window here, are in Windows' menu only while Shift is held. This shows them each time, under Show more options too"
+                )),
+                s.right_click.extended,
+                |s, v| s.right_click.extended = v,
+                t,
+            ),
+        ];
+        widgets::section("windows-menu", t!("Windows' menu"), None, rows, t)
     }
 
     /// The patterns of the item menu's "Rename as" and the names of New's quick folders, each used in one press.

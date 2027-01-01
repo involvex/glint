@@ -136,6 +136,7 @@ fn event_key(event: &MenuEvent) -> Option<String> {
         MenuEvent::ImportMarks { .. } => "do:import-marks",
         MenuEvent::ExportMarks { .. } => "do:export-marks",
         MenuEvent::CheckSums { .. } => "do:check-sums",
+        MenuEvent::FolderIcon { .. } => "do:folder-icon",
         MenuEvent::FolderSizes => "do:folder-sizes",
         MenuEvent::DiskUsage { .. } => "do:disk-usage",
         MenuEvent::NewTextDocument => "do:new-text-document",
@@ -146,6 +147,7 @@ fn event_key(event: &MenuEvent) -> Option<String> {
         MenuEvent::PutInNewFolder { .. } => "do:put-in-new-folder",
         MenuEvent::TakeOut { .. } => "do:take-out",
         MenuEvent::EditQuickNames => "do:edit-quick-names",
+        MenuEvent::EditMenuRows => "do:edit-menu-rows",
         MenuEvent::Compress { format, .. } => match format {
             CompressFormat::Zip => "do:compress:zip",
             CompressFormat::SevenZ => "do:compress:7z",

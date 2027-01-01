@@ -21,7 +21,7 @@ use crate::testing::{self, Host};
 use glint_core::host::async_runtime::JoinError;
 use glint_core::index::{VolumeSource, VolumeState};
 use glint_core::themes::OfferError;
-use glint_core::{openers, verbs};
+use glint_core::{everything, openers, verbs};
 #[cfg(test)]
 use glint_model::entries::FoldersAt;
 use glint_model::store::{AppState, Backdrop};
@@ -89,6 +89,8 @@ pub struct Fake {
     pub offered: Mutex<Vec<(String, String)>>,
     /// How turning instant search off fails next.
     pub fail_disable: Mutex<Option<CallError>>,
+    /// How the Everything on the PC does.
+    pub everything: Mutex<fn() -> everything::Info>,
 }
 
 impl Fake {
@@ -121,6 +123,7 @@ impl Fake {
             offers: Mutex::new(VecDeque::new()),
             offered: Mutex::new(Vec::new()),
             fail_disable: Mutex::new(None),
+            everything: Mutex::new(everything::Info::default),
         }
     }
 
@@ -205,6 +208,10 @@ impl Backend for Fake {
         ready(Ok(index.clone()))
     }
 
+    fn everything_status(&self) -> Fut<everything::Info, JoinError> {
+        ready(Ok(lock(&self.everything)()))
+    }
+
     fn tools_status(&self) -> Fut<Vec<ToolInfo>, JoinError> {
         ready(Ok(lock(&self.tools).clone()))
     }
@@ -273,21 +280,19 @@ impl Backend for Fake {
         }))
     }
 
-    fn set_explorer_integration(
-        &self,
-        menu: bool,
-        by_default: bool,
-        win_e: Option<bool>,
-    ) -> Fut<verbs::Integration, verbs::Error> {
-        self.said(format!("set_explorer_integration {menu} {by_default} {win_e:?}"));
+    fn set_explorer_integration(&self, on: verbs::Entries) -> Fut<verbs::Integration, verbs::Error> {
+        let all = [
+            (on.menu, "menu"),
+            (on.by_default, "default"),
+            (on.open, "open"),
+            (on.win_e, "win+e"),
+        ];
+        let names: Vec<&str> = all.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+        self.said(format!("set_explorer_integration [{}]", names.join(" ")));
         ready(Ok(verbs::Integration {
             available: true,
             store: false,
-            on: verbs::Entries {
-                menu,
-                by_default,
-                win_e: win_e.unwrap_or(false),
-            },
+            on,
         }))
     }
 
@@ -754,6 +759,10 @@ fn a_switch_and_its_label_change_the_settings(cx: &mut TestAppContext) {
     assert!(settings(&mut visual).folder.per_folder_views);
     click(&mut visual, "settings-switch-per-folder-views");
     assert!(!settings(&mut visual).folder.per_folder_views);
+    // Downloads in groups by date is off by default.
+    assert!(!settings(&mut visual).list.group_downloads);
+    click(&mut visual, "settings-switch-group-downloads");
+    assert!(settings(&mut visual).list.group_downloads);
     // The folders have three places.
     for (i, at) in FoldersAt::ALL.into_iter().enumerate().rev() {
         click(&mut visual, &format!("settings-choice-folders-at-{i}"));

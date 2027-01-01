@@ -12,6 +12,7 @@
 //! (`ahead`).
 
 pub(super) mod ahead;
+mod corner;
 mod decode;
 mod draw;
 mod loupe;
@@ -27,6 +28,7 @@ mod viewport;
 use super::Place;
 use super::on_page::Selection;
 use super::room::Room;
+use super::sources::NotDrawn;
 use super::sources::{Sources, sources};
 use super::states::{Waiting, copied_first};
 use super::trouble::Trouble;
@@ -42,8 +44,9 @@ use decode::{Decoded, OwnSize, pixels_of};
 pub(crate) use decode::{
     MAX_BYTES, NoPicture, Permits, Whole, drawing, is_for_codecs, open, sniff, svg_text, while_waited_for,
 };
-use glint_core::postscript;
+use glint_core::{metafile, postscript};
 use glint_model::entries::FileEntry;
+use glint_model::file_types::is_metafile;
 use glint_model::format::plural;
 use glint_model::num::saturating_u64;
 use glint_model::page_text::PageText;
@@ -151,6 +154,16 @@ pub enum Backdrop {
 }
 
 impl Backdrop {
+    /// What is behind `entry` at first. A metafile is made for white paper: many are black lines and nothing else, which a
+    /// dark theme would hide.
+    fn of(entry: &FileEntry) -> Self {
+        if is_metafile(entry) {
+            Backdrop::Light
+        } else {
+            Backdrop::default()
+        }
+    }
+
     fn next(self) -> Self {
         match self {
             Backdrop::Checks => Backdrop::Dark,
@@ -399,15 +412,15 @@ impl From<&NoPicture> for Trouble {
                 "Glint shows the small picture saved in an EPS file, and this one has none. Illustrator and Photoshop save one with “Preview” set to TIFF."
             ))
             .lacking(postscript::TOOL),
-            NoPicture::NotDrawn(postscript::Error::TooSlow) => {
-                Self::new(t!("It takes too long to draw.")).passing()
-            }
             NoPicture::NotDrawn(
+                NotDrawn::Eps(postscript::Error::TooSlow) | NotDrawn::Metafile(metafile::Error::TooSlow),
+            ) => Self::new(t!("It takes too long to draw.")).passing(),
+            NoPicture::NotDrawn(NotDrawn::Eps(
                 error @ (postscript::Error::Tool(_) | postscript::Error::Io(_) | postscript::Error::Windows(_)),
-            ) => Self::new(t!("Glint couldn't run stet, the program that draws EPS files."))
+            )) => Self::new(t!("Glint couldn't run stet, the program that draws EPS files."))
                 .passing()
                 .with_raw(error),
-            NoPicture::NotDrawn(postscript::Error::Failed | postscript::Error::Stopped) | NoPicture::Unknown => {
+            NoPicture::NotDrawn(_) | NoPicture::Unknown => {
                 Self::new(t!("It's damaged, or Glint doesn't read its kind of picture."))
             }
         }
@@ -483,6 +496,7 @@ impl PictureView {
     pub fn new(entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let waiting = cx.new(|cx| Waiting::new(&entry, copied_first(&entry), cx));
         let mut view = PictureView {
+            backdrop: Backdrop::of(&entry),
             entry,
             place: Place::Pane,
             playback: None,
@@ -495,7 +509,6 @@ impl PictureView {
             text: Rc::default(),
             selection: None,
             over_text: false,
-            backdrop: Backdrop::default(),
             colors: false,
             pointer: None,
             focus: cx.focus_handle().tab_stop(true),
@@ -824,14 +837,14 @@ impl PictureView {
         .detach();
     }
 
-    /// Copy picture: the picture itself, to the clipboard.
-    fn copy(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Copy picture: the picture itself, to the clipboard. Once it is there, `say` says so.
+    fn copy(&mut self, say: impl FnOnce(&mut Window, &mut App) + 'static, window: &Window, cx: &mut Context<Self>) {
         if self.copying.is_some() {
             return;
         }
         self.copying = Some(Tool::Copy);
         cx.notify();
-        let copying = copy_picture(&self.entry.path, window, cx);
+        let copying = copy_and_say(&self.entry.path, say, window, cx);
         cx.spawn(async move |this, cx| {
             copying.await;
             this.update(cx, |this, cx| {
@@ -902,14 +915,33 @@ impl PictureView {
 /// "Copy picture": puts the picture in the file at `path` on the clipboard, to be pasted into a chat or a document as a
 /// picture, and says that it is there or why it isn't. It gets there even if the window closes meanwhile.
 pub fn copy_picture(path: &Path, window: &Window, cx: &mut App) -> Task<()> {
+    copy_and_say(path, say_copied, window, cx)
+}
+
+/// Copies the picture as [`copy_picture`] does, with `say` to say that it is on the clipboard.
+fn copy_and_say(
+    path: &Path,
+    say: impl FnOnce(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &mut App,
+) -> Task<()> {
     let copying = (sources(cx).copy)(path);
     window.spawn(cx, async move |cx| {
-        let notice = match copying.await {
-            Ok(()) => Notification::success(t!("Copied the picture")),
-            Err(error) => Notification::error(error.to_string()).title(t!("Couldn't copy the picture")),
-        };
-        cx.update(|window, cx| window.push_notification(notice, cx)).ok();
+        let copied = copying.await;
+        cx.update(|window, cx| match copied {
+            Ok(()) => say(window, cx),
+            Err(error) => {
+                let notice = Notification::error(error.to_string()).title(t!("Couldn't copy the picture"));
+                window.push_notification(notice, cx);
+            }
+        })
+        .ok();
     })
+}
+
+/// Says in a notice that a picture is on the clipboard.
+fn say_copied(window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::success(t!("Copied the picture")), cx);
 }
 
 impl Focusable for PictureView {
@@ -1016,6 +1048,19 @@ mod tests {
         assert_eq!(sniff(b"anything", "svg"), Some(ImageFormat::Svg));
         // HEIC and the rest are not GPUI's: Windows' thumbnail stands in.
         assert_eq!(sniff(b"\0\0\0\x18ftypheic", "heic"), None);
+    }
+
+    #[test]
+    fn a_metafile_that_isnt_drawn_says_why() {
+        use metafile::{Error, Failed};
+        let trouble = |why: Error| Trouble::from(&NoPicture::from(why));
+        let slow = Trouble::new("It takes too long to draw.").passing();
+        assert_eq!(trouble(Error::TooSlow), slow);
+        assert_eq!(trouble(Failed::TooLarge.into()), Trouble::too_big());
+        let damaged = Trouble::new("It's damaged, or Glint doesn't read its kind of picture.");
+        for why in [Error::Ended, Failed::Broken.into(), Failed::ForPlus.into()] {
+            assert_eq!(trouble(why), damaged);
+        }
     }
 
     #[test]

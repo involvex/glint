@@ -24,6 +24,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod handles;
+mod pad;
+mod scenery;
+mod surfaces;
+
 const STUDIO: &str = r#"{"name": "Studio", "main": "main.js", "may": [{"looks": true, "why": "It makes themes"}],
     "places": [{"label": "Workshop", "call": "studio", "icon": "palette", "beside": true}],
     "commands": [{"label": "Colors of it…", "call": "colors", "beside": true}]}"#;

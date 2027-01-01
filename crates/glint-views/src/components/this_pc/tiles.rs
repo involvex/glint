@@ -2,6 +2,7 @@
 
 use super::{DriveTile, FOLDER_GROUP, FolderCards, KnownTile, ThisPc, ThisPcEvent, model};
 use crate::components::file_grid::given_icon;
+use crate::components::menus::tooltip_under;
 use crate::explorer::DriveKind;
 use crate::kit::prelude::*;
 use crate::{t, theme};
@@ -36,7 +37,7 @@ impl ThisPc {
             .role(Role::Button)
             .aria_label(tile.name.clone())
             .aria_description(tip.clone())
-            .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+            .tooltip(move |window, cx| tooltip_under(tip.clone(), window, cx))
             .test_support()
             .track_focus(&tile.focus)
             .focus_visible(|style| style.border_color(ring))
@@ -75,6 +76,7 @@ impl ThisPc {
                     cx.emit(ThisPcEvent::ContextMenu {
                         path: menu_path.clone(),
                         position: event.position,
+                        shift: event.modifiers.shift,
                     });
                 }),
             )
@@ -114,7 +116,7 @@ impl ThisPc {
                 .bg(t.warning.opacity(0.15))
                 .text_color(theme::Tone::Amber.bar_text(t.dark))
                 .text_size(theme::size::XXS)
-                .tooltip(move |window, cx| tooltip(wsl_tip.clone(), window, cx))
+                .tooltip(move |window, cx| tooltip_under(wsl_tip.clone(), window, cx))
                 .child(t!("Linux"))
         });
         let file_system = (tile.kind != DriveKind::Wsl && !tile.fs.is_empty()).then(|| {
@@ -259,6 +261,7 @@ impl ThisPc {
                     cx.emit(ThisPcEvent::ContextMenu {
                         path: menu_path.clone(),
                         position: event.position,
+                        shift: event.modifiers.shift,
                     });
                 }),
             )
@@ -333,7 +336,7 @@ impl ThisPc {
             .text_color(foreground)
     }
 
-    /// The quick actions of a drive: eject (removable and disc drives), then map, recent changes and duplicates
+    /// The quick actions of a drive: eject (removable drives, disks that can be taken out and disc drives), then map, recent changes and duplicates
     /// (drives with a size). Each is its own tab stop, and a click on one doesn't open the drive. They are hidden
     /// until the tile is hovered or has the focus inside it.
     fn tile_actions(
@@ -343,13 +346,11 @@ impl ThisPc {
         focus_within: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let name = tile.title.clone();
         let eject_path = tile.path.clone();
-        let eject_name = name.clone();
         let usage_path = tile.path.clone();
         let recent_path = tile.path.clone();
 
-        let eject = model::is_ejectable(tile.kind).then(|| {
+        let eject = tile.eject.clone().map(|name| {
             let label = t!("Safely eject {name}", name = name.clone());
             Button::new(("this-pc-eject", index))
                 .ghost()
@@ -359,7 +360,7 @@ impl ThisPc {
                 .tooltip(label)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    super::eject(&eject_path, eject_name.clone(), window, cx);
+                    super::eject(&eject_path, name.clone(), window, cx);
                 })
         });
         let (map, recent) = if tile.total > 0 {

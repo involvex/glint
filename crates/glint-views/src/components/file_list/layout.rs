@@ -17,7 +17,7 @@ pub(super) fn default_rems(width: Column) -> f32 {
     match width {
         Column::Date | Column::Taken => 9.5,
         Column::Type => 8.,
-        Column::Size => 5.5,
+        Column::Size | Column::Width | Column::Height => 5.5,
         // The marks' columns are a label's pill, a few tags' chips and a comment's first line. The size on the disk is as
         // short as the size, its name isn't.
         Column::Dimensions | Column::Label | Column::OnDisk => 7.,
@@ -52,6 +52,8 @@ pub(super) fn saved_width(widths: &ColumnWidths, width: Column) -> Option<f64> {
         Column::OnDisk => widths.on_disk,
         Column::Taken => widths.taken,
         Column::Dimensions => widths.dimensions,
+        Column::Width => widths.width,
+        Column::Height => widths.height,
         Column::Duration => widths.duration,
         Column::FrameRate => widths.frame_rate,
         Column::Artist => widths.artist,
@@ -72,6 +74,8 @@ pub(super) fn set_saved_width(widths: &mut ColumnWidths, width: Column, value: O
         Column::OnDisk => &mut widths.on_disk,
         Column::Taken => &mut widths.taken,
         Column::Dimensions => &mut widths.dimensions,
+        Column::Width => &mut widths.width,
+        Column::Height => &mut widths.height,
         Column::Duration => &mut widths.duration,
         Column::FrameRate => &mut widths.frame_rate,
         Column::Artist => &mut widths.artist,
@@ -94,6 +98,15 @@ pub(super) fn set_saved_width(widths: &mut ColumnWidths, width: Column, value: O
 pub(super) fn clamp_width(width: f32) -> f32 {
     // The limits are whole, so rounding after the clamp gives what rounding before it would.
     (width.clamp(MIN_WIDTH, MAX_WIDTH) + 0.5).floor()
+}
+
+/// The narrowest the names' column can be dragged where the list scrolls sideways, and the widest.
+const NAME_MIN: f32 = 120.;
+const NAME_MAX: f32 = 960.;
+
+/// A dragged width of the names' column kept between those.
+pub(super) fn clamp_name(width: f32) -> f32 {
+    (width.clamp(NAME_MIN, NAME_MAX) + 0.5).floor()
 }
 
 /// The widths of the columns `before` and `after` a line dragged `by` towards the start edge. What the one after it
@@ -203,10 +216,63 @@ fn leave_room(tracks: &mut Vec<GridTrack>, at: DropAt, width_of: impl Fn(ColumnI
     }
 }
 
+/// How the columns in sight stand along the list, for one that is dragged among them. In pixels, counted from the end of the
+/// list, where the last one is.
+pub(super) struct Standing {
+    /// How wide each is, and the room before it.
+    pub columns: Vec<(f32, f32)>,
+    /// The room after the last.
+    pub rest: f32,
+}
+
+impl Standing {
+    /// Which of them is at `at`, with half of the room on both sides of it. All that is before the first is the first one's,
+    /// and all after the last the last one's.
+    pub(super) fn at(&self, at: f32) -> usize {
+        let mut edge = self.rest;
+        let passed = self.columns.iter().rev().take_while(|(width, room)| {
+            edge += width + room;
+            at > edge - room / 2.
+        });
+        (self.columns.len() - passed.count()).saturating_sub(1)
+    }
+
+    /// The middle of the room after the first `before` of them.
+    pub(super) fn line(&self, before: usize) -> f32 {
+        let after = self.columns.get(before..).and_then(<[_]>::split_first);
+        let Some(((width, room), later)) = after else {
+            return self.rest / 2.;
+        };
+        let later: f32 = later.iter().map(|(width, room)| width + room).sum();
+        self.rest + later + width + room / 2.
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use glint_model::plugins::OfPlugin;
+
+    #[test]
+    fn every_place_along_the_header_is_a_columns() {
+        // From the end: 12 free, 80 of the size, twice the room, 100 of the type, 12, 150 of the date and 12.
+        let standing = Standing {
+            columns: vec![(150., 12.), (100., 12.), (80., 24.)],
+            rest: 12.,
+        };
+        let at = |at: f32| standing.at(at);
+        assert_eq!((at(-40.), at(0.), at(52.), at(104.)), (2, 2, 2, 2), "past the end too");
+        assert_eq!((at(105.), at(166.), at(222.)), (1, 1, 1));
+        assert_eq!((at(223.), at(303.), at(900.)), (0, 0, 0), "and the names");
+        // The lines are where one ends and the next begins.
+        let lines = [0, 1, 2, 3].map(|before| standing.line(before));
+        assert_eq!(lines, [384., 222., 104., 6.]);
+        let none = Standing {
+            columns: Vec::new(),
+            rest: 12.,
+        };
+        assert_eq!((none.at(40.), none.line(0)), (0, 6.));
+    }
 
     #[test]
     fn widths_are_kept_between_the_limits_and_whole() {

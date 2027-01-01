@@ -18,18 +18,20 @@ mod layout;
 pub(crate) mod lego;
 pub(crate) mod name_click;
 pub(crate) mod name_line;
+mod order;
 pub(crate) mod pointer;
 mod press;
 mod rename;
 mod rename_ideas;
 pub(crate) mod settle;
+mod sideways;
 mod states;
 #[cfg(test)]
 mod tests;
 mod thumbs;
 mod titles;
 
-pub(crate) use cells::{FLASH, flash_strength, link_words};
+pub(crate) use cells::{FLASH, flash_strength, header_count, link_words};
 pub use cells::{ROW_HEIGHT, drop_path};
 pub(crate) use press::{goes_up, open_pressed};
 pub use rename::{
@@ -47,6 +49,7 @@ use crate::actions;
 use crate::components::autoscroll::{self, Autoscroll};
 use crate::components::dragged_mark::{self, Onto};
 use crate::components::file_grid::thumbnail::{self, Thumbnails};
+use crate::components::group_titles::{Grouped, TitleMenu};
 use crate::components::held_files::HeldFiles;
 use crate::components::read_ahead::ReadAhead;
 use crate::components::row_facts::{self, Media, RowFacts, Want};
@@ -58,7 +61,7 @@ use crate::components::whereabouts::Thumb;
 use crate::components::{disk_usage, time_machine};
 use crate::explorer::{
     self, Comparison, Explorer, ExplorerEvent, FindError, FindRun, LoadState, NoAccess, NotSearched, Rows, Selection,
-    TabId, TakenUp,
+    TabId, TakenUp, ViewMode,
 };
 use crate::i18n;
 use crate::kit::prelude::*;
@@ -66,8 +69,8 @@ use crate::plugins::draw::is_at_its_end;
 use crate::plugins::{self, Columns, PluginMarks, Signs};
 use crate::theme::{self, Tokens};
 use crate::{state, t};
-use glint_model::columns::{ColumnId, FolderKind, GridTrack};
-use glint_model::entries::{FileEntry, FoldersAt, Sort};
+use glint_model::columns::{ColumnId, FolderKind, GridTrack, grid_tracks};
+use glint_model::entries::{FileEntry, FoldersAt, Sort, is_hidden};
 use glint_model::groups::GroupBy;
 use glint_model::location::Location;
 use glint_model::num::{nearest_f32, saturating_usize};
@@ -80,6 +83,7 @@ use incoming::DropAt;
 use name_click::NameClick;
 use pointer::{Marquee, layout_rows};
 use rename::RenameBox;
+use sideways::{Across, Sideways};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -147,18 +151,36 @@ pub struct DragFromArchive {
 
 impl EventEmitter<DragFromArchive> for FileList {}
 
+/// A line between columns, which is dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    /// One of the two gives what the other gains, and the rest stay where they are. Before the first column it is the name
+    /// that gives, which takes what room the others leave.
+    Between { before: Option<Column>, after: Column },
+    /// The one that ends there is as wide as it is dragged, and what comes after it moves along, in a list that scrolls
+    /// sideways. None for the names.
+    After(Option<Column>),
+}
+
+impl Line {
+    /// The columns whose widths it changes: the one before it, and the one after it.
+    fn columns(self) -> (Option<Column>, Option<Column>) {
+        match self {
+            Line::Between { before, after } => (before, Some(after)),
+            Line::After(before) => (before, None),
+        }
+    }
+}
+
 /// The line between two columns being dragged.
 struct Resize {
-    /// The column that ends at the line. None where the name does: it takes what room the others leave.
-    before: Option<Column>,
-    /// The column that starts at the line.
-    after: Column,
+    line: Line,
     /// Where the pointer was when the drag began.
     from: Pixels,
-    /// The widths of the two then, in pixels.
-    start: (Option<f32>, f32),
+    /// The widths then of the column before the line and the one after it, in pixels, where these are the line's to change.
+    start: (Option<f32>, Option<f32>),
     /// Their widths now, once the pointer has moved.
-    now: Option<(Option<f32>, f32)>,
+    now: Option<(Option<f32>, Option<f32>)>,
 }
 
 /// A press on a row of a selection of several: they stay selected until the button is released, so all of them can be
@@ -327,8 +349,12 @@ pub(crate) struct Frame {
     pub rows: Rows,
     pub selected: Selection,
     pub focus_path: Option<PathBuf>,
+    /// The row that it is on.
+    pub focus_at: Option<usize>,
     pub renaming: Option<PathBuf>,
     pub tracks: Vec<Track>,
+    /// How they are laid out where they don't fit and are scrolled to.
+    pub across: Option<Across>,
     /// Those of them that are plugins' columns.
     pub added: Vec<Added>,
     /// How the dates in them are written.
@@ -406,18 +432,19 @@ pub(crate) struct Frame {
 pub(crate) struct Peek {
     /// The folder, as it was read ahead.
     pub path: Location,
-    /// "6 folders · 15 files · 12.6 MB".
+    /// "6 folders · 15 files (12.6 MB)".
     pub facts: FactLine,
     /// Its make-up: each kind's color and share, commonest first (the head's band, small).
     pub band: Vec<(Hsla, f32)>,
 }
 
 impl Peek {
-    /// What `listed` holds, in the head's words and colors.
-    fn of(path: &Location, listed: &explorer::Listed) -> Peek {
-        use crate::components::pane_head::{facts_of, shares};
-        use crate::components::status_bar::summary::spectrum_sized;
-        let kinds = spectrum_sized(&listed.entries, None);
+    /// What `listed` holds, in the head's words and colors. As there, hidden items count only while they are shown.
+    fn of(path: &Location, listed: &explorer::Listed, show_hidden: bool) -> Peek {
+        use crate::components::pane_head::{line_of, shares};
+        use crate::components::status_bar::summary::spectrum_sized_filtered;
+        let kinds = spectrum_sized_filtered(&listed.entries, None, !show_hidden);
+        let counted = listed.entries.iter().filter(|entry| show_hidden || !is_hidden(entry));
         let band = kinds
             .iter()
             .zip(shares(&kinds))
@@ -428,7 +455,7 @@ impl Peek {
             .collect();
         Peek {
             path: path.clone(),
-            facts: FactLine::of(facts_of(listed.entries.len(), &kinds)),
+            facts: line_of(counted.count(), &kinds),
             band,
         }
     }
@@ -445,8 +472,9 @@ impl Peek {
 pub(crate) struct Peeks {
     known: Vec<(SeenListing, Rc<Peek>)>,
     list: Rc<Vec<Peek>>,
-    /// The explorer's [`Explorer::prefetch_generation`] when `list` was made; None before the first read.
-    generation: Option<u64>,
+    /// The explorer's [`Explorer::prefetch_generation`] when `list` was made, and whether hidden items were shown; None
+    /// before the first read.
+    made_of: Option<(u64, bool)>,
     /// How many times the explorer's peeks were walked and sorted (what a test says the frames cost).
     #[cfg(test)]
     walks: usize,
@@ -455,12 +483,15 @@ pub(crate) struct Peeks {
 impl Peeks {
     /// The peeks as the explorer has them now, newest first: the same list as last frame's when nothing changed,
     /// and then nothing is walked, sorted or allocated: a frame asks one number.
-    pub(crate) fn read(&mut self, explorer: &Explorer) -> Rc<Vec<Peek>> {
-        let generation = explorer.prefetch_generation();
-        if self.generation == Some(generation) {
+    pub(crate) fn read(&mut self, explorer: &Explorer, show_hidden: bool) -> Rc<Vec<Peek>> {
+        let made_of = Some((explorer.prefetch_generation(), show_hidden));
+        if self.made_of == made_of {
             return self.list.clone();
         }
-        self.generation = Some(generation);
+        if self.made_of.is_some_and(|(_, shown)| shown != show_hidden) {
+            self.known.clear();
+        }
+        self.made_of = made_of;
         #[cfg(test)]
         {
             self.walks += 1;
@@ -475,7 +506,10 @@ impl Peeks {
                     .find(|(seen, peek)| seen.is(&listed.entries) && peek.path == *path);
                 (
                     SeenListing::of(&listed.entries),
-                    known.map_or_else(|| Rc::new(Peek::of(path, listed)), |(_, peek)| peek.clone()),
+                    known.map_or_else(
+                        || Rc::new(Peek::of(path, listed, show_hidden)),
+                        |(_, peek)| peek.clone(),
+                    ),
                 )
             })
             .collect();
@@ -530,12 +564,20 @@ pub struct FileList {
     /// And the width of the box the whole view was drawn in.
     box_width: f32,
     resizing: Option<Resize>,
+    /// How far the columns are scrolled that don't fit.
+    sideways: Sideways,
     /// Which rows were selected just now: their fill eases in.
     eased: calm::Eased,
     /// The header's right-click menu, while it is open.
     header_menu: Option<header::HeaderOpen>,
     /// When a press on the header closed that menu.
     header_dismissed: Option<Instant>,
+    /// The menu of a group's title, while it is open.
+    title_menu: Option<TitleMenu>,
+    /// The right button being handled went down on the head of this column.
+    on_head: Option<ColumnId>,
+    /// Where the column being dragged by its head would land.
+    lands: Option<order::Lands>,
     rename: Option<RenameBox>,
     typeahead: Entity<TypeAhead>,
     press: Option<Press>,
@@ -635,9 +677,13 @@ impl FileList {
             width: Rc::new(Cell::new(0.)),
             box_width: 0.,
             resizing: None,
+            sideways: Sideways::default(),
             eased: calm::Eased::default(),
             header_menu: None,
+            title_menu: None,
             header_dismissed: None,
+            on_head: None,
+            lands: None,
             rename: None,
             typeahead: cx.new(|_| TypeAhead::new(glint_win::input::keyboards)),
             press: None,
@@ -997,9 +1043,7 @@ impl FileList {
         if let Some(path) = self.to_top.take()
             && let Some(index) = view.rows.position_of(&path)
         {
-            // Not under the title that stays at the top.
-            let title = usize::from(view.rows.is_grouped());
-            let line = layout_rows::line_of_row(&view.rows, index).saturating_sub(title);
+            let line = layout_rows::line_of_row(&view.rows, index).saturating_sub(titles::over(&view.rows, index));
             let top = nearest_f32(line) * f32::from(ROW_HEIGHT.to_pixels(window.rem_size()));
             self.scroll.0.borrow().base_handle.set_offset(point(px(0.), px(-top)));
         }
@@ -1092,10 +1136,8 @@ impl FileList {
         if self.shown.scrolled_to != focus_index {
             if !restoring && let Some(index) = focus_index {
                 let line = layout_rows::line_of_row(&view.rows, index);
-                // Not under the title that stays at the top.
-                let title = usize::from(view.rows.is_grouped());
                 self.scroll
-                    .scroll_to_item_with_offset(line, ScrollStrategy::Nearest, title);
+                    .scroll_to_item_with_offset(line, ScrollStrategy::Nearest, titles::over(&view.rows, index));
             }
             self.shown.scrolled_to = focus_index;
         }
@@ -1123,7 +1165,11 @@ impl FileList {
             _ => true,
         };
         let columns: Vec<ColumnId> = view.columns.iter().copied().filter(is_there).collect();
-        let (tracks, dates) = layout::fit(&columns, view.source.located(), rems_wide, |id| width_of(id) / rem);
+        let (tracks, dates) = if self.keeps_columns(cx) {
+            (grid_tracks(&columns, view.source.located()).full, layout::Dates::Whole)
+        } else {
+            layout::fit(&columns, view.source.located(), rems_wide, |id| width_of(id) / rem)
+        };
         let is_at_the_end = |id: ColumnId| match id {
             ColumnId::Plugin(of) => is_at_its_end(known.about(of).1),
             _ => id.def().end,
@@ -1142,6 +1188,12 @@ impl FileList {
             }
         });
         (tracks.collect(), dates)
+    }
+
+    /// Whether the list keeps the columns that don't fit. The middle of the Columns view never does.
+    fn keeps_columns(&self, cx: &App) -> bool {
+        let tab = self.explorer.read(cx).pane_tab(self.pane);
+        state::settings(cx).list.keep_columns && tab.is_some_and(|tab| tab.view != ViewMode::Columns)
     }
 
     /// The plugins' columns among `tracks`.
@@ -1275,8 +1327,10 @@ impl Frame {
             rows: Rows::empty(),
             selected: Selection::default(),
             focus_path: None,
+            focus_at: None,
             renaming: None,
             tracks: Vec::new(),
+            across: None,
             added: Vec::new(),
             dates: layout::Dates::default(),
             facts_key: String::new(),
@@ -1327,6 +1381,24 @@ impl Frame {
     }
 }
 
+impl Grouped for FileList {
+    fn pane(&self) -> usize {
+        self.pane
+    }
+
+    fn explorer(&self) -> Entity<Explorer> {
+        self.explorer.clone()
+    }
+
+    fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_focus(window, cx);
+    }
+
+    fn title_menu(&mut self) -> &mut Option<TitleMenu> {
+        &mut self.title_menu
+    }
+}
+
 impl Focusable for FileList {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1339,6 +1411,10 @@ impl FileList {
     fn settle_rows(&mut self, view: &TabView, window: &Window, cx: &App) {
         let old = self.frame.clone();
         if old.rows.same_lists(&view.rows) {
+            // Folded or unfolded, all under a title moves by as much as it may have: it is shown where it is.
+            if old.rows.layout() != view.rows.layout() {
+                self.settle = None;
+            }
             return;
         }
         let same_list =
@@ -1381,6 +1457,7 @@ impl FileList {
         cx: &mut Context<Self>,
     ) -> Rc<Frame> {
         let (tracks, dates) = self.tracks(view, window, cx);
+        let across = self.across(&tracks, window, cx);
         let added = self.added(&tracks, cx);
         let (fresh, fresh_turn) = self.eased.read(view.id, &view.selection, cx);
         let explorer = self.explorer.read(cx);
@@ -1390,7 +1467,7 @@ impl FileList {
         let settings = state::settings(cx);
         let thumbnails = settings.preview.list_thumbnails;
         let stripe = settings.list.stripes.then(|| theme::stripe(t));
-        let peeks = self.peeks.read(explorer);
+        let peeks = self.peeks.read(explorer, settings.show_hidden);
         // The rows' pictures on their way from the grid's tiles: drawn again each frame until they are in.
         let morph = self.morph.take().and_then(|morph| {
             let along = morph.progress(cx.background_executor().now())?;
@@ -1416,6 +1493,7 @@ impl FileList {
             rows: view.rows.clone(),
             selected: view.selection.clone(),
             focus_path: view.selection.focus().map(Path::to_path_buf),
+            focus_at: self.shown.focus.as_ref().and_then(|(_, at)| *at),
             renaming: view.renaming.clone(),
             media: if tracks
                 .iter()
@@ -1426,6 +1504,7 @@ impl FileList {
                 Media::None
             },
             tracks,
+            across,
             added,
             dates,
             facts_key: view.facts_key.clone(),
@@ -1494,6 +1573,11 @@ impl FileList {
     ) -> impl IntoElement + use<> {
         let measure = self.width_probe(cx);
         let thumb = Thumb::of(&self.scroll, window, cx);
+        // What is stuck on the window can go a little of the way the files go: those of the pane the keyboard is in.
+        if !frame.inactive {
+            let by = self.scroll.0.borrow().base_handle.offset();
+            crate::art::files_scrolled(by, window, cx);
+        }
         let (first, page) = self.in_view(&frame.rows, window);
         let whereabouts = thumb.label(&frame.rows, first, page, view.sort.key, cx);
         let (gone, along) = frame
@@ -1569,6 +1653,7 @@ impl FileList {
         let area_bounds = self.area.clone();
         let this = cx.weak_entity();
         let canvas_this = self.tracker();
+        let scrolled = this.clone();
         canvas(
             move |bounds, window, _| {
                 area_bounds.set(bounds);
@@ -1583,7 +1668,10 @@ impl FileList {
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
             // A press or a marquee follows the pointer wherever it goes in the window; the zoom is the list's own.
-            move |_, hitbox, window, _| canvas_this.track(hitbox.id, window),
+            move |_, hitbox, window, _| {
+                Self::hears_sideways(scrolled, hitbox.id, window);
+                canvas_this.track(hitbox.id, window);
+            },
         )
         .absolute()
         .size_full()
@@ -1656,7 +1744,11 @@ impl FileList {
             .size_full()
             .min_h_0()
             .relative()
-            .key_context("FileList");
+            // The menus of the header and of a group are in it, and have the keys while they are open: Enter chooses there,
+            // and opens no file.
+            .when(self.header_menu.is_none() && self.title_menu.is_none(), |root| {
+                root.key_context("FileList")
+            });
         let reading = crate::perf::span("list read tab");
         let Some(view) = self.read_tab(cx) else {
             let root = root.aria_label(t!("Files")).track_focus(&self.focus);
@@ -1664,6 +1756,7 @@ impl FileList {
         };
         drop(reading);
         let syncing = crate::perf::span("list sync");
+        self.stay_as_folded(&view, window);
         self.sync(&view, window, cx);
         self.settle_rows(&view, window, cx);
         drop(syncing);
@@ -1715,8 +1808,8 @@ impl FileList {
             // With nothing over them, the rows begin clear of the sheet's round corner.
             .when(!is_headed, |this| this.pt(space(1.)))
             .children(header)
-            .child(area)
-            .children(self.header_menu_layer())
+            .child(self.with_bar(area, &frame))
+            .children(self.over_rows(&frame, &t))
             // The folder shown takes the files: a dashed outline round the list.
             .when(folder_drop, |this| {
                 this.child(
