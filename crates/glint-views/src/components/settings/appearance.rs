@@ -105,6 +105,16 @@ impl SettingsView {
     pub(super) fn hidden_parts(s: &Settings, t: &theme::Tokens) -> AnyElement {
         let rows = vec![
             Self::flag(
+                "one-row",
+                t!("Address and toolbar in one row"),
+                Some(t!(
+                    "The toolbar is beside the address, with icons only, and the rows are lower. In a window too narrow for both it is in its own place"
+                )),
+                s.title_bar.one_row,
+                |s, v| s.title_bar.one_row = v,
+                t,
+            ),
+            Self::flag(
                 "hide-head",
                 t!("Hide the folder header"),
                 Some(t!(
@@ -147,6 +157,38 @@ impl SettingsView {
             ),
         ];
         widgets::section("hidden-parts", t!("More room for the files"), None, rows, t)
+    }
+
+    /// What the bar under the files says.
+    pub(super) fn status_bar(s: &Settings, t: &theme::Tokens, cx: &App) -> AnyElement {
+        let rows = vec![
+            Self::flag(
+                "status-dates",
+                t!("Dates of the selected item"),
+                Some(t!(
+                    "When it was created and modified, after its size. They are left out where there is no room for them"
+                )),
+                s.status.dates,
+                |s, v| s.status.dates = v,
+                t,
+            ),
+            Self::choice(
+                named(
+                    "notices",
+                    // For translators: where Glint says what it did or what went wrong, such as "Moved 3 items", with Undo.
+                    t!("Where notices appear"),
+                    Some(t!(
+                        "In the status bar they cover no files. Where it has no room for one, it is over the files as well"
+                    )),
+                ),
+                &s.status.notices,
+                vec![(false, t!("Over the files")), (true, t!("In the status bar"))],
+                |s, v| s.status.notices = v,
+                t,
+                cx,
+            ),
+        ];
+        widgets::section("status-bar", t!("Status bar"), None, rows, t)
     }
 }
 

@@ -2,9 +2,10 @@
 
 use super::ground::Ground;
 use super::region::Region;
-use super::{Tokens, from_rgb, text_on};
+use super::{Tokens, code, from_rgb, text_on};
 use glint_model::style::{
-    BarFill, Color, Fill, GlassOn, Glow, HeadCover, Hues, Lines, Palette, SheetShape, Style, Tones, Usual, Written,
+    BarFill, Color, Fill, GlassOn, Glow, HeadCover, Lines, Palette, SheetShape, Style, SyntaxColors, Tones, Usual,
+    Written,
 };
 use gpui_kit::{Hsla, Rgba};
 
@@ -114,8 +115,8 @@ impl Dress {
             palette.preview.map(block),
             Some(block(palette.selection.unwrap_or(accent))),
             palette.card.map(|card| Tokens {
-                card: of_color(card),
-                ..block(card.into())
+                card: of_color(card.middle()),
+                ..block(card)
             }),
         ];
         let mut t = t;
@@ -123,26 +124,38 @@ impl Dress {
             tint(&mut t, colors.on.accent, palette.accent.is_some());
         }
         if palette.has_grounds() {
-            let sheet = colors.sheet;
+            let sheet = colors.sheet.middle();
             // What stands on the window itself, with no sheet between, has white to stand out with.
             let paper = if open && !t.dark {
                 sheet.toward(Color::WHITE, 0.6)
             } else {
                 sheet
             };
-            lay(&mut t, colors.window.middle(), sheet, paper, colors.panel, &colors.on);
+            lay(
+                &mut t,
+                colors.window.middle(),
+                sheet,
+                paper,
+                colors.panel.middle(),
+                &colors.on,
+            );
         }
         sweep(&mut t, palette.accent);
-        color_code(&mut t, &palette.hues);
+        color_code(&mut t, palette, palette.has_grounds());
         color_folders(&mut t, palette, colors.on.folder, style.drawn.tones);
         // The sidebar is on the window, and has these colors too where it has none of its own.
-        let rail = if turned { colors.sheet.into() } else { colors.window };
+        let rail = if turned { colors.sheet } else { colors.window };
         color_drive_bars(&mut t, palette, rail);
         if let Some(selection) = palette.selection {
-            select(&mut t, selection.first);
+            select(&mut t, selection.first());
         }
-        let mut sheet = thin(veil(ruled(t, style.lines, palette.line), style), style);
-        sheet.ground = Ground::plain(sheet.background);
+        let line = palette.line.map(Fill::middle);
+        let mut sheet = thin(veil(ruled(t, style.lines, line), style), style);
+        // A sheet of more colors than one has them where all of it is drawn, and is one color to everything else.
+        sheet.ground = match palette.sheet {
+            Some(many) if !many.is_plain() => colors.sheet.into(),
+            _ => Ground::plain(sheet.background),
+        };
         Self {
             // As it was, where nothing says another: a color that goes there and back is a hair off.
             window: palette
@@ -179,14 +192,14 @@ fn on_its_own(fill: Fill, stands_alone: bool, on: &Written, palette: &Palette, s
     };
     lay(&mut t, ground, sheet, paper, panel, on);
     sweep(&mut t, palette.accent);
-    color_code(&mut t, &palette.hues);
+    color_code(&mut t, palette, true);
     color_folders(&mut t, palette, on.folder, style.drawn.tones);
     color_drive_bars(&mut t, palette, fill);
     if let Some(selection) = palette.selection.filter(|_| !stands_alone) {
-        select(&mut t, selection.first);
+        select(&mut t, selection.first());
     }
     t.ground = fill.into();
-    ruled(t, style.lines, palette.line)
+    ruled(t, style.lines, palette.line.map(Fill::middle))
 }
 
 /// What is selected in `selection`: as much of it as leaves what is written there readable.
@@ -203,12 +216,8 @@ fn select(t: &mut Tokens, selection: Color) {
 
 /// The glint between the two colors of an `accent` that goes from one to another.
 fn sweep(t: &mut Tokens, accent: Option<Fill>) {
-    if let Some(Fill {
-        first,
-        second: Some(second),
-        ..
-    }) = accent
-    {
+    let ends = accent.and_then(|accent| Some((accent.first(), accent.second()?)));
+    if let Some((first, second)) = ends {
         (t.glint_from, t.glint_to) = (of_color(first), of_color(second));
     }
 }
@@ -306,6 +315,7 @@ fn lay(t: &mut Tokens, window: Color, sheet: Color, paper: Color, panel: Color, 
         (&mut t.tk_function, 4.5),
         (&mut t.tk_tag, 4.5),
         (&mut t.tk_attr, 3.),
+        (&mut t.tk_key, 4.5),
     ] {
         let own = as_color(*sign);
         let read = own.readable_on(sheet, least);
@@ -315,29 +325,38 @@ fn lay(t: &mut Tokens, window: Color, sheet: Color, paper: Color, panel: Color, 
     }
 }
 
-/// Code, and what has a meaning, in the hues chosen, as most editors give them out: words of the language in purple, texts
-/// in green, numbers in orange, functions in blue.
-fn color_code(t: &mut Tokens, hues: &Hues) {
-    if hues.is_empty() {
-        return;
-    }
+/// Code in the colors that `palette` has for it, and what has a meaning in the hues it has chosen. Whether the ground these
+/// are on `is_chosen` is for the kit's own colors of code.
+fn color_code(t: &mut Tokens, palette: &Palette, is_chosen: bool) {
     let sheet = as_color(t.background);
+    let (hues, colors) = (&palette.hues, SyntaxColors::of(palette).readable_on(&[sheet]));
+    t.code = code::written(t, &colors, is_chosen);
+    for (token, color) in [
+        (&mut t.tk_keyword, colors.keyword),
+        (&mut t.tk_string, colors.string),
+        (&mut t.tk_number, colors.number),
+        (&mut t.tk_function, colors.function),
+        (&mut t.tk_tag, colors.tag),
+        (&mut t.tk_attr, colors.attr),
+        // The keys are as functions are where none says how they are.
+        (&mut t.tk_key, palette.syntax.and(colors.attr).or(colors.function)),
+    ] {
+        if let Some(color) = color {
+            *token = of_color(color);
+        }
+    }
     for (token, hue, least) in [
         (&mut t.destructive, hues.red, 4.5),
         (&mut t.success, hues.green, 3.),
         (&mut t.warning, hues.yellow.or(hues.orange), 3.),
-        (&mut t.tk_keyword, hues.purple.or(hues.pink), 4.5),
-        (&mut t.tk_string, hues.green, 4.5),
-        (&mut t.tk_number, hues.orange, 4.5),
-        (&mut t.tk_function, hues.blue, 4.5),
-        (&mut t.tk_tag, hues.red, 4.5),
-        (&mut t.tk_attr, hues.yellow, 4.5),
     ] {
         if let Some(hue) = hue {
             *token = of_color(hue.readable_on(sheet, least));
         }
     }
-    t.destructive_foreground = text_on(as_color(t.destructive).0);
+    if !hues.is_empty() {
+        t.destructive_foreground = text_on(as_color(t.destructive).0);
+    }
 }
 
 /// The bars that show how full a drive is in the color the `palette` has for them, or in the nearest to it that is told

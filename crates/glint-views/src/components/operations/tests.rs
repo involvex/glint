@@ -18,6 +18,7 @@ fn own(doing: Doing, count: usize) -> Own {
         count,
         name: Some("trip.jpg".into()),
         dest: matches!(doing, Doing::Copying | Doing::Moving).then(|| r"D:\Backup".into()),
+        asks_in: None,
     }
 }
 
@@ -541,6 +542,19 @@ fn closing_the_window_cancels_the_one_in_it_and_asks_about_several(cx: &mut Test
     tell(&mut visual, &view, &[]);
     assert!(close(&mut visual), "nothing goes on in it");
     assert!(sent.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn its_first_row_moves_the_window_but_for_the_two_buttons(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, view, _) = open(cx);
+    tell(&mut visual, &view, &[copying(1)]);
+    testing::assert_frame_buttons(
+        &mut visual,
+        "operations-title",
+        "operations-minimize",
+        "operations-close",
+    );
 }
 
 #[gpui_kit::test]

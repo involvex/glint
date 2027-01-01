@@ -43,8 +43,9 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
-    # Whether a phone or a camera is plugged in (shell/device.rs).
+    # Whether a phone or a camera is plugged in (shell/device.rs), and disks that can be taken out (disks.rs).
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     # The window's calls that move here from glint-ui: the video and audio preview (Media Foundation's media engine,
     # frames copied through a Direct3D 11 texture), files dropped on the window, and the start's timings. glint-ui
     # builds them already, so the build's features don't change.
@@ -88,6 +89,8 @@ windows = { workspace = true, features = [
     "Win32_System_JobObjects",
     # Pipes that only the user's own programs open (pipes.rs), as glint-index makes them.
     "Win32_System_Pipes",
+    # Which session a process is in (process.rs): Everything's pipe is named after it.
+    "Win32_System_RemoteDesktop",
     # Which window comes to the front (window.rs: FrontHook), which glint-core's file dialog keys heard before.
     "Win32_UI_Accessibility",
     # What the internet connection costs (network/cost.rs) and the processes running (process.rs).
@@ -105,6 +108,8 @@ windows = { workspace = true, features = [
     "Win32_Security_Authorization",
     # Staying awake while files are copied (power.rs). GPUI builds this already, so the build's features don't change.
     "Win32_System_Power",
+    # Holding a shutdown up while something isn't saved (session_end.rs).
+    "Win32_System_Shutdown",
 ] }
 windows-core = "0.101"
 windows-registry.workspace = true

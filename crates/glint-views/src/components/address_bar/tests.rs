@@ -1026,6 +1026,43 @@ fn a_click_on_a_suggestion_opens_it_without_the_box_giving_up_first(cx: &mut Tes
     assert!(!rig.bar.read_with(&rig.visual, |bar, _| bar.is_editing()));
 }
 
+/// Issue #184.
+#[gpui_kit::test]
+fn the_arrow_beside_the_box_opens_what_is_typed(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users\\me");
+    rig.disk.on_resolve("C:\\Users\\", "C:\\Users", true);
+    assert!(!rig.has("Go to this address"), "there is nothing typed to go to");
+    // What isn't there leaves the box open, with the keyboard in it.
+    rig.focus_address();
+    rig.type_text("Acme");
+    rig.click("address-go");
+    assert!(rig.bar.read_with(&rig.visual, |bar, _| bar.is_editing()));
+    // Nor does a click on the arrow with another button close it.
+    let arrow = testing::by_id(&mut rig.visual, "address-go").bounds().center();
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        rig.visual.update(|window, cx| {
+            window.pointer_down(arrow, button, cx);
+            window.pointer_up(arrow, button, cx);
+        });
+        rig.settle();
+        assert!(rig.bar.read_with(&rig.visual, |bar, _| bar.is_editing()), "{button:?}");
+    }
+    rig.type_text("!");
+    assert_eq!(rig.address_text(), "Acme!");
+    // It is the text that opens, not the suggestion that the pointer lit on its way.
+    rig.press("escape");
+    rig.focus_address();
+    rig.type_text("C:\\Users\\");
+    rig.press("down");
+    let lit = testing::by_id(&mut rig.visual, ("address-suggestion", 0usize)).selected();
+    assert_eq!(lit, Some(true));
+    rig.click("address-go");
+    assert_eq!(rig.path(), "C:\\Users");
+    assert!(!rig.bar.read_with(&rig.visual, |bar, _| bar.is_editing()));
+    assert!(rig.events().contains(&AddressBarEvent::FocusFiles { first: false }));
+}
+
 /// `C:\Users` with a folder whose name ends in an unpaired surrogate, beside `me` and `other`: the folder's path.
 fn with_odd_folder(rig: &Rig) -> PathBuf {
     let odd = path_with_unit("C:\\Users\\a", 0xD800, "");
@@ -1490,6 +1527,64 @@ fn down_in_the_search_box_hands_the_keyboard_to_the_list(cx: &mut TestAppContext
     rig.type_text("zip");
     rig.press("down");
     assert_eq!(rig.events(), [AddressBarEvent::FocusFiles { first: true }]);
+}
+
+/// The switches at the end of the search box, in their order.
+const SWITCHES: [&str; 3] = ["address-search-case", "address-search-word", "address-search-regex"];
+
+/// Bug: the box closed once Tab had left its words, and the switch Tab had come to went with it.
+#[gpui_kit::test]
+fn tab_goes_through_the_switches_of_an_empty_search_box_and_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    // With settings, which hold what a switch flips.
+    let mut rig = rig_with_history(cx, "C:\\Users", &[]);
+    rig.focus_search();
+    for switch in SWITCHES {
+        rig.press("tab");
+        let on = testing::by_id(&mut rig.visual, switch);
+        assert!(on.has_keyboard() && on.in_sight(), "{switch}");
+    }
+    assert!(!rig.hints(), "they belong to the words");
+
+    // A key flips it there, and searches for nothing.
+    for (key, is_on) in [("space", true), ("enter", false)] {
+        rig.press(key);
+        let last = testing::by_id(&mut rig.visual, SWITCHES[2]);
+        assert_eq!((last.checked(), last.has_keyboard()), (Some(is_on), true), "{key}");
+    }
+    assert_eq!(rig.events(), []);
+
+    for _ in SWITCHES {
+        rig.press("shift-tab");
+    }
+    assert!(rig.in_search() && rig.hints(), "back in the words");
+    // Past the last of them the box closes.
+    for _ in 0..=SWITCHES.len() {
+        rig.press("tab");
+    }
+    assert!(!rig.in_search());
+    assert!(!testing::has_id(&mut rig.visual, SWITCHES[0]));
+    assert!(rig.visual.update(|window, cx| window.focused(cx)).is_some());
+}
+
+/// As in its words: what is typed goes first, and from an empty box the files get the keyboard back.
+#[gpui_kit::test]
+fn escape_on_a_switch_of_the_search_box_is_the_boxs(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut rig = rig(cx, false, 900., "C:\\Users");
+    rig.focus_search();
+    rig.type_text("me");
+    rig.press("tab");
+    assert!(testing::by_id(&mut rig.visual, SWITCHES[0]).has_keyboard());
+    assert!(!rig.passes_on("escape"));
+    assert_eq!((rig.search_text(), rig.filter()), (String::new(), String::new()));
+    assert!(testing::by_id(&mut rig.visual, SWITCHES[0]).has_keyboard());
+    assert!(!rig.passes_on("escape"), "it would minimize the window");
+    let back = AddressBarEvent::FocusFiles { first: false };
+    assert_eq!(rig.events(), [AddressBarEvent::ClearFind, back]);
+    // The hints weren't shut by it.
+    rig.press("shift-tab");
+    assert!(rig.in_search() && rig.hints());
 }
 
 #[gpui_kit::test]

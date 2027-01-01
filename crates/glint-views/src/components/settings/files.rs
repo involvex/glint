@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 impl SettingsView {
     /// What Glint opens on.
     pub(super) fn starting(s: &Settings, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let rows = vec![
+        let mut rows = vec![
             Self::flag(
                 "restore-tabs",
                 t!("Reopen my tabs"),
@@ -43,12 +43,24 @@ impl SettingsView {
                     (StartFolder::Recent, t!("Recent")),
                     (StartFolder::ThisPc, t!("This PC")),
                     (StartFolder::Last, t!("Last folder")),
+                    // For translators: Glint opens a folder that you pick when it starts.
+                    (StartFolder::Picked, t!("Another folder")),
                 ],
                 |s, v| s.start_folder = v,
                 t,
                 cx,
             ),
         ];
+        if s.start_folder == StartFolder::Picked {
+            let row = PickedFolder {
+                id: "start-folder",
+                name: t!("Folder on start"),
+                none: t!("None yet, so Home opens"),
+                title: t!("A folder to open on start"),
+                pick: |s, picked| s.picked_start_folder = picked.into(),
+            };
+            rows.push(row.over(&s.picked_start_folder, t, cx));
+        }
         widgets::section("files", t!("When Glint starts"), None, rows, t)
     }
 
@@ -64,6 +76,16 @@ impl SettingsView {
                 )),
                 s.show_hidden,
                 |s, v| s.show_hidden = v,
+                t,
+            ),
+            Self::flag(
+                "hide-extensions",
+                t!("Hide file extensions"),
+                Some(t!(
+                    "Lists show report.pdf as report. Files of an unknown type and names that would mislead, such as invoice.pdf.exe, stay whole"
+                )),
+                s.naming.hides_extensions,
+                |s, v| s.naming.hides_extensions = v,
                 t,
             ),
             Self::choice(
@@ -113,6 +135,17 @@ impl SettingsView {
                 t,
             ),
             Self::flag(
+                "group-downloads",
+                t!("Group Downloads by date"),
+                Some(t!(
+                    "Today, Yesterday, Earlier this week, as File Explorer does. Group by, in a folder's right-click menu, does it for any folder"
+                )),
+                s.list.group_downloads,
+                |s, v| s.list.group_downloads = v,
+                t,
+            ),
+            Self::keep_columns(s, t),
+            Self::flag(
                 "double-click-up",
                 t!("Double-click an empty part to go up"),
                 Some(keyed(
@@ -134,6 +167,20 @@ impl SettingsView {
             t,
         ));
         widgets::section("listing", t!("The list"), None, rows, t)
+    }
+
+    /// Whether the list scrolls sideways where its columns don't fit.
+    fn keep_columns(s: &Settings, t: &theme::Tokens) -> AnyElement {
+        Self::flag(
+            "keep-columns",
+            t!("Keep all columns"),
+            Some(t!(
+                "Where they don't fit, the list scrolls sideways past the names, with Shift and the wheel, the arrow keys or the bar at its foot. Off, a narrow list leaves columns out"
+            )),
+            s.list.keep_columns,
+            |s, v| s.list.keep_columns = v,
+            t,
+        )
     }
 
     /// What the list's rows show besides the names.
@@ -213,6 +260,16 @@ impl SettingsView {
                 t,
             ),
             Self::flag(
+                "folder-pictures-in-front",
+                t!("Larger pictures on folders"),
+                Some(t!(
+                    "They lie on the folder's front. Off, they stand in its pocket, which covers part of them. “Pictures on folders” has to be on."
+                )),
+                s.grid.pictures_in_front,
+                |s, v| s.grid.pictures_in_front = v,
+                t,
+            ),
+            Self::flag(
                 "wide-folders",
                 t!("Larger folders in the grid"),
                 Some(t!(
@@ -222,22 +279,44 @@ impl SettingsView {
                 |s, v| s.grid.wide_folders = v,
                 t,
             ),
+            Self::flag(
+                "type-icons",
+                t!("Type icons on thumbnails"),
+                Some(t!(
+                    "In the grid and Photos, a small icon in the corner of each thumbnail tells a picture from a video or a document."
+                )),
+                s.thumbnails.type_icons,
+                |s, v| s.thumbnails.type_icons = v,
+                t,
+            ),
         ];
         widgets::section("grid", t!("The grid"), None, rows, t)
     }
 
-    /// Which files have Windows' icons.
+    /// Whether folders have Windows' icons, and which files do.
     pub(super) fn file_icons(&self, s: &Settings, t: &theme::Tokens) -> AnyElement {
-        let mut rows = vec![Self::flag(
-            "windows-icons",
-            t!("Windows' icons for files"),
-            Some(t!(
-                "The ones File Explorer shows, from the programs that open the files. Folders keep Glint's, and so do the types that have only a blank page in Windows"
-            )),
-            s.windows_icons.on,
-            |s, v| s.windows_icons.on = v,
-            t,
-        )];
+        let mut rows = vec![
+            Self::flag(
+                "windows-folder-icons",
+                t!("Windows' icons for folders"),
+                Some(t!(
+                    "The ones File Explorer shows, with its own for Documents, Downloads and the like. They have no pictures on them and don't take the color of a label. A folder that was given an icon has that either way"
+                )),
+                s.windows_icons.folders,
+                |s, v| s.windows_icons.folders = v,
+                t,
+            ),
+            Self::flag(
+                "windows-icons",
+                t!("Windows' icons for files"),
+                Some(t!(
+                    "The ones File Explorer shows, from the programs that open the files. The types that have only a blank page in Windows keep Glint's"
+                )),
+                s.windows_icons.on,
+                |s, v| s.windows_icons.on = v,
+                t,
+            ),
+        ];
         if s.windows_icons.on {
             let words = div()
                 .text_size(theme::size::XS)
@@ -251,7 +330,7 @@ impl SettingsView {
                 .child(self.icon_types.clone());
             rows.push(types.into_any_element());
         }
-        widgets::section("file-icons", t!("File icons"), None, rows, t)
+        widgets::section("file-icons", t!("Icons of folders and files"), None, rows, t)
     }
 
     /// When the box for an item's name opens without F2.
@@ -431,7 +510,14 @@ impl SettingsView {
             cx,
         )];
         if s.tabs.opens_at == NewTabAt::Picked {
-            rows.push(Self::new_tab_folder(&s.tabs.folder, t, cx));
+            let row = PickedFolder {
+                id: "new-tab-folder",
+                name: t!("Folder for new tabs"),
+                none: t!("None yet, so they open the same folder"),
+                title: t!("A folder for new tabs"),
+                pick: |s, picked| s.tabs.folder = picked.into(),
+            };
+            rows.push(row.over(&s.tabs.folder, t, cx));
         }
         rows.push(Self::flag(
             "new-tabs-in-front",
@@ -444,28 +530,6 @@ impl SettingsView {
             t,
         ));
         widgets::section("tabs", t!("Tabs"), None, rows, t)
-    }
-
-    /// The folder that new tabs open, and the way to pick it.
-    fn new_tab_folder(folder: &Path, t: &theme::Tokens, cx: &mut Context<Self>) -> AnyElement {
-        #[expect(clippy::disallowed_methods, reason = "the row names the folder on screen")]
-        let shown = folder.to_string_lossy().into_owned();
-        let start = shown.clone();
-        let hint = if shown.is_empty() {
-            t!("None yet, so they open the same folder")
-        } else {
-            shown.into()
-        };
-        let pick = widgets::button("new-tab-folder", t!("Choose a folder…"), Some(IconName::FolderOpen)).on_click(
-            cx.listener(move |this, _, window, cx| {
-                let title = t!("A folder for new tabs");
-                this.browse(&title, start.clone(), window, cx, |s, picked| {
-                    // The picker names the folder as text.
-                    s.tabs.folder = PathBuf::from(picked);
-                });
-            }),
-        );
-        setting_row(t!("Folder for new tabs"), Some(hint), vec![pick.into_any_element()], t)
     }
 
     /// Folders side by side.
@@ -652,6 +716,16 @@ impl SettingsView {
                 t,
             ),
             Self::flag(
+                "preview-edits-text",
+                t!("Edit text files in the preview"),
+                Some(t!(
+                    "An Edit button over the text, in the preview pane and in Quick Look. Ctrl+S saves"
+                )),
+                s.texts.edited,
+                |s, v| s.texts.edited = v,
+                t,
+            ),
+            Self::flag(
                 "video-covers",
                 t!("Show covers for videos"),
                 Some(t!(
@@ -667,16 +741,28 @@ impl SettingsView {
 
     /// Quick Look, over the files.
     pub(super) fn quick_look(s: &Settings, t: &theme::Tokens) -> AnyElement {
-        let rows = vec![Self::flag(
-            "quick-look-plays",
-            t!("Play music and videos with Space"),
-            Some(t!(
-                "Quick Look starts them as it opens. The preview pane waits for Play."
-            )),
-            s.quick_look.plays,
-            |s, v| s.quick_look.plays = v,
-            t,
-        )];
+        let rows = vec![
+            Self::flag(
+                "quick-look-plays",
+                t!("Play music and videos with Space"),
+                Some(t!(
+                    "Quick Look starts them as it opens. The preview pane waits for Play."
+                )),
+                s.quick_look.plays,
+                |s, v| s.quick_look.plays = v,
+                t,
+            ),
+            Self::flag(
+                "quick-look-window",
+                t!("Open Quick Look in its own window"),
+                Some(t!(
+                    "It can go past Glint's edges and onto another monitor, and opens where you left it"
+                )),
+                s.quick_look.own_window,
+                |s, v| s.quick_look.own_window = v,
+                t,
+            ),
+        ];
         widgets::section("quick-look", t!("Quick Look"), None, rows, t)
     }
 
@@ -801,6 +887,33 @@ impl SettingsView {
     pub(super) fn file_explorer(&self, t: &theme::Tokens) -> AnyElement {
         let rows = vec![self.integration.clone().into_any_element()];
         widgets::section("file-explorer", t!("File Explorer"), None, rows, t)
+    }
+}
+
+/// The row under a choice that has "Another folder" among its answers: which folder that is, and the way to pick it.
+struct PickedFolder {
+    /// The id of its button.
+    id: &'static str,
+    name: SharedString,
+    /// What it says until a folder is picked.
+    none: SharedString,
+    /// The title of the window that picks one.
+    title: SharedString,
+    /// Keeps the one that was picked. The window names it as text.
+    pick: fn(&mut Settings, String),
+}
+
+impl PickedFolder {
+    /// The row while `folder` is the one.
+    fn over(self, folder: &Path, t: &theme::Tokens, cx: &mut Context<SettingsView>) -> AnyElement {
+        #[expect(clippy::disallowed_methods, reason = "the row names the folder on screen")]
+        let shown = folder.to_string_lossy().into_owned();
+        let start = shown.clone();
+        let hint = if shown.is_empty() { self.none } else { shown.into() };
+        let (title, pick) = (self.title, self.pick);
+        let button = widgets::button(self.id, t!("Choose a folder…"), Some(IconName::FolderOpen))
+            .on_click(cx.listener(move |this, _, window, cx| this.browse(&title, start.clone(), window, cx, pick)));
+        setting_row(self.name, Some(hint), vec![button.into_any_element()], t)
     }
 }
 

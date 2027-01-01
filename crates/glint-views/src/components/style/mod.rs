@@ -7,11 +7,11 @@ use crate::explorer::try_explorer;
 use crate::kit::prelude::*;
 use glint_model::plugins::Plugin;
 
-mod choose;
+pub(crate) mod choose;
 pub(crate) mod keep;
 pub(crate) mod knobs;
 pub(crate) mod live;
-mod own;
+pub(crate) mod own;
 pub(crate) mod paint;
 pub(crate) mod point;
 pub(crate) mod rows;

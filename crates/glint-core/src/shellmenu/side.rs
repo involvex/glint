@@ -73,10 +73,11 @@ pub struct SideMenu {
 
 impl SideMenu {
     /// Begins to read the menu of `subject` for `window`, with the items File Explorer adds while Shift is held when it is
-    /// held now. Never waits: `heard` gets what there is to say, on the menu's thread.
+    /// held now or they are always wanted (`extended`). Never waits: `heard` gets what there is to say, on the menu's
+    /// thread.
     #[must_use]
-    pub fn read(window: Window, subject: Subject, heard: Channel<Said>) -> Self {
-        let extended = input::shift_held();
+    pub fn read(window: Window, subject: Subject, extended: bool, heard: Channel<Said>) -> Self {
+        let extended = extended || input::shift_held();
         let owner = shell::owner(&window);
         let read = move || read(&subject.reached()?, Hwnd::from_raw(owner), extended);
         Self::begin(window, Box::new(read), heard)
@@ -601,6 +602,33 @@ mod tests {
                 Ok(Said::Failed(_)) => assert_eq!(title, "Fails"),
                 other => panic!("{title}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn the_row_it_ends_with_is_glints_menu_and_no_app_is_run_for_it() {
+        // An app's command is in the menu too, and is numbered as that row is.
+        for (keys, choice, runs) in [
+            (&[MenuKey::Up, MenuKey::Enter][..], Choice::GlintsMenu, None),
+            (&[MenuKey::Up, MenuKey::Up, MenuKey::Enter], Choice::Run, Some("Scan")),
+        ] {
+            let (ran_in, ran) = channel();
+            let read = move || {
+                let mut filled = menu_stage::menu(&ITEMS, channel().0).fill(MenuItems::NORMAL)?;
+                let scan = Of::Command(Played::new("Scan", ran_in));
+                let packaged = reading(vec![("", scan)]).add_to(&mut filled, COMES);
+                let kind = Kind::Chosen;
+                let mut menu = WholeMenu { kind, filled, packaged };
+                menu.end_with("Show Glint's menu".into());
+                Ok(menu)
+            };
+            let rig = begin(read, channel().1);
+            assert!(matches!(rig.next(), Said::Read));
+            rig.up(false);
+            rig.press(keys);
+            let said = rig.next();
+            assert!(matches!(&said, Said::Chose(chosen) if *chosen == choice), "{said:?}");
+            assert_eq!(ran.recv_timeout(COMES).ok().as_deref(), runs);
         }
     }
 

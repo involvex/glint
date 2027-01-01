@@ -28,6 +28,8 @@ use crate::{
 };
 // Glint: the hover fade's types.
 use crate::{Fill, Hsla};
+// Glint: which way a row goes.
+use crate::FlexDirection;
 use collections::HashMap;
 use gpui_util::ResultExt;
 use refineable::Refineable;
@@ -54,6 +56,11 @@ type StackSafe<T> = T;
 const DRAG_THRESHOLD: f64 = 2.;
 const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
+
+/// Glint: whether it is a row laid out from the right. One that is too long for its box goes past the left edge.
+fn goes_to_the_left(style: &Style) -> bool {
+    style.display == Display::Flex && style.flex_direction == FlexDirection::RowReverse
+}
 
 /// The styling information for a given group.
 pub struct GroupStyle {
@@ -808,6 +815,13 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Glint: assigns this element to a group as [`group`](Self::group) does. The pointer is on this one also while it is
+    /// on something in it that takes the mouse ([`occlude`](Self::occlude)), as it is in CSS.
+    fn group_around(mut self, group: impl Into<SharedString>) -> Self {
+        self.interactivity().group_is_around = true;
+        self.group(group)
+    }
+
     /// Assign this element an ID, so that it can be used with interactivity
     fn id(mut self, id: impl Into<ElementId>) -> Stateful<Self> {
         self.interactivity().element_id = Some(id.into());
@@ -1378,6 +1392,17 @@ fn without_direction_controls(text: SharedString) -> SharedString {
 /// A trait for elements that want to use the standard GPUI interactivity features
 /// that require state.
 pub trait StatefulInteractiveElement: InteractiveElement {
+    /// Glint: the styles that this element has while the keyboard is on it or on something in it, as with CSS's
+    /// `:focus-within`. It is the other way round with [`in_focus`](InteractiveElement::in_focus), which is for an element
+    /// that is in the one with the keyboard. This one needn't be focusable, and a press on it moves no focus.
+    fn focus_within(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().focus_within_style = Some(Box::new(f(StyleRefinement::default())));
+        self
+    }
+
     /// Set the accessible role for this element.
     ///
     /// See the [accessibility guide](crate::_accessibility) for an overview.
@@ -1716,6 +1741,16 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         W: 'static + Render,
     {
         self.interactivity().on_drag(value, constructor);
+        self
+    }
+
+    /// Glint: the drag of [`Self::on_drag`] begins once the pointer is farther than `distance` from where the button went
+    /// down, in place of 2 pixels. Until then it is a click, though the hand slipped.
+    fn drag_after(mut self, distance: Pixels) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().drag_after = Some(distance);
         self
     }
 
@@ -2250,11 +2285,19 @@ pub struct Interactivity {
     /// Glint: how high the rows are that a notch of the wheel goes by, in a list of short ones (see `wheel_glide`).
     pub(crate) wheel_row: Option<Pixels>,
     pub(crate) group: Option<SharedString>,
+    /// Glint: whether the pointer is on the group also where something in it takes the mouse (see `group_around`).
+    pub(crate) group_is_around: bool,
+    /// Glint: the hitbox that tells so, over all that is in the group.
+    pub(crate) group_hitbox: Option<HitboxId>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
     pub base_style: Box<StyleRefinement>,
     pub(crate) focus_style: Option<Box<StyleRefinement>>,
     pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
+    /// Glint: the style while the keyboard is on the element or on something in it (see `focus_within`).
+    pub(crate) focus_within_style: Option<Box<StyleRefinement>>,
+    /// Glint: what tells so of an element that tracks no focus itself.
+    pub(crate) focus_scope: Option<FocusHandle>,
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
@@ -2283,6 +2326,8 @@ pub struct Interactivity {
     pub(crate) click_listeners: Vec<ClickListener>,
     pub(crate) aux_click_listeners: Vec<ClickListener>,
     pub(crate) drag_listener: Option<DragListener>,
+    /// Glint: how far the pointer goes with the button down before the element is dragged (see `drag_after`).
+    pub(crate) drag_after: Option<Pixels>,
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
     pub(crate) hover_listener_mode: HoverListenerMode,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
@@ -2372,6 +2417,17 @@ impl Interactivity {
                     self.tracked_focus_handle = Some(handle);
                 }
 
+                // Glint: it is only around what is in the element, and never has the focus itself.
+                if self.focus_within_style.is_some()
+                    && self.tracked_focus_handle.is_none()
+                    && let Some(element_state) = element_state.as_mut()
+                {
+                    let scope = element_state
+                        .focus_handle
+                        .get_or_insert_with(|| cx.focus_handle());
+                    self.focus_scope = Some(scope.clone());
+                }
+
                 if let Some(scroll_handle) = self.tracked_scroll_handle.as_ref() {
                     let scroll_handle_state = scroll_handle.0.borrow();
                     self.scroll_offset = Some(scroll_handle_state.offset.clone());
@@ -2448,6 +2504,8 @@ impl Interactivity {
                         .note_focus_without_node(focus_handle.id, "it has no element id");
                 }
             }
+        } else if let Some(scope) = self.focus_scope.as_ref() {
+            window.set_focus_handle(scope, cx);
         }
 
         if self.report_active_descendant_focus && window.a11y.is_active() {
@@ -2527,6 +2585,11 @@ impl Interactivity {
                                     f(&style, scroll_offset, hitbox, window, cx)
                                 })
                             });
+                            // Glint: it lies over what takes the mouse in the group, and lets the mouse through to it.
+                            if self.group_is_around {
+                                let over = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                                self.group_hitbox = Some(over.id);
+                            }
                             (result, element_state)
                         },
                     )
@@ -2610,7 +2673,12 @@ impl Interactivity {
             // were removed or the bounds became larger).
             let mut scroll_offset = scroll_offset.borrow_mut();
 
-            scroll_offset.x = scroll_offset.x.clamp(-scroll_max.x, px(0.));
+            // Glint: a row laid out from the right goes on past the left edge.
+            scroll_offset.x = if goes_to_the_left(style) {
+                scroll_offset.x.clamp(px(0.), scroll_max.x)
+            } else {
+                scroll_offset.x.clamp(-scroll_max.x, px(0.))
+            };
             if scroll_to_bottom {
                 scroll_offset.y = -scroll_max.y;
             } else {
@@ -2711,7 +2779,8 @@ impl Interactivity {
                                             }
 
                                             if let Some(group) = self.group.clone() {
-                                                GroupHitboxes::push(group, hitbox.id, cx);
+                                                let hitbox = self.group_hitbox.unwrap_or(hitbox.id);
+                                                GroupHitboxes::push(group, hitbox, cx);
                                             }
 
                                             if let Some(area) = self.window_control {
@@ -3042,6 +3111,8 @@ impl Interactivity {
         let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
 
         let mut drag_listener = mem::take(&mut self.drag_listener);
+        // Glint: how far it goes before that.
+        let drag_after = self.drag_after.map_or(DRAG_THRESHOLD, f64::from);
         let drop_listeners = mem::take(&mut self.drop_listeners);
         let click_listeners = mem::take(&mut self.click_listeners);
         let aux_click_listeners = mem::take(&mut self.aux_click_listeners);
@@ -3126,7 +3197,7 @@ impl Interactivity {
                         let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                         if let Some(mouse_down) = pending_mouse_down.clone()
                             && !cx.has_active_drag()
-                            && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
+                            && (event.position - mouse_down.position).magnitude() > drag_after
                             && let Some(listener) = drag_listener.take()
                             && mouse_down.button == MouseButton::Left
                         {
@@ -3480,6 +3551,7 @@ impl Interactivity {
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
+            let goes_to_the_left = goes_to_the_left(style);
             // Glint: a wheel's line is a third of 100 px, not the window's text line (see `wheel_glide`).
             let line_height = crate::wheel_glide::line_height(window);
             let wheel_row = self.wheel_row;
@@ -3507,7 +3579,8 @@ impl Interactivity {
                         Overflow::Scroll
                             if !restrict_scroll_to_axis && overflow.y != Overflow::Scroll =>
                         {
-                            delta.y
+                            // Glint: the wheel goes along a row, whichever way that is.
+                            if goes_to_the_left { -delta.y } else { delta.y }
                         }
                         _ => Pixels::ZERO,
                     };
@@ -3587,6 +3660,17 @@ impl Interactivity {
         let hover_fade = HOVER_FADE
             .with(Cell::get)
             .filter(|_| hitbox.is_some() && !cx.reduce_motion());
+
+        // Glint: see `focus_within`.
+        if let Some(focus_within_style) = self.focus_within_style.as_ref()
+            && let Some(scope) = self
+                .tracked_focus_handle
+                .as_ref()
+                .or(self.focus_scope.as_ref())
+            && scope.contains_focused(window, cx)
+        {
+            style.refine(focus_within_style);
+        }
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             if let Some(in_focus_style) = self.in_focus_style.as_ref()

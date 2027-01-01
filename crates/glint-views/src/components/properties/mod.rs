@@ -31,17 +31,19 @@ use glint_core::aware::file;
 use glint_core::host::async_runtime::spawn_blocking;
 use glint_core::properties::{self, Contents, Item};
 use glint_core::shell::Error;
+use glint_core::thumbs::folder_icon;
 use glint_model::aware::{Kind, Origin, Signer, want_for};
 use glint_model::entries::{attr, is_online_only};
 use glint_model::file_types::type_label;
 use glint_model::format::format_size;
 use glint_model::location::Location;
 use glint_model::paths::{into_text, parent_path};
+use glint_model::style::Rank;
 use glint_win::security::{Rights, rights};
 use glint_win::shell::DetailGroup;
 use gpui_kit::{Div, FocusHandle, KeyDownEvent, Subscription, Task, WindowControlArea};
 use rows::Section;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -144,6 +146,8 @@ struct Known {
     media: Option<Media>,
     signer: Option<Signer>,
     rights: Option<Rights>,
+    /// A folder that can be given an icon.
+    folder: Option<folder_icon::Folder>,
 }
 
 /// What is in the window.
@@ -219,6 +223,14 @@ impl Properties {
         };
         let path = entry.path.clone();
         self.ask_for(move || rights(&path).ok(), |known, rights| known.rights = rights, cx);
+        if entry.dir {
+            let path = entry.path.clone();
+            self.ask_for(
+                move || folder_icon::of(&path),
+                |known, folder| known.folder = folder,
+                cx,
+            );
+        }
         // To read a file that is only online would download it.
         if entry.dir || is_online_only(&entry) {
             return;
@@ -308,6 +320,41 @@ impl Properties {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks how the folder is to look.
+    fn change_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.known.basics.only().map(|item| item.entry.path.clone()) else {
+            return;
+        };
+        let this = cx.weak_entity();
+        dialogs::folder_icon::open(folder, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| this.look_at_icon(window, cx)).ok();
+        });
+    }
+
+    /// Has the folder look like every other one again. Ctrl+Z in the main window takes it back.
+    fn remove_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.known.basics.only().map(|item| item.entry.path.clone()) else {
+            return;
+        };
+        let this = cx.weak_entity();
+        let remove = |folder: &Path| folder_icon::give(folder, None);
+        dialogs::folder_icon::change(folder, remove, window, cx, move |_, window, cx| {
+            this.update(cx, |this, cx| this.look_at_icon(window, cx)).ok();
+        });
+    }
+
+    /// Looks again which icon the folder has.
+    fn look_at_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.known.basics.only().map(|item| item.entry.path.clone()) {
+            self.ask_for(
+                move || folder_icon::of(&path),
+                |known, folder| known.folder = folder,
+                cx,
+            );
+        }
+        self.look_again(false, window, cx);
     }
 
     /// The items that a box for the attribute `bit` is about. Of a folder, being read-only says something else.
@@ -473,6 +520,27 @@ impl Properties {
         align_row(6.).px(space(1.5)).children(read_only).children(hidden)
     }
 
+    /// The buttons for a folder's icon.
+    fn icon_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let has_one = self.known.folder.as_ref()?.icon.is_some();
+        let choose = Button::new("properties-change-icon")
+            .outline()
+            .xsmall()
+            // For translators: a button that opens a dialog in which a folder is given an icon of its own.
+            .label(t!("Change icon…"))
+            .on_click(cx.listener(|this, _, window, cx| this.change_icon(window, cx)));
+        let remove = Button::new("properties-remove-icon")
+            .outline()
+            .xsmall()
+            // For translators: a button that has a folder look like every other one again.
+            .label(t!("Remove icon"))
+            .disabled(!has_one)
+            .on_click(cx.listener(|this, _, window, cx| this.remove_icon(window, cx)));
+        let sign = icon(IconName::Folder).size_4().flex_none();
+        let buttons = align_row(2.).flex_wrap().px(space(1.5)).child(sign);
+        Some(buttons.child(choose).child(remove))
+    }
+
     /// Which kinds of files fill the folders: a bar, and what its colors stand for.
     fn kinds(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let (contents, _) = self
@@ -481,15 +549,19 @@ impl Properties {
             .as_ref()
             .filter(|_| self.known.basics.has_folder())?;
         let t = theme::tokens(cx);
-        let colors = MapColors::new(t);
+        let colors = MapColors::new(t, theme::map_tones(cx));
         let all = contents.size.max(1);
-        let parts = contents.kinds.iter().map(|(kind, size)| {
+        let of = contents.kinds.len();
+        let kinds = contents.kinds.iter().enumerate();
+        // The first is the one that takes up the most.
+        let kinds = kinds.map(|(at, (kind, size))| (kind, size, colors.kind(kind, Rank { at, of })));
+        let parts = kinds.clone().map(|(_, size, color)| {
             let share = glint_model::num::nearest_f32(*size) / glint_model::num::nearest_f32(all);
-            div().h_full().w(relative(share)).bg(colors.band(kind))
+            div().h_full().w(relative(share)).bg(color)
         });
-        let legend = contents.kinds.iter().map(|(kind, size)| {
+        let legend = kinds.map(|(kind, size, color)| {
             align_row(1.5)
-                .child(div().flex_none().size_2().rounded_full().bg(colors.band(kind)))
+                .child(div().flex_none().size_2().rounded_full().bg(color))
                 .child(i18n::translate(kind.name))
                 .child(div().text_color(t.muted_foreground).child(format_size(*size)))
         });
@@ -635,6 +707,7 @@ impl Render for Properties {
             .child(self.section(0, general, cx))
             .children(self.kinds(cx))
             .child(self.boxes(cx))
+            .children(self.icon_buttons(cx))
             .children(self.downloaded())
             .children(self.marks.clone())
             .children(more);

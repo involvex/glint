@@ -15,6 +15,7 @@ use crate::components::preview;
 use crate::components::settings::tests::{click, go_to};
 use crate::components::shown::{Shown, choose_view, shown_in};
 use crate::components::sidebar::SidebarEvent;
+use crate::components::status_bar::index::{self, IndexError, IndexModel, IndexState, shared_model};
 use crate::components::time_machine::{self, TimeMachineEvent};
 use crate::dialogs::plugin::market;
 use crate::dialogs::versions;
@@ -37,6 +38,7 @@ use async_channel::RecvError;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{TestAppContext, VisualTestContext, WindowVisibility};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 
 fn open(cx: &mut TestAppContext, rtl: bool) -> VisualTestContext {
@@ -975,11 +977,11 @@ fn the_sidebars_tabs_take_the_room_that_its_places_leave(cx: &mut TestAppContext
     let (rows, left) = seen(&mut visual);
     assert_eq!(rows, 20., "all of them");
     assert!(left > 1., "{left}");
-    // Down to the places in a lower window, with a row's room to press on under them.
+    // Down to the places in a lower window, where less than one more has room (#189).
     visual.simulate_resize(size(px(1000.), px(900.)));
     let (rows, left) = seen(&mut visual);
     assert!(rows > 8. && rows < 20., "{rows}");
-    assert!(left > 0.9 && left < 2.1, "{left} with {rows}");
+    assert!((0. ..1.1).contains(&left), "{left} with {rows}");
     // The tab shown, the last one, is in sight still.
     let (tabs, last) = (bounds_of(&mut visual, "tablist-0"), bounds_of(&mut visual, "tab-20"));
     assert_eq!(last.bottom(), tabs.bottom());
@@ -1002,7 +1004,15 @@ fn the_sidebars_tabs_take_the_room_that_its_places_leave(cx: &mut TestAppContext
     });
     let (rows, left) = seen(&mut visual);
     assert!(rows > 8. && rows < 20., "{rows}");
-    assert!(left > 0.9 && left < 2.1, "{left} with {rows}");
+    assert!((0. ..1.1).contains(&left), "{left} with {rows}");
+    // Nothing is empty there now. The sidebar's menu, which shows the places again, is at the head of the tabs.
+    let head = bounds_of(&mut visual, "tablist-0").origin + point(px(20.), px(-10.));
+    visual.simulate_mouse_down(head, MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(head, MouseButton::Right, Modifiers::none());
+    testing::frame_after(&mut visual, std::time::Duration::from_secs(1));
+    assert!(testing::has(&mut visual, "Edit sidebar"));
+    testing::press(&mut visual, "escape");
+    assert!(!testing::has(&mut visual, "Edit sidebar"));
     visual.update(|_, cx| state::update(cx, |settings| settings.sidebar_hidden.clear()));
     visual.simulate_resize(size(px(1000.), px(2000.)));
     assert_eq!(seen(&mut visual).0, 20.);
@@ -3293,6 +3303,26 @@ fn the_docks_ends_are_told_again_when_the_island_alone_changes_width(cx: &mut Te
     assert_eq!(told, left, "the ends were told the new room");
 }
 
+/// Issue #193: whoever has the notices in the status bar has room for one there beside the toolbar in a window of an
+/// ordinary width, and nobody else's toolbar gives up its words for it.
+#[gpui_kit::test]
+fn the_toolbar_leaves_room_for_a_notice_where_they_are_in_the_status_bar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, workspace) = open_workspace(cx, false);
+    visual.simulate_resize(size(px(1040.), px(700.)));
+    let (_, _, before) = told_and_left(&mut visual, &workspace);
+    visual.update(|_, cx| state::update(cx, |s| s.status.notices = true));
+    let (told, left, island) = told_and_left(&mut visual, &workspace);
+    assert_eq!(told, left);
+    let rem = visual.update(|_, cx| f32::from(theme::rem_size(cx)));
+    assert!(
+        told >= rem * 10.,
+        "{told} of {rem}, the toolbar {before} and then {island}"
+    );
+    visual.update(|_, cx| state::update(cx, |s| s.status.notices = false));
+    assert_eq!(told_and_left(&mut visual, &workspace).2, before);
+}
+
 /// Two panes to hop in: the first shows C:\Work and has the keyboard, the second C:\Work\src.
 struct Hopping {
     visual: VisualTestContext,
@@ -3684,6 +3714,23 @@ fn tab_goes_from_the_files_to_the_other_pane(cx: &mut TestAppContext) {
     }
 }
 
+/// Bug: the empty search box closed under Tab, so the files got the keyboard and nobody came to the sidebar.
+#[gpui_kit::test]
+fn tab_goes_from_the_empty_search_box_to_the_sidebar(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _workspace, _disk) = window_on_notes(cx, ViewMode::List, Shown::List);
+    // Only in the window in front does the box hear that the keyboard comes and goes.
+    visual.update(|window, _| window.activate_window());
+    testing::press(&mut visual, "ctrl-f");
+    assert!(keys_reach(&mut visual, "AddressFind"));
+    let is_past = (0..5).any(|_| {
+        testing::press(&mut visual, "tab");
+        !keys_reach(&mut visual, "AddressFind")
+    });
+    assert!(is_past);
+    assert!(testing::by_id(&mut visual, "new-tab-0").has_keyboard());
+}
+
 /// Tab in the list's rename box: the name is taken and the next item's is edited, in the list's box again.
 #[gpui_kit::test]
 fn tab_in_the_lists_rename_box_goes_on_to_the_next_name(cx: &mut TestAppContext) {
@@ -3836,6 +3883,38 @@ fn the_folder_on_screen_is_looked_at_again_when_the_window_is_back_in_front(cx: 
     visual.run_until_parked();
     assert_eq!(disk.looks(), looks + 1);
     assert_eq!(disk.watched(), [PathBuf::from("C:\\Work")]);
+}
+
+/// Another Glint may have turned instant search on meanwhile.
+#[gpui_kit::test]
+fn the_service_is_asked_again_when_the_window_is_back_in_front(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut visual = open(cx, false);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let source = index::Source {
+        status: Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(testing::index(IndexState::Off, Vec::new())) })
+        }),
+        enable: Arc::new(|| Box::pin(async { Err(IndexError::Cancelled) })),
+    };
+    visual.update(|window, cx| {
+        window.activate_window();
+        index::init_with(cx, source);
+        shared_model(cx).update(cx, IndexModel::refresh);
+    });
+    testing::settle(&mut visual, "the service's answer", |visual| {
+        visual.update(|_, cx| shared_model(cx).read(cx).info().is_some())
+    });
+    let before = asked.load(Ordering::SeqCst);
+    visual.deactivate_window();
+    visual.executor().advance_clock(std::time::Duration::from_secs(30));
+    visual.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), before, "nobody is there to see it");
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), before + 1);
 }
 
 /// Dual view moves the keyboard to the second pane before that pane's views are made.

@@ -10,17 +10,19 @@ use glint_model::entries::{FoldersAt, Sort, SortKey};
 use glint_model::grid::TileSize;
 use glint_model::groups::GroupBy;
 use glint_model::marks::Label;
+use glint_model::menu_rows::MenuRows;
 use glint_model::rank::Visit;
 use glint_model::shortcuts::Shortcuts;
 use glint_model::store::{
     Accent, AppSettings, AppState, ArchiveSettings, Backdrop, CleanupSettings, CloudSettings, ColumnWidths,
     CompareSettings, FileOpSettings, FolderSettings, FolderView, FontSize, ForGoodSettings, GridSettings,
-    HiddenSettings, HistoryItem, InterfaceSize, ListSettings, MarkSettings, MatchOptions, Mode, NamingSettings,
-    OrderedMap, PanesSettings, PinnedSettings, PreviewPlace, PreviewSettings, PropertiesSettings, QuickLookSettings,
-    RailSettings, RecentSettings, RemoteConnection, SavedSearch, SearchOptions, Session, SessionPane, Settings,
-    SidebarSettings, StartFolder, StartupSettings, StatusSettings, StripSettings, TabScroll, TabSettings,
-    TextSearchSettings, TextWeight, Theme, ThisPcSettings, TitleBarSettings, TransferSettings, TraySettings,
-    TreeSettings, VideoSettings, ViewMode, WindowsIcons, Workspace, parse_persisted, persisted_json,
+    HiddenSettings, HistoryItem, InstantSettings, InterfaceSize, ListSettings, MarkSettings, MatchOptions, Mode,
+    NamingSettings, OrderedMap, PanesSettings, PinnedSettings, PreviewPlace, PreviewSettings, PropertiesSettings,
+    QuickLookSettings, RailSettings, RecentSettings, RemoteConnection, RightClickSettings, SavedSearch, SearchOptions,
+    Session, SessionPane, Settings, SidebarSettings, StartFolder, StartupSettings, StatusSettings, StripSettings,
+    TabScroll, TabSettings, TextSearchSettings, TextSettings, TextWeight, Theme, ThisPcSettings, ThumbnailSettings,
+    TitleBarSettings, TransferSettings, TraySettings, TreeSettings, VideoSettings, ViewMode, WindowsIcons, Workspace,
+    parse_persisted, persisted_json,
 };
 use glint_model::{Location, Place};
 use serde::{Deserialize, Serialize};
@@ -129,6 +131,7 @@ fn expected() -> AppState {
             font: String::new(),
             head_font: String::new(),
             code_font: String::new(),
+            number_font: String::new(),
             interface_size: InterfaceSize::default(),
             wallpaper: glint_model::wallpaper::WallpaperSettings::default(),
             style: glint_model::style::Style::default(),
@@ -138,6 +141,7 @@ fn expected() -> AppState {
             exclusions: strings(&["node_modules", "target"]),
             max_history_items: 200,
             start_folder: StartFolder::Last,
+            picked_start_folder: PathBuf::new(),
             show_hidden: true,
             folders_at: FoldersAt::Among,
             group_by: GroupBy::Kind,
@@ -153,6 +157,8 @@ fn expected() -> AppState {
             find_respect_ignore: true,
             find_max_results: Some(1000),
             find_exclusions: strings(&[".git"]),
+            // Newer than the file.
+            instant: InstantSettings::default(),
             quick_shortcut: Some("Ctrl+Shift+Space".to_string()),
             // Newer than the file.
             shortcuts: Shortcuts::default(),
@@ -187,6 +193,7 @@ fn expected() -> AppState {
             quick_folders: strings(&["{now:yyyy}"]),
             // 0.21.0 had none, and they aren't written while there are none.
             custom_commands: Vec::new(),
+            menu_rows: MenuRows::default(),
             text_search: TextSearchSettings {
                 show_line_numbers: false,
                 save_search_history: false,
@@ -207,17 +214,25 @@ fn expected() -> AppState {
                 folder_pictures: true,
                 names: true,
                 wide_folders: false,
+                pictures_in_front: false,
             },
+            thumbnails: ThumbnailSettings::default(),
             list: ListSettings::default(),
             naming: NamingSettings {
+                hides_extensions: false,
                 new_archives: true,
                 slow_click: true,
             },
             archives: ArchiveSettings::default(),
-            quick_look: QuickLookSettings { plays: true },
+            quick_look: QuickLookSettings {
+                plays: true,
+                own_window: false,
+            },
             // Newer than the file.
             properties: PropertiesSettings { own_window: true },
+            right_click: RightClickSettings::default(),
             videos: VideoSettings::default(),
+            texts: TextSettings::default(),
             panes: PanesSettings::default(),
             tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
@@ -447,6 +462,7 @@ fn expected() -> AppState {
         // Newer than the file.
         file_dialogs: glint_model::file_dialog::DialogMemory::default(),
         allowed_plugins: BTreeMap::new(),
+        plugin_widths: BTreeMap::new(),
         theme_memory: glint_model::store::ThemeMemory::default(),
     }
 }

@@ -2,8 +2,8 @@
 //! flyout as a whole.
 
 use super::{
-    Column, HEAD_WANTS, LEVEL_STEP, MenuRow, MenuView, MenuViewEvent, OVERLAP, Spot, Stop, Strip, TIP_AFTER, fit,
-    forward_chevron,
+    Column, HEAD_WANTS, LEVEL_STEP, MenuRow, MenuView, MenuViewEvent, OVERLAP, SharedGeometry, Spot, Stop, Strip,
+    TIP_AFTER, fit, forward_chevron,
 };
 use crate::components::file_grid::thumbnail::Face;
 use crate::components::file_grid::{folder_at, labeled_folder};
@@ -13,6 +13,7 @@ use crate::components::mosaic::miniature;
 use crate::kit::prelude::*;
 use crate::kit::rtl_line;
 use crate::plugins::{OwnIcon, own_icon};
+use crate::theme::glass;
 use crate::{art, i18n, t, theme};
 use glint_model::num::nearest_f32;
 use gpui_kit::base::actions::{Cancel, Confirm};
@@ -107,6 +108,22 @@ impl MenuView {
         }
     }
 
+    /// What makes the tooltip that says `text`. A menu in a window of its own notes where it is: no more of that window is
+    /// there than what is drawn in it.
+    fn tip(&self, text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+        let noted = self.apart.map(|_| self.geometry.clone());
+        move |window, cx| {
+            let tip = tooltip(text.clone(), window, cx);
+            match &noted {
+                Some(geometry) => {
+                    let geometry = geometry.clone();
+                    cx.new(|_| NotedTip { tip, geometry }).into()
+                }
+                None => tip,
+            }
+        }
+    }
+
     /// What the tooltip of a row says: why it is greyed out, or all of its words (`name`) when they are cut.
     fn row_tip(
         &self,
@@ -189,7 +206,9 @@ impl MenuView {
             .text_start()
             .cursor_pointer()
             .when(selected, |d| d.bg(accent))
-            .when(!entry.disabled && !selected, |d| d.hover(move |style| style.bg(accent)))
+            .when(!entry.disabled && !selected && !self.pointer.on_windows, |d| {
+                d.hover(move |style| style.bg(accent))
+            })
             .when(entry.danger, |d| d.text_color(t.destructive))
             .when(entry.disabled, |d| d.opacity(0.4).cursor_default());
         if let Some(checked) = entry.check {
@@ -203,7 +222,7 @@ impl MenuView {
             row = row.aria_expanded(opened);
         }
         if let Some(tip) = tip {
-            row = row.tooltip(move |window, cx| tooltip(tip.clone(), window, cx));
+            row = row.tooltip(self.tip(tip));
         }
         if !entry.disabled {
             row = Self::heeding(row, spot, cx).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match spot {
@@ -292,6 +311,7 @@ impl MenuView {
     /// One badge of a head: a pill, pressed with the mouse when it has something behind it. One wider than `room` is cut
     /// there, and its tooltip says it whole.
     fn render_badge(
+        &self,
         ix: usize,
         badge: &Badge,
         room: Pixels,
@@ -330,7 +350,7 @@ impl MenuView {
             .child(icon(badge.icon).size(fit::BADGE_ICON).flex_none())
             .child(div().min_w_0().truncate().child(isolate(badge.label.clone())));
         if let Some(tip) = tip {
-            pill = pill.tooltip(move |window, cx| tooltip(tip.clone(), window, cx));
+            pill = pill.tooltip(self.tip(tip));
         }
         if pressable {
             let run = badge.run.clone();
@@ -344,6 +364,7 @@ impl MenuView {
     /// The line of badges in a head `room` wide: as many as fit, then one that says how many don't, with their names in
     /// its tooltip.
     fn render_badges(
+        &self,
         badges: &[Badge],
         room: Pixels,
         t: &theme::Tokens,
@@ -368,7 +389,7 @@ impl MenuView {
             .enumerate()
             .map(|(ix, badge)| {
                 let room = if ix + 1 == count { last } else { room };
-                Self::render_badge(ix, badge, room, t, window, cx)
+                self.render_badge(ix, badge, room, t, window, cx)
             })
             .collect();
         // Always 20 px high once there is one, so the head never changes height.
@@ -408,9 +429,7 @@ impl MenuView {
                 .line_height(relative(1.35))
                 .text_color(t.muted_foreground)
                 .child(rtl_line(shortened.unwrap_or(whole)))
-                .when_some(tip, |line, tip| {
-                    line.tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
-                })
+                .when_some(tip, |line, tip| line.tooltip(self.tip(tip)))
                 .into_any_element(),
         )
     }
@@ -458,14 +477,12 @@ impl MenuView {
                     .line_height(relative(1.4))
                     .font_weight(FontWeight::MEDIUM)
                     .child(name.clone())
-                    .when(name_cut, |line| {
-                        line.tooltip(move |window, cx| tooltip(name.clone(), window, cx))
-                    }),
+                    .when(name_cut, |line| line.tooltip(self.tip(name))),
             )
             .children(self.render_facts(head, beside, t, window));
         let badges = self
             .badge_line
-            .then(|| Self::render_badges(&head.badges, room, t, window, cx));
+            .then(|| self.render_badges(&head.badges, room, t, window, cx));
         col()
             .id("menu-head")
             .role(Role::Group)
@@ -562,14 +579,14 @@ impl MenuView {
             .text_start()
             .cursor_pointer()
             .when(selected || opened, |d| d.bg(accent))
-            .when(!disabled && !selected && !opened, |d| {
+            .when(!disabled && !selected && !opened && !self.pointer.on_windows, |d| {
                 d.hover(move |style| style.bg(accent))
             })
             .when(disabled, |d| d.opacity(0.4).cursor_default());
         row = self.told(row, lv, lit);
         if fit::submenu_width(label, glyph.is_some(), window) > self.room(lv, window) {
             let whole = isolate(label.clone());
-            row = row.tooltip(move |window, cx| tooltip(whole.clone(), window, cx));
+            row = row.tooltip(self.tip(whole));
         }
         if !disabled {
             row = Self::heeding(row, Spot::Row(lv, ix), cx)
@@ -661,12 +678,14 @@ impl MenuView {
                     .cursor_pointer()
                     // The keyboard's button has a ring as well as the fill.
                     .when(selected, |d| d.bg(fill).border_color(t.ring))
-                    .when(!selected && !entry.disabled, |d| d.hover(move |style| style.bg(fill)))
+                    .when(!selected && !entry.disabled && !self.pointer.on_windows, |d| {
+                        d.hover(move |style| style.bg(fill))
+                    })
                     .when(entry.disabled, |d| d.opacity(0.35).cursor_default());
                 button = self.told(button, lv, lit);
                 if !entry.disabled {
                     button = button
-                        .tooltip(move |window, cx| tooltip(tip.clone(), window, cx))
+                        .tooltip(self.tip(tip))
                         .tooltip_show_delay(TIP_AFTER)
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered {
@@ -1072,10 +1091,17 @@ impl MenuView {
             .p(space(fit::FRAME_PAD))
             .rounded(theme::size::RADIUS_FLOAT)
             .text_start()
-            .floats(cx)
+            .map(|menu| {
+                if self.apart.is_some() {
+                    menu.floats_alone(cx)
+                } else {
+                    menu.floats(cx)
+                }
+            })
             .when_some(kept_height, |menu, height| menu.min_h(px(height)))
-            // The menu itself holds the keyboard; its flyouts are drawn inside it, in layers of their own.
-            .when(lv == 0, |menu| {
+            // The menu itself holds the keyboard; its flyouts are drawn inside it, in layers of their own. In a window of its
+            // own it has none: the window it belongs to does (`keys`).
+            .when(lv == 0 && self.apart.is_none(), |menu| {
                 menu.key_context("Menu")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key_down))
@@ -1141,6 +1167,32 @@ impl MenuView {
             .with_priority(base::POPUP_PRIORITY + lv)
             .into_any_element(),
         )
+    }
+}
+
+/// A tooltip that notes where it is.
+struct NotedTip {
+    tip: AnyView,
+    geometry: SharedGeometry,
+}
+
+impl Render for NotedTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let geometry = self.geometry.clone();
+        let note = canvas(
+            move |bounds, _, _| geometry.borrow_mut().tip = Some(bounds),
+            |_, (), _, _| (),
+        );
+        // One of glass has nothing behind it here to be seen through it. It keeps this far from the pointer.
+        let ground = glass::is_glass(glass::Pane::Floating, cx).then(|| {
+            let ground = div().absolute().inset(space(3.)).rounded(theme::size::RADIUS);
+            ground.bg(theme::tokens(cx).popover)
+        });
+        div()
+            .relative()
+            .children(ground)
+            .child(self.tip.clone())
+            .child(note.absolute().inset_0())
     }
 }
 

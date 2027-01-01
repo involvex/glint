@@ -21,7 +21,7 @@ use glint_model::paths::into_text;
 use glint_model::plugins::OfPlugin;
 use gpui_kit::base::ScrollbarMode;
 use gpui_kit::component::Theme;
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{InputEvent as _, TestAppContext, VisualTestContext};
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -212,10 +212,12 @@ impl Env {
 
 mod ahead;
 mod covers;
+mod groups;
 mod marks;
 mod names;
 mod photos;
 mod settling;
+mod type_icons;
 
 fn plain() -> Rc<Fake> {
     Rc::new(Fake::default())
@@ -303,6 +305,20 @@ fn tiles_are_options_of_a_named_list_with_the_files_names(cx: &mut TestAppContex
         assert_eq!(docs.selected(), Some(false));
         assert_eq!(window.find_by_label("a.jpg").description(), Some("2.0 KB"));
     });
+}
+
+/// Issue #190.
+#[gpui_kit::test]
+fn tiles_and_photos_can_be_without_the_extensions(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    env.visual
+        .update(|_, cx| state::update(cx, |s| s.naming.hides_extensions = true));
+    for view in [ViewMode::Grid, ViewMode::Photos] {
+        env.explorer.update(&mut env.visual, |e, cx| e.set_view(view, None, cx));
+        env.visual.run_until_parked();
+        assert_eq!(env.tile_names(), ["docs", "a", "b", "تقرير الربع"], "{view:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -567,7 +583,8 @@ fn the_header_offers_the_marks_sorts_in_a_folder_and_not_in_the_gallery_and_labe
 }
 
 /// A pane too narrow for every sort scrolls the bar sideways, and the sort in force is in view: after the pane
-/// narrows under it (the first frame can be laid out wider than the window ends up) and when another is chosen.
+/// narrows under it (the first frame can be laid out wider than the window ends up) and when another is chosen. The
+/// wheel goes along the bar. From right to left, what didn't fit was out of reach.
 #[gpui_kit::test]
 fn a_narrow_pane_keeps_the_sort_in_force_in_view_on_the_bar(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -586,22 +603,84 @@ fn a_narrow_pane_keeps_the_sort_in_force_in_view_on_the_bar(cx: &mut TestAppCont
         env.visual
             .update(|_, cx| explorer.update(cx, |e, cx| e.set_sort(Sort { key, desc: false }, cx)));
     };
-    env.visual.simulate_resize(size(px(1000.), px(700.)));
-    sort_by(&mut env, SortKey::Comment);
-    assert!(
-        in_view(&mut env, "Name") && in_view(&mut env, "Size"),
-        "every sort fits a wide pane"
-    );
+    // Whether the first of the sorts is in view, and the last.
+    let ends = |env: &mut Env| {
+        env.frame();
+        env.frame();
+        env.visual.update(|window, _| {
+            let bar = window.find("file-grid-header").bounds();
+            let keys = (0..20_usize).filter_map(|n| window.try_find(("file-grid-sort", n)));
+            let seen = Vec::from_iter(keys.map(|key| {
+                let key = key.bounds();
+                key.left() >= bar.left() && key.right() <= bar.right()
+            }));
+            (seen.first().copied(), seen.last().copied())
+        })
+    };
+    for rtl in [false, true] {
+        testing::mirror(&mut env.visual, rtl);
+        env.visual.simulate_resize(size(px(1000.), px(700.)));
+        sort_by(&mut env, SortKey::Comment);
+        assert!(
+            in_view(&mut env, "Name") && in_view(&mut env, "Size"),
+            "every sort fits a wide pane"
+        );
 
-    env.visual.simulate_resize(size(px(330.), px(700.)));
-    assert!(
-        in_view(&mut env, "Comment"),
-        "the sort in force, once the pane narrowed"
-    );
-    assert!(!in_view(&mut env, "Name"), "the bar scrolled to get there");
+        env.visual.simulate_resize(size(px(330.), px(700.)));
+        assert!(
+            in_view(&mut env, "Comment"),
+            "the sort in force, once the pane narrowed"
+        );
+        assert!(!in_view(&mut env, "Name"), "the bar scrolled to get there");
 
-    sort_by(&mut env, SortKey::Name);
-    assert!(in_view(&mut env, "Name"), "a sort chosen in the narrow pane");
+        sort_by(&mut env, SortKey::Name);
+        assert!(in_view(&mut env, "Name"), "a sort chosen in the narrow pane");
+
+        let bar = testing::bounds_of(&mut env.visual, "file-grid-header").center();
+        env.visual.update(|_, cx| cx.set_reduce_motion(true));
+        for (lines, seen) in [(-30., (Some(false), Some(true))), (30., (Some(true), Some(false)))] {
+            env.wheel_at(bar, lines, Modifiers::default());
+            assert_eq!(ends(&mut env), seen, "the wheel by {lines}, {rtl}");
+        }
+        env.visual.update(|_, cx| cx.set_reduce_motion(false));
+    }
+    testing::mirror(&mut env.visual, false);
+}
+
+/// Tab went to the sorts past the pane's edge, and nobody saw where the keyboard was.
+#[gpui_kit::test]
+fn a_sort_that_tab_comes_to_is_in_sight_in_a_narrow_pane(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = env(cx, &disk(0), plain());
+    for rtl in [false, true] {
+        testing::mirror(&mut env.visual, rtl);
+        env.visual.simulate_resize(size(px(330.), px(700.)));
+        env.frame();
+        let mut seen = 0;
+        env.visual.update(Window::focus_next);
+        for _ in 0..40 {
+            testing::press(&mut env.visual, "tab");
+            env.frame();
+            env.frame();
+            let keys = env.visual.update(|window, _| {
+                let bar = window.find("file-grid-header").bounds();
+                let keys = (0..12_usize).filter_map(|n| window.try_find(("file-grid-sort", n)));
+                Vec::from_iter(
+                    keys.filter(ElementSnapshot::has_keyboard)
+                        .map(|key| (key.bounds(), bar)),
+                )
+            });
+            for (key, bar) in keys {
+                assert!(
+                    key.left() >= bar.left() && key.right() <= bar.right(),
+                    "{key:?} in {bar:?}, {rtl}"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 7, "Tab came to {seen} of them");
+    }
+    testing::mirror(&mut env.visual, false);
 }
 
 #[gpui_kit::test]
@@ -2266,7 +2345,7 @@ mod scrubbing {
     use crate::components::preview::player::sources::init_with;
     use std::cell::Cell;
 
-    /// Player sources that open nothing and answer every frame request with nothing, counting the requests.
+    /// Player sources that open nothing and read no frames of any video, counting the requests.
     fn quiet_sources(asked: Rc<Cell<usize>>) -> PlayerSources {
         PlayerSources {
             open: Rc::new(|_, _| unreachable!("a grid tile never plays")),
@@ -2280,9 +2359,9 @@ mod scrubbing {
                     ))
                 })
             }),
-            frames: Rc::new(move |_, _| {
+            frames: Rc::new(move |_| {
                 asked.set(asked.get() + 1);
-                Box::pin(async { None })
+                async_channel::unbounded().1
             }),
             tools: None,
         }

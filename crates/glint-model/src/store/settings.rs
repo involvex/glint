@@ -2,7 +2,7 @@
 
 use super::saved_paths::PathOut;
 use super::{PathsOut, ViewMode, read_paths};
-use crate::columns::ColumnId;
+use crate::columns::{ColumnId, with_column};
 use crate::custom::{CustomCommand, read_commands};
 use crate::entries::{FoldersAt, Sort, SortKey};
 use crate::file_dialog::FileDialogSettings;
@@ -11,6 +11,7 @@ use crate::grid::TileSize;
 use crate::groups::GroupBy;
 use crate::i18n::Language;
 use crate::marks::{Label, default_labels};
+use crate::menu_rows::MenuRows;
 use crate::path_json;
 use crate::plugins::{OfPlugin, extension};
 use crate::shortcuts::Shortcuts;
@@ -145,6 +146,8 @@ pub enum StartFolder {
     Recent,
     /// The folder that was open when Glint last closed, or the home folder when none is remembered.
     Last,
+    /// The folder picked for it ([`Settings::picked_start_folder`]), or the home folder while there is none.
+    Picked,
 }
 
 /// What a new tab shows that is opened for no folder: with `Ctrl+T`, or with the + beside the tabs.
@@ -180,6 +183,10 @@ pub enum Column {
     Taken,
     /// The pixel size of pictures and videos.
     Dimensions,
+    /// How many pixels pictures and videos are wide.
+    Width,
+    /// How many pixels they are high.
+    Height,
     /// The length of audio and video.
     Duration,
     /// How many pictures a second a video shows.
@@ -202,6 +209,10 @@ pub enum Column {
 /// Widths dragged in the list's header, in pixels; unset: the default (`Partial<Record<Column, number>>`).
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct ColumnWidths {
+    /// The width of the names' column, which counts only where the list scrolls sideways: elsewhere the names have the room
+    /// that the others leave.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<f64>,
     /// The modified-date column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<f64>,
@@ -220,6 +231,12 @@ pub struct ColumnWidths {
     /// The dimensions column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<f64>,
+    /// The width column's width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// The height column's width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
     /// The duration column's width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
@@ -269,6 +286,8 @@ pub struct Settings {
     pub head_font: String,
     /// The font family of code, paths and other text whose characters are all as wide. Empty for Glint's own.
     pub code_font: String,
+    /// The font family of sizes, dates and counts. Empty for the one of everything else.
+    pub number_font: String,
     /// How large the interface is drawn, text included, 100 percent by default.
     pub interface_size: InterfaceSize,
     /// The picture behind the window, off until chosen.
@@ -289,6 +308,8 @@ pub struct Settings {
     // Files
     /// Where Glint opens when it has neither launch arguments nor tabs to restore, `Home` by default.
     pub start_folder: StartFolder,
+    /// The folder last picked for [`StartFolder::Picked`], which stays while another answer is chosen. Empty until one is.
+    pub picked_start_folder: PathBuf,
     /// Whether the list shows items that Windows marks as hidden, off by default.
     pub show_hidden: bool,
     /// Where folders are among files whatever the sort key, in a folder that has no place for them of its own. First by
@@ -314,6 +335,8 @@ pub struct Settings {
     pub find_max_results: Option<u64>,
     /// Names that find, quick search and the pane comparison skip, `node_modules` and `.git` by default.
     pub find_exclusions: Vec<String>,
+    /// Who finds names and tells folder sizes besides Glint.
+    pub instant: InstantSettings,
     // Quick search: a shortcut from anywhere (None: off)
     /// The global shortcut that opens quick search from any application, `Ctrl+Alt+F` by default. `None` turns it off.
     pub quick_shortcut: Option<String>,
@@ -352,6 +375,9 @@ pub struct Settings {
     pub quick_folders: Vec<String>,
     /// The person's own commands in the right-click menus, in their order there. Not written while there are none.
     pub custom_commands: Vec<CustomCommand>,
+    /// The rows of the right-click menus that are hidden, and the order of a menu whose rows were moved. Not written while
+    /// the menus are as they come.
+    pub menu_rows: MenuRows,
     /// What the text search shows and asks.
     pub text_search: TextSearchSettings,
     /// Previews of files.
@@ -364,6 +390,8 @@ pub struct Settings {
     pub folder: FolderSettings,
     /// What the grid's tiles show.
     pub grid: GridSettings,
+    /// What stands on thumbnails.
+    pub thumbnails: ThumbnailSettings,
     /// How the list's rows look.
     pub list: ListSettings,
     /// When the box for an item's name opens by itself.
@@ -374,8 +402,12 @@ pub struct Settings {
     pub quick_look: QuickLookSettings,
     /// What Properties open.
     pub properties: PropertiesSettings,
+    /// Which menu a right-click opens.
+    pub right_click: RightClickSettings,
     /// What previews show of videos.
     pub videos: VideoSettings,
+    /// What previews let a person do with a text.
+    pub texts: TextSettings,
     /// How the two panes look side by side.
     pub panes: PanesSettings,
     /// What new tabs show, and when they are in front.
@@ -495,9 +527,13 @@ pub enum PreviewPlace {
 
 /// What the grid's tiles show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
 pub struct GridSettings {
     /// Whether a folder's tile shows the first pictures in it, on by default.
     pub folder_pictures: bool,
+    /// Whether those lie on the folder's front, larger and with nothing before them, and don't stand in its pocket, off by
+    /// default.
+    pub pictures_in_front: bool,
     /// Whether a tile says its item's name under the picture, on by default.
     pub names: bool,
     /// Whether a folder is as wide as a photo in a tile of any size, not only in a large one, off by default.
@@ -508,13 +544,25 @@ impl Default for GridSettings {
     fn default() -> Self {
         Self {
             folder_pictures: true,
+            pictures_in_front: false,
             names: true,
             wide_folders: false,
         }
     }
 }
 
+/// What stands on a file's thumbnail besides the marks of the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThumbnailSettings {
+    /// Whether the icon of its type stands in its corner, in the grid and among photos, off by default.
+    pub type_icons: bool,
+}
+
 /// How the list's rows look and what they say, and what a double-click beside them and beside the grid's cells does.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of its own in the settings"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ListSettings {
     /// Whether every other row has a light ground, off by default.
@@ -524,11 +572,26 @@ pub struct ListSettings {
     /// Whether files and folders also say what they take up on the disk, off by default: in a column beside the size, as a
     /// sort, and in the Disk usage map.
     pub on_disk: bool,
+    /// Whether Downloads is grouped by date where nothing else was chosen for it, off by default.
+    pub group_downloads: bool,
+    /// Whether the list keeps all of its columns where they don't fit and scrolls sideways, off by default: columns are left
+    /// out.
+    pub keep_columns: bool,
 }
 
-/// When the box for an item's name opens without a command for it.
+/// Who finds names and tells folder sizes besides Glint's own index and the disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstantSettings {
+    /// Whether an Everything that runs on the PC is asked first, off by default.
+    pub everything: bool,
+}
+
+/// How the lists show an item's name, and when the box for it opens without a command for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NamingSettings {
+    /// Whether a file's name is there without its extension, off by default
+    /// ([`without_extension`](crate::shown_name::without_extension)).
+    pub hides_extensions: bool,
     /// Whether it does on an archive that was just made, on by default. Off, the archive is only selected.
     pub new_archives: bool,
     /// Whether it does on a slow second click on the name of the one item selected, on by default.
@@ -538,6 +601,7 @@ pub struct NamingSettings {
 impl Default for NamingSettings {
     fn default() -> Self {
         Self {
+            hides_extensions: false,
             new_archives: true,
             slow_click: true,
         }
@@ -560,6 +624,8 @@ pub struct ArchiveSettings {
 pub struct QuickLookSettings {
     /// Whether a song or a video starts playing at once, on by default.
     pub plays: bool,
+    /// Whether it has a window to itself, off by default. Otherwise it is over Glint's.
+    pub own_window: bool,
 }
 
 /// What Properties open.
@@ -569,12 +635,31 @@ pub struct PropertiesSettings {
     pub own_window: bool,
 }
 
+/// Which menu a right-click opens on files, folders and drives, except in the sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RightClickSettings {
+    /// Whether it is Windows' own, where Windows has one, and Glint's with Shift held; off by default, which is the other
+    /// way around.
+    pub windows_first: bool,
+    /// Whether Windows' own menu always has what its apps add only while Shift is held, off by default, as in File Explorer.
+    pub extended: bool,
+    /// Whether Glint's own may go past the edges of its window, off by default.
+    pub past_window: bool,
+}
+
 /// What previews show of videos.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VideoSettings {
     /// Whether one shows its cover until it is played, off by default. Quick Look shows the video itself while it plays
     /// what it opens ([`QuickLookSettings::plays`]).
     pub covers: bool,
+}
+
+/// What previews let a person do with a text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextSettings {
+    /// Whether it can be changed and saved there, off by default.
+    pub edited: bool,
 }
 
 /// How the two panes look side by side.
@@ -702,6 +787,10 @@ pub struct HiddenSettings {
 pub struct StatusSettings {
     /// Whether it leaves out how long things took, off by default.
     pub hide_times: bool,
+    /// Whether it says when the one selected item was made and changed, off by default.
+    pub dates: bool,
+    /// Whether the notices are on it and not over the files, off by default.
+    pub notices: bool,
 }
 
 /// What the title bar has besides the address or the tabs.
@@ -709,13 +798,18 @@ pub struct StatusSettings {
 pub struct TitleBarSettings {
     /// Whether there is a button that turns Glint light or dark, for whoever makes a theme, off by default.
     pub mode_switch: bool,
+    /// Whether the toolbar is beside the address, as symbols and in a low row, wherever the style has it, off by default. A
+    /// window too narrow for both has it where the style does.
+    pub one_row: bool,
 }
 
-/// Which files are shown by the icon that Windows has for their type, as File Explorer shows them, in the place of Glint's
-/// own picture of it. Folders never are.
+/// Which files and folders are shown by the icon that Windows has for them, as File Explorer shows them, in the place of
+/// Glint's own picture.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WindowsIcons {
-    /// Whether any are, off by default.
+    /// Whether folders are, off by default. Whichever way it is, one that was given an icon in Windows has that.
+    pub folders: bool,
+    /// Whether any files are, by the icon of their type, off by default.
     pub on: bool,
     /// The extensions of those that are, in lower case and without the dot. All are while there is none.
     pub types: Vec<String>,
@@ -910,6 +1004,7 @@ const BY_NAME: Sort = Sort {
 };
 
 impl Default for Settings {
+    #[expect(clippy::too_many_lines, reason = "one line for each setting")]
     fn default() -> Self {
         let strings = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<String>>();
         Settings {
@@ -922,6 +1017,7 @@ impl Default for Settings {
             font: String::new(),
             head_font: String::new(),
             code_font: String::new(),
+            number_font: String::new(),
             interface_size: InterfaceSize::default(),
             wallpaper: WallpaperSettings::default(),
             style: Style::default(),
@@ -931,6 +1027,7 @@ impl Default for Settings {
             exclusions: default_exclusions(),
             max_history_items: 1000,
             start_folder: StartFolder::Home,
+            picked_start_folder: PathBuf::new(),
             show_hidden: false,
             folders_at: FoldersAt::First,
             group_by: GroupBy::None,
@@ -942,6 +1039,7 @@ impl Default for Settings {
             find_respect_ignore: false,
             find_max_results: Some(50000),
             find_exclusions: strings(&["node_modules", ".git"]),
+            instant: InstantSettings::default(),
             quick_shortcut: Some("Ctrl+Alt+F".to_string()),
             shortcuts: Shortcuts::default(),
             columns: ColumnWidths::default(),
@@ -959,6 +1057,7 @@ impl Default for Settings {
             quick_renames: strings(&QUICK_RENAMES),
             quick_folders: strings(&["{now:yyyy-MM-dd}", "{now:yyyyMMdd_HHmm}"]),
             custom_commands: Vec::new(),
+            menu_rows: MenuRows::default(),
             text_search: TextSearchSettings::default(),
             preview: PreviewSettings {
                 show_preview_pane: true,
@@ -973,12 +1072,18 @@ impl Default for Settings {
                 readme_open: false,
             },
             grid: GridSettings::default(),
+            thumbnails: ThumbnailSettings::default(),
             list: ListSettings::default(),
             naming: NamingSettings::default(),
             archives: ArchiveSettings::default(),
-            quick_look: QuickLookSettings { plays: true },
+            quick_look: QuickLookSettings {
+                plays: true,
+                own_window: false,
+            },
             properties: PropertiesSettings { own_window: true },
+            right_click: RightClickSettings::default(),
             videos: VideoSettings::default(),
+            texts: TextSettings::default(),
             panes: PanesSettings::default(),
             tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
@@ -1062,7 +1167,7 @@ impl Settings {
         self.list.on_disk = on;
         self.list_columns.retain(|column| *column != ColumnId::OnDisk);
         if on {
-            self.list_columns.push(ColumnId::OnDisk);
+            self.list_columns = with_column(&self.list_columns, ColumnId::OnDisk);
         }
     }
 
@@ -1084,6 +1189,7 @@ impl Settings {
             is_chosen(&self.font),
             is_chosen(&self.head_font),
             is_chosen(&self.code_font),
+            is_chosen(&self.number_font),
             is_chosen(&self.interface_size),
             is_chosen(&self.wallpaper),
             is_chosen(&self.style),
@@ -1104,31 +1210,48 @@ impl Settings {
             self.hides.column_heads,
             self.hides.toolbar,
             self.status.hide_times,
+            self.status.dates,
+            self.status.notices,
             self.title_bar.mode_switch,
+            self.title_bar.one_row,
+            self.windows_icons.folders,
             self.windows_icons.on,
             is_chosen(&self.windows_icons.types),
             self.pinned.tiles,
             is_chosen(&self.custom_commands),
+            is_chosen(&self.menu_rows),
             is_chosen(&self.shortcuts),
             !self.transfers.fast,
             !self.transfers.own_progress,
             self.transfers.others_progress,
             !self.grid.folder_pictures,
+            self.grid.pictures_in_front,
             !self.grid.names,
             self.grid.wide_folders,
+            self.thumbnails.type_icons,
             self.list.stripes,
             !self.quick_look.plays,
+            self.quick_look.own_window,
             !self.properties.own_window,
+            self.right_click.windows_first,
+            self.right_click.extended,
+            self.right_click.past_window,
             self.videos.covers,
+            self.texts.edited,
             self.panes.paths,
             self.tabs.new_in_front,
             is_chosen(&self.tabs.opens_at),
             is_chosen(&self.tabs.folder),
+            is_chosen(&self.picked_start_folder),
             !self.this_pc.folders,
             !self.recent.keeps,
             !self.for_good.confirm,
             self.list.double_click_up,
             self.list.on_disk,
+            self.list.group_downloads,
+            self.list.keep_columns,
+            self.instant.everything,
+            self.naming.hides_extensions,
             !self.naming.new_archives,
             !self.naming.slow_click,
             self.archives.deletes_originals,
@@ -1187,6 +1310,9 @@ impl Settings {
     {
         write_chosen(out, "doubleClickUp", &self.list.double_click_up)?;
         write_chosen(out, "sizeOnDisk", &self.list.on_disk)?;
+        write_chosen(out, "groupDownloads", &self.list.group_downloads)?;
+        write_chosen(out, "keepColumns", &self.list.keep_columns)?;
+        write_chosen(out, "hideExtensions", &self.naming.hides_extensions)?;
         write_switched_off(out, "nameNewArchives", self.naming.new_archives)?;
         write_switched_off(out, "slowClickRenames", self.naming.slow_click)?;
         write_chosen(out, "archivesDeleteOriginals", &self.archives.deletes_originals)?;
@@ -1195,6 +1321,7 @@ impl Settings {
 }
 
 impl Serialize for Settings {
+    #[expect(clippy::too_many_lines, reason = "one line for each setting")]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct as _;
         let fields = 52 + self.chosen();
@@ -1208,6 +1335,7 @@ impl Serialize for Settings {
         write_chosen(&mut out, "font", &self.font)?;
         write_chosen(&mut out, "headFont", &self.head_font)?;
         write_chosen(&mut out, "codeFont", &self.code_font)?;
+        write_chosen(&mut out, "numberFont", &self.number_font)?;
         write_chosen(&mut out, "interfaceSize", &self.interface_size)?;
         write_chosen(&mut out, "wallpaper", &self.wallpaper)?;
         write_chosen(&mut out, "style", &self.style)?;
@@ -1219,6 +1347,9 @@ impl Serialize for Settings {
         out.serialize_field("saveSearchHistory", &self.text_search.save_search_history)?;
         out.serialize_field("maxHistoryItems", &self.max_history_items)?;
         out.serialize_field("startFolder", &self.start_folder)?;
+        if is_chosen(&self.picked_start_folder) {
+            out.serialize_field("pickedStartFolder", &PathOut(&self.picked_start_folder))?;
+        }
         out.serialize_field("restoreTabs", &self.startup.restore_tabs)?;
         out.serialize_field("showHidden", &self.show_hidden)?;
         out.serialize_field("foldersFirst", &self.folders_at)?;
@@ -1235,12 +1366,16 @@ impl Serialize for Settings {
         write_chosen(&mut out, "view", &self.view)?;
         out.serialize_field("tileSize", &self.tile_size)?;
         write_switched_off(&mut out, "folderPictures", self.grid.folder_pictures)?;
+        write_chosen(&mut out, "folderPicturesInFront", &self.grid.pictures_in_front)?;
         write_switched_off(&mut out, "tileNames", self.grid.names)?;
         write_chosen(&mut out, "wideFolders", &self.grid.wide_folders)?;
+        write_chosen(&mut out, "thumbnailTypeIcons", &self.thumbnails.type_icons)?;
         write_chosen(&mut out, "listStripes", &self.list.stripes)?;
         write_switched_off(&mut out, "quickLookPlays", self.quick_look.plays)?;
+        write_chosen(&mut out, "quickLookWindow", &self.quick_look.own_window)?;
         write_switched_off(&mut out, "ownProperties", self.properties.own_window)?;
         write_chosen(&mut out, "videoCovers", &self.videos.covers)?;
+        write_chosen(&mut out, "textsEdited", &self.texts.edited)?;
         write_chosen(&mut out, "panePaths", &self.panes.paths)?;
         write_chosen(&mut out, "newTabsInFront", &self.tabs.new_in_front)?;
         write_chosen(&mut out, "newTabsOpen", &self.tabs.opens_at)?;
@@ -1256,6 +1391,7 @@ impl Serialize for Settings {
         out.serialize_field("findRespectIgnore", &self.find_respect_ignore)?;
         out.serialize_field("findMaxResults", &self.find_max_results)?;
         out.serialize_field("findExclusions", &self.find_exclusions)?;
+        write_chosen(&mut out, "askEverything", &self.instant.everything)?;
         out.serialize_field("quickShortcut", &self.quick_shortcut)?;
         write_chosen(&mut out, "shortcuts", &self.shortcuts)?;
         out.serialize_field("keepInTray", &self.startup.keep_in_tray)?;
@@ -1285,7 +1421,11 @@ impl Serialize for Settings {
         write_chosen(&mut out, "hideColumnHeads", &self.hides.column_heads)?;
         write_chosen(&mut out, "hideToolbar", &self.hides.toolbar)?;
         write_chosen(&mut out, "hideTimes", &self.status.hide_times)?;
+        write_chosen(&mut out, "statusDates", &self.status.dates)?;
+        write_chosen(&mut out, "noticesInStatusBar", &self.status.notices)?;
         write_chosen(&mut out, "modeSwitch", &self.title_bar.mode_switch)?;
+        write_chosen(&mut out, "oneRow", &self.title_bar.one_row)?;
+        write_chosen(&mut out, "windowsFolderIcons", &self.windows_icons.folders)?;
         write_chosen(&mut out, "windowsIcons", &self.windows_icons.on)?;
         write_chosen(&mut out, "windowsIconTypes", &self.windows_icons.types)?;
         write_chosen(&mut out, "pinnedTiles", &self.pinned.tiles)?;
@@ -1295,17 +1435,24 @@ impl Serialize for Settings {
         out.serialize_field("previewDetailsOpen", &self.strip.details_open)?;
         out.serialize_field("previewLabelsOpen", &self.strip.labels_open)?;
         write_chosen(&mut out, "customCommands", &self.custom_commands)?;
+        write_chosen(&mut out, "menuRows", &self.menu_rows)?;
+        write_chosen(&mut out, "windowsMenuFirst", &self.right_click.windows_first)?;
+        write_chosen(&mut out, "windowsMenuExtended", &self.right_click.extended)?;
+        write_chosen(&mut out, "menusPastWindow", &self.right_click.past_window)?;
         out.end()
     }
 }
 
 lenient_deserialize!(ColumnWidths {
+    "name" => name,
     "date" => date,
     "type" => r#type,
     "size" => size,
     "ondisk" => on_disk,
     "taken" => taken,
     "dimensions" => dimensions,
+    "width" => width,
+    "height" => height,
     "duration" => duration,
     "framerate" => frame_rate,
     "artist" => artist,
@@ -1376,6 +1523,7 @@ lenient_deserialize!(Settings {
     "font" => font,
     "headFont" => head_font,
     "codeFont" => code_font,
+    "numberFont" => number_font,
     "interfaceSize" => interface_size,
     "wallpaper" => wallpaper,
     "style" => style,
@@ -1387,6 +1535,7 @@ lenient_deserialize!(Settings {
     "saveSearchHistory" => text_search.save_search_history,
     "maxHistoryItems" => max_history_items,
     "startFolder" => start_folder,
+    "pickedStartFolder" => picked_start_folder with path_json::deserialize,
     "restoreTabs" => startup.restore_tabs,
     "showHidden" => show_hidden,
     "foldersFirst" => folders_at,
@@ -1407,12 +1556,16 @@ lenient_deserialize!(Settings {
     "view" => view,
     "tileSize" => tile_size,
     "folderPictures" => grid.folder_pictures,
+    "folderPicturesInFront" => grid.pictures_in_front,
     "tileNames" => grid.names,
     "wideFolders" => grid.wide_folders,
+    "thumbnailTypeIcons" => thumbnails.type_icons,
     "listStripes" => list.stripes,
     "quickLookPlays" => quick_look.plays,
+    "quickLookWindow" => quick_look.own_window,
     "ownProperties" => properties.own_window,
     "videoCovers" => videos.covers,
+    "textsEdited" => texts.edited,
     "panePaths" => panes.paths,
     "newTabsInFront" => tabs.new_in_front,
     "newTabsOpen" => tabs.opens_at,
@@ -1426,6 +1579,7 @@ lenient_deserialize!(Settings {
     "findRespectIgnore" => find_respect_ignore,
     "findMaxResults" => find_max_results,
     "findExclusions" => find_exclusions,
+    "askEverything" => instant.everything,
     "quickShortcut" => quick_shortcut,
     "shortcuts" => shortcuts,
     "keepInTray" => startup.keep_in_tray,
@@ -1445,6 +1599,9 @@ lenient_deserialize!(Settings {
     "readmeOpen" => folder.readme_open,
     "doubleClickUp" => list.double_click_up,
     "sizeOnDisk" => list.on_disk,
+    "groupDownloads" => list.group_downloads,
+    "keepColumns" => list.keep_columns,
+    "hideExtensions" => naming.hides_extensions,
     "nameNewArchives" => naming.new_archives,
     "slowClickRenames" => naming.slow_click,
     "archivesDeleteOriginals" => archives.deletes_originals,
@@ -1467,7 +1624,11 @@ lenient_deserialize!(Settings {
     "hideColumnHeads" => hides.column_heads,
     "hideToolbar" => hides.toolbar,
     "hideTimes" => status.hide_times,
+    "statusDates" => status.dates,
+    "noticesInStatusBar" => status.notices,
     "modeSwitch" => title_bar.mode_switch,
+    "oneRow" => title_bar.one_row,
+    "windowsFolderIcons" => windows_icons.folders,
     "windowsIcons" => windows_icons.on,
     "windowsIconTypes" => windows_icons.types,
     "pinnedTiles" => pinned.tiles,
@@ -1477,4 +1638,8 @@ lenient_deserialize!(Settings {
     "previewDetailsOpen" => strip.details_open,
     "previewLabelsOpen" => strip.labels_open,
     "customCommands" => custom_commands with read_commands,
+    "menuRows" => menu_rows,
+    "windowsMenuFirst" => right_click.windows_first,
+    "windowsMenuExtended" => right_click.extended,
+    "menusPastWindow" => right_click.past_window,
 });

@@ -27,8 +27,10 @@ mod restore;
 #[cfg(test)]
 mod tests;
 pub(crate) mod thread;
+mod without_streams;
 
 pub use crate::avif::is_one as is_avif;
+pub(crate) use clipboard::png_of;
 pub use clipboard::{
     Clip, ClipboardFiles, ClipboardMode, clipboard_clear, clipboard_get_files, clipboard_kind, clipboard_paste_file,
     clipboard_paths, clipboard_set_files, clipboard_set_picture,
@@ -238,7 +240,8 @@ pub async fn windows_share(window: Window, paths: Vec<PathBuf>) -> Result<(), Er
     on_main(&window, move || imp::windows_share(owner, &paths)).await?
 }
 
-/// Ejects a drive: a USB drive made safe to remove, a mounted disc image, a disc.
+/// Ejects a drive: a USB stick or hard disk made safe to remove, a mounted disc image, a disc. The other drives on a USB
+/// hard disk go with it.
 ///
 /// # Errors
 ///

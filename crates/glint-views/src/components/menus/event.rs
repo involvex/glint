@@ -111,6 +111,8 @@ pub enum MenuEvent {
     /// "Export marks…": everything marked below this folder.
     ExportMarks { folder: String },
 
+    /// "Folder icon…" of a folder.
+    FolderIcon { folder: PathBuf },
     /// "Folder sizes".
     FolderSizes,
     /// "Disk usage" of a folder that isn't the one open: it opens, as the map of what fills it.
@@ -137,6 +139,8 @@ pub enum MenuEvent {
     TakeOut { folder: FileEntry },
     /// "Edit quick renames…" and "Edit quick folders…": Settings, at the quick names.
     EditQuickNames,
+    /// "Choose what this menu has…", in a menu whose rows are all hidden: Settings, at the list of them.
+    EditMenuRows,
     /// "Compress to" a format.
     Compress {
         paths: Arc<[String]>,

@@ -19,10 +19,14 @@ use crate::theme::glass::{OnPane as _, Pane};
 use crate::theme::{self, Ground, Region};
 use crate::{i18n, t};
 use glint_model::location::Location;
-use glint_model::style::Address;
+use glint_model::style::{Address, CrumbStyle};
+use gpui_kit::CornerShape;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// How high the field is, and how high in a low row.
+const HEIGHT: f32 = 8.5;
+const LOW: f32 = 7.5;
 /// The least width of the empty part after the crumbs, which a click types a path in.
 const TYPE_AREA: Rems = rems(1.);
 /// The crumbs' row is never narrower than this, however short its names.
@@ -68,6 +72,7 @@ impl AddressBar {
         // Where lines mark things it keeps its edge while somebody writes there, and gets a line at its foot. An element's
         // own border is painted over all that is in it, so the edge is a child then, under that line.
         let has_foot = lit && shape != Address::Line && theme::fields_have_a_foot(cx);
+        let frame = boxed.then(|| crate::art::frame(crate::art::Frame::Field, cx)).flatten();
         row_start()
             .id("address-omni")
             .test_support()
@@ -75,7 +80,7 @@ impl AddressBar {
             .occlude()
             .relative()
             .child(probe(Part::Address))
-            .h(space(8.5))
+            .h(space(if self.row.is_low { LOW } else { HEIGHT }))
             .min_w_0()
             .flex_1()
             // A basis of nothing (not of its contents): the field gives way to the window, however long the path.
@@ -83,12 +88,15 @@ impl AddressBar {
             .when_some(self.widest, Styled::max_w)
             .items_center()
             .rounded(round)
+            .cut_as(theme::Cornered::Controls, cx)
             .border_1()
-            .border_color(if boxed && !has_foot {
+            // A theme's frame round a field is its line.
+            .border_color(if boxed && !has_foot && frame.is_none() {
                 t.stroke
             } else {
                 t.stroke.opacity(0.)
             })
+            .children(frame)
             .when(boxed && !lit, |omni| omni.hover(move |s| s.border_color(edge)))
             .when(boxed, |omni| omni.pane(Pane::Field, Ground::plain(t.glass), cx))
             .when(shape == Address::Plain && !lit, |omni| omni.hover(move |s| s.bg(over)))
@@ -153,10 +161,21 @@ impl AddressBar {
             .child(inner)
     }
 
-    /// The path being typed, with the suggestions under it.
+    /// The path being typed, with the arrow that opens it at its end and the suggestions under it.
     fn edit_area(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let list = (!self.suggestions.is_empty()).then(|| Region::Sheet.within(|| self.suggestion_list(cx)));
-        div()
+        let go = Button::new("address-go")
+            .ghost()
+            .xsmall()
+            .icon(forward_icon())
+            // Enter does the same in the box, which is gone once the keyboard leaves it.
+            .tab_stop(false)
+            .accessibility_label(t!("Go to this address"))
+            .tooltip(t!("Go to this address (Enter)"))
+            // No press on it takes the keyboard, also none that does nothing: the box would close.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, window, cx| this.go_to_typed(window, cx)));
+        row_start()
             .id("address-edit")
             .key_context(keys::EDIT)
             .relative()
@@ -172,11 +191,16 @@ impl AddressBar {
                 cx.emit(AddressBarEvent::FocusFiles { first: false });
             }))
             .child(
-                Input::new(&self.edit)
-                    .appearance(false)
-                    .h_full()
-                    .aria_label(t!("Address")),
+                div().flex_1().min_w_0().h_full().child(
+                    Input::new(&self.edit)
+                        .appearance(false)
+                        // As high as the field, whose middle its words are in (the kit's own `h_full` is for several lines).
+                        .size_full()
+                        .py_0()
+                        .aria_label(t!("Address")),
+                ),
             )
+            .child(go)
             .children(list)
     }
 
@@ -888,6 +912,19 @@ impl AddressBar {
             .rounded(theme::size::RADIUS_SM)
             .border_1()
             .border_color(hsla(0., 0., 0., 0.))
+            // A theme can have each folder on a tag of its own: a round one, or one that points along the path.
+            .map(|b| match theme::crumb_style(cx) {
+                CrumbStyle::Chevrons | CrumbStyle::Slashes => b,
+                CrumbStyle::Pills => b.rounded_full().bg(t.muted),
+                CrumbStyle::Ribbons => {
+                    let b = b.rounded_none().corner_shape(CornerShape::Chamfer).bg(t.muted);
+                    if i18n::is_rtl() {
+                        b.rounded_l(space(3.))
+                    } else {
+                        b.rounded_r(space(3.))
+                    }
+                }
+            })
             .cursor_pointer()
             .text_color(if last { t.foreground } else { t.muted_foreground })
             .when(last, |b| b.font_weight(FontWeight::MEDIUM))

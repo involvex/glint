@@ -17,6 +17,8 @@ mod gallery_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
+mod one_row_tests;
+#[cfg(test)]
 mod pane_tests;
 #[cfg(test)]
 mod plugin_tests;
@@ -49,6 +51,7 @@ use crate::components::readme::{self, ReadmeCard};
 use crate::components::shown::{Shown, shown_in};
 use crate::components::sidebar::Sidebar;
 use crate::components::status_bar::StatusBar;
+use crate::components::status_bar::index::{IndexModel, shared_model};
 use crate::components::tab_strip::{TabStrip, menu as tab_menu};
 use crate::components::theme_gallery::Presses;
 use crate::components::this_pc::ThisPc;
@@ -80,7 +83,7 @@ const TITLE_BAR_ENDS: (f32, f32) = (12., 3. * 34.);
 const BAR_START_LEAST: f32 = 104.;
 /// The room, in rems, the address has before the bar's start gets more than its least: enough for the folder shown and
 /// one or two above it, beside the search box.
-const ADDRESS_FIRST: f32 = 40.;
+const ADDRESS_FIRST: f32 = crate::components::command_bar::beside::ADDRESS_FIRST;
 /// The dock's height, at the foot of the sheet: the status bar's, with the commands' island over its middle.
 const DOCK_HEIGHT: Pixels = crate::components::status_bar::HEIGHT;
 /// The room, in rems, the dock keeps at each side of the commands' island for the status bar's words.
@@ -270,6 +273,8 @@ pub(crate) struct Workspace {
     mark_menu: Option<tab_menu::Popup>,
     /// Where the mark sits, for anchoring its menu under it.
     mark_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The toolbar beside the address, for whoever wants it there.
+    one_row: chrome::OneRow,
     /// How two panes share their room as Settings last had it, to tell when something else changes it there: a
     /// workspace that is opened.
     dual_split_seen: Option<f64>,
@@ -306,6 +311,15 @@ impl Workspace {
         self.window_title.as_deref()
     }
 
+    /// The tabs, which stand over the panes that `mosaic` draws.
+    fn tabs_over(mosaic: &MosaicHand, window: &mut Window, cx: &mut Context<Self>) -> Entity<TabStrip> {
+        cx.new(|cx| {
+            let mut tabs = TabStrip::new(window, cx);
+            tabs.stand_over(mosaic);
+            tabs
+        })
+    }
+
     /// Builds the window's views, their wiring, and the window's place in core's window list.
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
@@ -331,11 +345,7 @@ impl Workspace {
         }
 
         let mosaic = MosaicHand::default();
-        let tabs = cx.new(|cx| {
-            let mut tabs = TabStrip::new(window, cx);
-            tabs.stand_over(&mosaic);
-            tabs
-        });
+        let tabs = Self::tabs_over(&mosaic, window, cx);
         let address = cx.new(|cx| AddressBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let status = cx.new(|cx| StatusBar::new(window, cx));
@@ -358,6 +368,7 @@ impl Workspace {
             Self::on_sidebar_event(event, window, cx);
         }));
         subscriptions.push(cx.subscribe_in(&sidebar, window, Self::on_sidebar_request));
+        subscriptions.push(cx.subscribe_in(&tabs, window, Self::on_sidebar_menu));
         subscriptions.push(cx.subscribe_in(&menus, window, |_, _, event, window, cx| {
             Self::menu_command(event, window, cx);
         }));
@@ -399,6 +410,7 @@ impl Workspace {
             presses: None,
             mark_menu: None,
             mark_bounds: Rc::default(),
+            one_row: chrome::OneRow::default(),
             dual_split_seen: state::settings(cx).dual_split,
             mosaic,
             active_line: ActiveLine::default(),
@@ -446,9 +458,9 @@ impl Workspace {
         subscriptions.push(cx.observe_in(&usage, window, |this, _, window, cx| this.follow_panes(window, cx)));
         let tm = time_machine::shared(cx);
         subscriptions.push(cx.observe_in(&tm, window, |this, _, window, cx| this.follow_panes(window, cx)));
-        // Back in front: the folders on screen are looked at again, and Windows' "Animation effects", "Transparency effects"
-        // and "Always show scrollbars" switches are read again (someone who turns animations off in Settings comes back to a
-        // Glint that has stopped moving).
+        // Back in front: the folders on screen and instant search are looked at again, and Windows' "Animation effects",
+        // "Transparency effects" and "Always show scrollbars" switches are read again (someone who turns animations off in
+        // Settings comes back to a Glint that has stopped moving).
         subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 theme::motion::sync_with_windows(cx);
@@ -456,6 +468,7 @@ impl Workspace {
                 theme::sync_scrollbars_with_windows(cx);
                 glint_views::plugins::come_back(cx);
                 Self::explorer(cx, explorer::Explorer::look_again);
+                shared_model(cx).update(cx, IndexModel::look_again);
             }
             // Someone is looking: the updater hears it, and notices that waited while the window was hidden show.
             crate::updater::window_active(window, cx);
@@ -612,12 +625,10 @@ impl Workspace {
         views.subscriptions.push(cx.subscribe_in(
             &views.frequent,
             window,
-            |this, _, event: &FrequentFoldersEvent, window, cx| {
-                match event {
-                    FrequentFoldersEvent::ContextMenu { path, position } => this
-                        .menus
-                        .update(cx, |menus, cx| menus.open_folder_menu(path, *position, window, cx)),
-                }
+            |this, _, event: &FrequentFoldersEvent, window, cx| match event {
+                FrequentFoldersEvent::ContextMenu { path, position, shift } => this.menus.update(cx, |menus, cx| {
+                    menus.open_place_menu(path, *position, *shift, window, cx);
+                }),
             },
         ));
         // A folder of the path over the pane has the same menu.
@@ -703,6 +714,7 @@ impl Workspace {
             preview.update(cx, |preview, cx| preview.pause(cx));
         }
         preview::look::pause(cx);
+        preview::quick_look::leave_with_main(cx);
         explorer::explorer(cx).update(cx, |explorer, cx| {
             explorer.stop_all_sizes();
             explorer.forget_passwords(cx);

@@ -2,6 +2,10 @@ use super::*;
 use crate::explorer::fake::{FakeDisk, file, folder};
 use crate::testing::pictures::gzip;
 use crate::testing::{self, Host, Scratch};
+use glint_core::host::ipc::Channel;
+use glint_core::thumbs::FolderIcon;
+use glint_model::location::Location;
+use glint_model::paths::THIS_PC;
 use glint_model::store::WindowsIcons;
 use glint_model::style::{Color, Drawing, Drawings, Style};
 use std::cell::RefCell;
@@ -54,6 +58,10 @@ pub(crate) struct Fake {
     pub cancels_all: std::cell::Cell<bool>,
     /// Prefetches are never served (a service without the prefetch lane: the grid as it was).
     pub ignores_ahead: std::cell::Cell<bool>,
+    /// The small pictures in photos.
+    pub small: RefCell<HashMap<String, Thumbnail>>,
+    /// The files whose small picture was asked for.
+    pub asked_early: RefCell<Vec<String>>,
     /// The lanes whose prefetches were dropped.
     pub cancelled_ahead: RefCell<Vec<String>>,
     /// How many times it was told to let go of what nobody asked for.
@@ -76,6 +84,14 @@ impl ThumbSource for Rc<Fake> {
             }
             Ok(answer.unwrap_or_else(|| none(true)))
         })
+    }
+
+    fn thumbnail_after(&self, ask: Ask, early: Channel<Thumbnail>) -> Fut<Result<Thumbnail, CallError>> {
+        self.asked_early.borrow_mut().push(ask.path.clone());
+        if let Some(small) = self.small.borrow().get(&ask.path) {
+            early.send(small.clone()).expect("the service listens");
+        }
+        self.thumbnail(ask)
     }
 
     fn cancel(&self, lane: &str, paths: Option<Vec<String>>, up_to: u32) {
@@ -284,7 +300,12 @@ fn a_file_has_windows_icon_where_its_type_was_chosen(cx: &mut TestAppContext) {
     ];
     let with_icons = |on: bool, types: &[&str]| {
         let types = types.iter().map(ToString::to_string).collect();
-        cx.update(|cx| crate::state::update(cx, |s| s.windows_icons = WindowsIcons { on, types }));
+        let icons = WindowsIcons {
+            on,
+            types,
+            ..WindowsIcons::default()
+        };
+        cx.update(|cx| crate::state::update(cx, |s| s.windows_icons = icons));
         let has = |entry: &&FileEntry, cx: &App| Face::of(entry, px(48.), cx).is_of_windows();
         let names = |cx: &App| -> Vec<String> {
             let with = entries.iter().filter(|entry| has(entry, cx));
@@ -300,6 +321,65 @@ fn a_file_has_windows_icon_where_its_type_was_chosen(cx: &mut TestAppContext) {
     assert_eq!(with_icons(true, &["zip"]), ["b.ZIP"]);
     let by_its_name = |name: &str| cx.read(|cx| Face::named(name, px(48.), cx).is_of_windows());
     assert!(by_its_name("Another one.Zip") && !by_its_name("a.docx") && !by_its_name("zip"));
+}
+
+/// Issue #183.
+#[gpui_kit::test]
+fn a_folder_has_windows_icon_where_those_were_chosen_for_folders(cx: &mut TestAppContext) {
+    fn square(size: u32) -> Option<glint_core::thumbs::Pixels> {
+        let pixels = usize::try_from(size * size).ok()?;
+        Some(glint_core::thumbs::Pixels {
+            width: size,
+            height: size,
+            bgra: [0, 200, 255, 255].repeat(pixels),
+        })
+    }
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    let disk = FakeDisk::new();
+    // One that a person gave a folder, and the one that Windows gave Contacts. The icon of all others is a small one here.
+    testing::give_icon(&disk, "C:\\x\\mine");
+    let of_windows = FolderIcon::in_file("C:\\icons.dll", 2).by_windows();
+    disk.give_icon("C:\\x\\Contacts", Some(of_windows));
+    crate::art::read_every_folder_with(|size| square(size / 2));
+    cx.update(|cx| explorer::init_with(cx, disk.source()));
+    // How wide Windows' icon of an item of a listing is, or that of a place that is only named.
+    let wide = |face: &dyn Fn(&App) -> Face, cx: &mut TestAppContext| {
+        for _ in 0..3 {
+            cx.read(|cx| face(cx).is_of_windows());
+            cx.run_until_parked();
+        }
+        cx.read(|cx| face(cx).windows.map(|icon| f32::from(icon.size.width)))
+    };
+    let listed = |name: &'static str| move |cx: &App| Face::of(&testing::folder_with_icon("C:\\x", name), px(58.), cx);
+    let named = |place: &'static str| move |cx: &App| Face::at(&Location::parse(place), px(58.), cx);
+    let every: [&dyn Fn(&App) -> Face; 3] = [&listed("mine"), &listed("Contacts"), &listed("plain")];
+    assert_eq!(every.map(|face| wide(face, cx)), [Some(48.), None, None]);
+    assert_eq!(wide(&named("C:\\x"), cx), None);
+
+    cx.update(|cx| crate::state::update(cx, |s| s.windows_icons.folders = true));
+    assert_eq!(every.map(|face| wide(face, cx)), [Some(48.), Some(48.), Some(24.)]);
+    for folder in [
+        "C:\\x",
+        "C:\\x\\a.zip\\in it",
+        "\\\\server\\share\\x",
+        "shell:Devices\\Pixel 8\\DCIM",
+    ] {
+        assert_eq!(wide(&named(folder), cx), Some(24.), "{folder}");
+    }
+    // These look like what they are.
+    for other in [
+        "C:\\",
+        "C:\\x\\a.zip",
+        "\\\\server",
+        "\\\\server\\share",
+        "shell:Devices\\Pixel 8",
+        THIS_PC,
+    ] {
+        assert_eq!(wide(&named(other), cx), None, "{other}");
+    }
+    let file = file("C:\\x", "a.docx", 1, 1);
+    assert_eq!(wide(&|cx: &App| Face::of(&file, px(58.), cx), cx), None);
 }
 
 /// Issue #60, and #139 for `wide_folders`.
@@ -515,6 +595,83 @@ fn asked_once_answered_decoded_and_drawn_instead_of_the_icon(cx: &mut TestAppCon
     assert_eq!(fake.asked.borrow().len(), 1);
     assert_eq!(fake.asked.borrow()[0].lane, "tab1");
     assert_eq!(fake.asked.borrow()[0].size, 96);
+}
+
+/// Issue #163: all of a photo is read for its thumbnail, which takes a hard disk a while.
+#[gpui_kit::test]
+fn a_photo_is_shown_by_its_small_picture_until_its_thumbnail_is_there(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Rc::new(Fake::default());
+    let path = "C:\\x\\a.jpg";
+    let picture = |blue: u8| answer(96, 64, [blue, 2, 3, 255], true, Origin::Made);
+    fake.small.borrow_mut().insert(path.into(), picture(10));
+    fake.answers.borrow_mut().insert(path.into(), picture(20));
+    fake.held_back.borrow_mut().insert(path.into());
+    let (mut visual, service) = service(cx, &fake);
+    let entry = file("C:\\x", "a.jpg", 9 << 20, 1);
+    let photo = Want::for_entry(&entry, 128., 1.).expect("it can have a thumbnail");
+    let blue = |cx: &VisualTestContext| match service.read_with(cx, |t, _| t.look(&entry, 128., 1.)) {
+        Look::Picture(drawn) => drawn.image.as_bytes(0).map(|pixels| pixels[0]),
+        _ => None,
+    };
+    let show = |wants: Vec<Want>, cx: &mut VisualTestContext| {
+        service.update(cx, |t, cx| t.show(EntityId::from(3u64), "tab1", wants, cx));
+    };
+    service.update(&mut visual, |t, cx| t.time("tab1", "scope", cx));
+    show(vec![photo.clone()], &mut visual);
+    settle(&mut visual, |cx| blue(cx) == Some(10));
+    // It is no answer: the thumbnail is still to come.
+    let run = service
+        .read_with(&visual, |t, _| t.run("tab1").cloned())
+        .expect("it is timed");
+    assert_eq!((run.pending, run.found), (1, 0));
+    show(vec![photo.clone()], &mut visual);
+    assert_eq!(fake.asked.borrow().len(), 1);
+    // Scrolled away before it came, and back: only the thumbnail is missing.
+    show(Vec::new(), &mut visual);
+    fake.held_back.borrow_mut().clear();
+    show(vec![photo.clone()], &mut visual);
+    assert_eq!(blue(&visual), Some(10));
+    settle(&mut visual, |cx| blue(cx) == Some(20));
+    show(Vec::new(), &mut visual);
+    show(vec![photo], &mut visual);
+    assert_eq!((fake.asked.borrow().len(), fake.asked_early.borrow().len()), (2, 1));
+}
+
+#[gpui_kit::test]
+fn a_small_picture_is_only_asked_for_where_a_large_photo_has_none(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Rc::new(Fake::default());
+    let (mut visual, service) = service(cx, &fake);
+    let photo = |name: &str, bytes: u64, square: f32| {
+        Want::for_entry(&file("C:\\x", name, bytes, 1), square, 1.).expect("it can have a thumbnail")
+    };
+    let large = |square| photo("a.jpg", 9 << 20, square);
+    fake.answers
+        .borrow_mut()
+        .insert(large(128.).path, answer(96, 64, [1, 2, 3, 255], true, Origin::Cache));
+    let online = Want {
+        cached_only: true,
+        is_here: false,
+        ..photo("online.jpg", 9 << 20, 128.)
+    };
+    let others = [
+        photo("little.jpg", 9 << 10, 128.),
+        photo("drawn.png", 9 << 20, 128.),
+        online,
+    ];
+    let show = |wants: Vec<Want>, cx: &mut VisualTestContext| {
+        service.update(cx, |t, cx| t.show(EntityId::from(3u64), "tab1", wants, cx));
+        settle(cx, |cx| service.read_with(cx, |t, _| t.pending_count() == 0));
+    };
+    service.update(&mut visual, |t, cx| {
+        t.prefetch("tab1", vec![photo("ahead.jpg", 9 << 20, 128.)], cx);
+    });
+    show([vec![large(128.)], others.to_vec()].concat(), &mut visual);
+    // The picture of this size stands in for the larger one.
+    show(vec![large(256.)], &mut visual);
+    assert_eq!(fake.asked.borrow().len(), 6);
+    assert_eq!(*fake.asked_early.borrow(), ["C:\\x\\a.jpg"]);
 }
 
 /// The core makes them in the order they are asked for, so the top of the view has its pictures first, whatever the

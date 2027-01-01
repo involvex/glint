@@ -10,7 +10,7 @@ use crate::testing;
 use async_channel::RecvError;
 use glint_model::i18n::{Language, speaking};
 use glint_model::location::Location;
-use glint_model::store::NewTabAt;
+use glint_model::store::{NewTabAt, StartFolder};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::sync::Arc;
@@ -387,6 +387,35 @@ fn what_a_new_tab_opens_can_be_chosen_and_its_folder_picked(cx: &mut TestAppCont
     assert_eq!(chosen(&mut visual), (NewTabAt::Picked, folder.to_path_buf()));
 }
 
+/// Issue #188.
+#[gpui_kit::test]
+fn glint_can_start_in_a_folder_of_ones_own(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, _) = open_settings(cx, &fake, None);
+    let pick = "settings-button-start-folder";
+    // What the row says of the folder.
+    let said = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let row = window.find_by_label("Folder on start");
+            row.description().map(str::to_string)
+        })
+    };
+    go_to(&mut visual, "files");
+    assert_eq!(label_of(&mut visual, pick), None);
+    click(&mut visual, "settings-choice-start-folder-4");
+    assert_eq!(said(&mut visual).as_deref(), Some("None yet, so Home opens"));
+    lock(&fake.picks).push_back(Some(r"D:\العمل".to_string()));
+    click(&mut visual, pick);
+    settle(&mut visual, |_| lock(&fake.picks).is_empty());
+    visual.run_until_parked();
+    let now = settings(&mut visual);
+    assert_eq!(now.start_folder, StartFolder::Picked);
+    assert_eq!(now.picked_start_folder, Path::new(r"D:\العمل"));
+    assert_eq!(said(&mut visual).as_deref(), Some(r"D:\العمل"));
+}
+
 /// Issue #117.
 #[gpui_kit::test]
 fn the_types_with_windows_icons_are_there_with_their_switch_and_can_be_typed_in_one_go(cx: &mut TestAppContext) {
@@ -406,6 +435,10 @@ fn the_types_with_windows_icons_are_there_with_their_switch_and_can_be_typed_in_
     assert!(has(&mut visual, "Remove xlsx"));
     click(&mut visual, "settings-chip-icon-types-1");
     assert_eq!(settings(&mut visual).windows_icons.types, ["docx", "zip"]);
+    // Folders have a switch of their own.
+    assert!(!settings(&mut visual).windows_icons.folders);
+    click(&mut visual, "settings-switch-windows-folder-icons");
+    assert!(settings(&mut visual).windows_icons.folders);
     // They are kept while the switch is off.
     click(&mut visual, "settings-switch-windows-icons");
     assert!(!has(&mut visual, "Remove zip"));
@@ -572,6 +605,35 @@ fn the_switch_for_other_programs_copies_and_deletes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_switches_for_editing_texts_and_for_quick_looks_own_window(cx: &mut TestAppContext) {
+    type Read = fn(&Settings) -> bool;
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    let switches: [(&str, &str, &str, Read); 2] = [
+        (
+            "preview",
+            "settings-switch-preview-edits-text",
+            "Edit text files in the preview",
+            |s| s.texts.edited,
+        ),
+        (
+            "quick-look",
+            "settings-switch-quick-look-window",
+            "Open Quick Look in its own window",
+            |s| s.quick_look.own_window,
+        ),
+    ];
+    for (section, id, label, is_on) in switches {
+        go_to(&mut visual, section);
+        let switch = testing::by_id(&mut visual, id);
+        assert_eq!((switch.role(), switch.label()), (Some(Role::Switch), Some(label)));
+        assert!(!is_on(&settings(&mut visual)), "{label}: off at first");
+        click(&mut visual, id);
+        assert!(is_on(&settings(&mut visual)), "{label}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_switch_for_glints_own_properties(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
@@ -582,6 +644,45 @@ fn the_switch_for_glints_own_properties(cx: &mut TestAppContext) {
     assert!(settings(&mut visual).properties.own_window);
     click(&mut visual, "settings-switch-own-properties");
     assert!(!settings(&mut visual).properties.own_window);
+}
+
+#[gpui_kit::test]
+fn the_switch_for_windows_menu_on_a_right_click(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    go_to(&mut visual, "windows-menu");
+    let switch = testing::by_id(&mut visual, "settings-switch-windows-menu-first");
+    let label = "Open Windows' menu on a right-click";
+    assert_eq!((switch.role(), switch.label()), (Some(Role::Switch), Some(label)));
+    assert!(!settings(&mut visual).right_click.windows_first);
+    click(&mut visual, "settings-switch-windows-menu-first");
+    assert!(settings(&mut visual).right_click.windows_first);
+}
+
+#[gpui_kit::test]
+fn the_switch_for_what_shift_adds_to_windows_menu(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    go_to(&mut visual, "windows-menu");
+    let switch = testing::by_id(&mut visual, "settings-switch-windows-menu-extended");
+    let label = "Always show what Shift adds";
+    assert_eq!((switch.role(), switch.label()), (Some(Role::Switch), Some(label)));
+    assert!(!settings(&mut visual).right_click.extended);
+    click(&mut visual, "settings-switch-windows-menu-extended");
+    assert!(settings(&mut visual).right_click.extended);
+}
+
+#[gpui_kit::test]
+fn the_switch_for_menus_that_go_past_the_window(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    go_to(&mut visual, "menu-rows");
+    let switch = testing::by_id(&mut visual, "settings-switch-menus-past-window");
+    let label = "Menus may go past the window";
+    assert_eq!((switch.role(), switch.label()), (Some(Role::Switch), Some(label)));
+    assert!(!settings(&mut visual).right_click.past_window);
+    click(&mut visual, "settings-switch-menus-past-window");
+    assert!(settings(&mut visual).right_click.past_window);
 }
 
 /// Bug: the error of a picker that failed was dropped, so a Browse button seemed to do nothing.

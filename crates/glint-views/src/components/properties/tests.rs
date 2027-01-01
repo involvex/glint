@@ -262,6 +262,22 @@ fn is_checked(visual: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 #[gpui_kit::test]
+fn its_first_row_moves_the_window_but_for_the_two_buttons(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    let scratch = Scratch::new("properties-first-row");
+    let notes = scratch.join("Notes.txt");
+    fs::write(&notes, "a note").expect("the file is written");
+    let (mut visual, _) = open(cx, &[&notes]);
+    testing::assert_frame_buttons(
+        &mut visual,
+        "properties-title",
+        "properties-minimize",
+        "properties-close",
+    );
+}
+
+#[gpui_kit::test]
 fn a_box_changes_the_file_at_once_and_escape_closes_the_window(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     cx.update(testing::init);
@@ -288,6 +304,35 @@ fn a_box_changes_the_file_at_once_and_escape_closes_the_window(cx: &mut TestAppC
     settle(&mut visual, "why it failed is said", |visual| notices(visual) > 0);
     testing::press(&mut visual, "escape");
     assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui_kit::test]
+fn a_folder_is_given_an_icon_and_is_a_plain_one_again(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    cx.update(testing::init);
+    let scratch = Scratch::new("properties-icon");
+    let trip = scratch.join("Trip");
+    fs::create_dir(&trip).expect("the folder is made");
+    let icon = || folder_icon::of(&trip).and_then(|folder| folder.drawn());
+    let (mut visual, _) = open(cx, &[&trip]);
+    let can_remove = |visual: &mut VisualTestContext| by_id(visual, "properties-remove-icon").disabled() != Some(true);
+    settle(&mut visual, "the buttons are there", |visual| {
+        has_id(visual, "properties-change-icon")
+    });
+    assert!(!can_remove(&mut visual), "it has none");
+    // It is chosen in a dialog over this window.
+    click(&mut visual, "properties-change-icon");
+    settle(&mut visual, "the folder was looked at", |visual| {
+        has_id(visual, "folder-icon-save") && by_id(visual, "folder-icon-save").disabled() != Some(true)
+    });
+    click(&mut visual, "folder-icon-save");
+    settle(&mut visual, "it has an icon", can_remove);
+    assert!(icon().is_some());
+    // The dialog lies over the buttons until it has gone.
+    testing::settle_notifications(&mut visual);
+    click(&mut visual, "properties-remove-icon");
+    settle(&mut visual, "it has none any more", |visual| !can_remove(visual));
+    assert_eq!(icon(), None);
 }
 
 #[gpui_kit::test]

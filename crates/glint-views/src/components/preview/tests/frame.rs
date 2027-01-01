@@ -77,6 +77,43 @@ fn at_the_foot_of_the_sidebar_the_file_has_the_room(cx: &mut TestAppContext) {
     assert!(env.has("Show") && env.has_id("preview-marks-block"));
 }
 
+/// They keep the pointer from the preview they lie over, which it is on all the same.
+#[gpui_kit::test]
+fn the_tools_that_come_with_the_pointer_stay_under_it(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    let shows = |env: &mut Env, tools: &'static str, at: Point<Pixels>| {
+        env.visual.simulate_mouse_move(at, None, Modifiers::none());
+        testing::frames(&mut env.visual);
+        // What they stand on is painted before them.
+        testing::fills_in(&mut env.visual, tools)[0].a > 0.
+    };
+    let nowhere = point(px(1.), px(1.));
+    // Over a picture there is one however much room there is.
+    env.select("photo.bmp");
+    let space = env.picture().read_with(&env.visual, |picture, _| picture.space());
+    let button = testing::bounds_of(&mut env.visual, "preview-corner").center();
+    assert!(!shows(&mut env, "preview-corner", nowhere));
+    assert!(shows(&mut env, "preview-corner", space.center()));
+    assert!(shows(&mut env, "preview-corner", button));
+
+    env.visual.update(|_, cx| crate::components::preview::move_pane(cx));
+    env.settle();
+    for (file, all) in [
+        ("photo.bmp", &["preview-corner", "preview-foot"][..]),
+        ("notes.txt", &["text-toolbar"]),
+    ] {
+        env.select(file);
+        for under in all {
+            let on_it = testing::bounds_of(&mut env.visual, under).center();
+            for tools in all {
+                assert!(!shows(&mut env, tools, nowhere), "{tools}");
+                assert!(shows(&mut env, tools, on_it), "{tools} with the pointer on {under}");
+            }
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn json_is_a_tree_with_a_text_view(cx: &mut TestAppContext) {
     let _guard = testing::lock();
@@ -419,6 +456,7 @@ fn a_photos_details_are_translated_and_its_place_still_opens_the_map(cx: &mut Te
         Language::Pl,
         Language::PtBr,
         Language::He,
+        Language::Vi,
     ] {
         speaking(language, || {
             env.visual.update(|window, _| window.refresh());
@@ -436,6 +474,19 @@ fn a_photos_details_are_translated_and_its_place_still_opens_the_map(cx: &mut Te
                 Some("https://www.openstreetmap.org/?mlat=51.5&mlon=-0.12#map=16/51.5/-0.12"),
                 "{language:?}"
             );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_button_that_copies_a_detail_comes_with_the_keyboard_too(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.open_details();
+    env.select("notes.txt");
+    for button in ["Copy Type", "Copy Location"] {
+        testing::assert_comes_with_tab(&mut env.visual, button, |cx| {
+            testing::element(cx, button).expect(button)
         });
     }
 }

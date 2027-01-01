@@ -13,6 +13,7 @@ use crate::components::file_grid::thumbnail::picture_of;
 use crate::components::file_list::name_line::name_line;
 use crate::components::held_files::spring_bar;
 use crate::components::menus::tooltip_under;
+use crate::components::shown_name::shown_name;
 use crate::kit::{LineAt, ReadOut as _, edge_line};
 use crate::theme::{Region, region};
 use glint_model::file_types::kind_of;
@@ -84,7 +85,7 @@ impl ColumnsView {
         let art_px = (theme::rem_size(cx) * 1.125).round();
         let rtl = i18n::is_rtl();
         let lit = self.drop_over == Some(DropOver::Row(which, index));
-        let name = entry.name.clone();
+        let name = shown_name(entry, cx);
         let label = match which {
             Which::Parent => t!("{name}, in the folder above", name = name),
             Which::Next => t!("{name}, in the focused folder", name = name),
@@ -99,10 +100,11 @@ impl ColumnsView {
         let view = cx.entity();
         let (accent, ring, primary, muted) = (t.accent, t.ring, t.primary, t.muted_foreground);
         let opening = lit && self.held.waits_for() == Some(entry.path.as_path());
-        let (name, tip) = name_line(name.into(), move |cx, away| {
-            let side = view.read(cx).side(which);
-            Some(side.entry(index.checked_add_signed(away)?)?.name.as_str())
-        });
+        let (name, tip) = name_line(
+            entry,
+            move |cx, away| view.read(cx).side(which).entry(index.checked_add_signed(away)?),
+            cx,
+        );
         Self::pressable(row_start().id(id), which, index, cx)
             .role(Role::ListBoxOption)
             .aria_selected(current)
@@ -130,6 +132,7 @@ impl ColumnsView {
                 row.bg(here.fill)
                     .font_weight(FontWeight::MEDIUM)
                     .children(here.line.map(|line| edge_line(line, LineAt::Start)))
+                    .children(here.trim(theme::size::RADIUS_SM.now(), cx))
             })
             .when(current && !under_cursor, |row| row.border_color(here.edge))
             .when(lit, |row| row.bg(primary.opacity(0.3)).border_color(primary))
@@ -176,7 +179,7 @@ impl ColumnsView {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                this.row_menu(which, index, event.position, window, cx);
+                this.row_menu(which, index, event.position, event.modifiers.shift, window, cx);
             }),
         )
         .on_mouse_down(
@@ -283,7 +286,7 @@ impl ColumnsView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.column_menu(which, event.position, window, cx);
+                    this.column_menu(which, event.position, event.modifiers.shift, window, cx);
                 }),
             )
             .on_mouse_down(

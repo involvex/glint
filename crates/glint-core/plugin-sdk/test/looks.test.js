@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { looks, plugin, ui } from "../glint.js";
+import { Shown } from "../page.js";
 import { startGlint } from "../test.js";
 
 const MAY = [{ looks: true, why: "To change it" }];
@@ -97,6 +98,42 @@ test("a look is read, and Glint has colors and ideas", async () => {
         ["Idea 4 dark", "Idea 5 dark", "Idea 6 dark"],
     );
     assert.deepEqual([read.wallpaper, read.shared, read.saved, read.options], [["#1d4ed8"], [dawn], [dusk], []]);
+});
+
+test("what a look is made with by hand says what the person did with it", async () => {
+    let [moved, light] = ["", 0];
+    const { page } = await shown(() => () => [
+        looks.wheel([{ across: 0.75, down: 0.5, light: 0.7, label: "Accent", sets: ["accent"] }], {
+            turns: [0],
+            move: (...where) => void (moved = where.slice(0, 3).join(" ")),
+            relight: (now) => void (light = now),
+        }),
+        looks.fill("window"),
+        looks.readings(),
+        `${moved} ${light}`,
+    ]);
+    await page.turn(0, 0.25, 0.5);
+    await page.relight(0.4);
+    assert.deepEqual(page.texts, ["0 0.25 0.5 0.4"]);
+    const made = () => new Shown([looks.wheel(Array.from({ length: 9 }, () => ({ across: 0, down: 0 })))]).json;
+    assert.throws(made, /9 handles on a wheel: there can be 8/);
+});
+
+test("the scenery of a look is made with blocks that Glint draws", () => {
+    const { json } = new Shown([
+        looks.blocks(),
+        looks.specks(),
+        looks.day(),
+        looks.places(),
+        looks.handles(),
+        looks.handles("light"),
+        looks.pad("scene"),
+    ]);
+    const kinds = ["blocks", "specks", "day", "places", "handles"].map((kind) => ({ kind }));
+    assert.deepEqual(
+        JSON.parse(json).blocks.map(({ surface }) => surface),
+        [...kinds, { kind: "handles", of: "light" }, { kind: "pad", of: "scene" }],
+    );
 });
 
 test("a page has tabs, a wheel with handles, a pad to draw on, and hears of another look", async () => {

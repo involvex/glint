@@ -658,6 +658,38 @@ export interface LookOption {
     of?: string[];
 }
 
+/** A handle on {@link looks.wheel}. */
+export interface WheelHandle {
+    /** How far it is from the left of the wheel, from 0 to 1. Its color is the wheel's at that place. */
+    across: number;
+    /** And from its top. */
+    down: number;
+    /** How light its color is, from 0.05 to 0.97. */
+    light: number;
+    /** What it is for. */
+    label: string;
+    /** The colors of the look that are this color as soon as it moves, by their names in a theme: `["accent"]`. */
+    sets?: readonly string[];
+}
+
+/** How the handles of {@link looks.wheel} go together, and who hears of them. */
+export interface WheelMore {
+    id?: string;
+    /**
+     * How far each handle is from the first, in degrees round the wheel: the others turn with the one that is dragged,
+     * and get stronger or paler as it does. Without it each moves by itself.
+     */
+    turns?: readonly number[];
+    /** Whether all of them turn as one, each as far from the others as it is. */
+    together?: boolean;
+    /** The number of the handle that the slider is for. Without it that is the one that the person moved last. */
+    held?: number;
+    /** Hears which handle was moved, and where it is now: from the left and from the top, from 0 to 1. */
+    move?: (handle: number, across: number, down: number, filled: Filled) => unknown;
+    /** Hears how light the handle is now that was moved last, from 0 to 1. */
+    relight?: (light: number, filled: Filled) => unknown;
+}
+
 /**
  * The look of Glint's window, for a plugin with `{ "looks": true }` in its `"may"`. All of it works in what shows a page
  * and in what a page calls, as Glint draws it.
@@ -735,6 +767,58 @@ export const looks: {
     rows(options: readonly string[]): Block;
     /** A whole section of the options, with its title. Beside those, "fonts" and "stickers" are there. */
     section(section: string): Block;
+    /**
+     * The wheel that the colors of a look are chosen on, which Glint draws and moves itself: all colors of one
+     * lightness, stronger outwards, with a handle for each of `handles` and a slider for how light the handle is that
+     * was moved last. A handle follows the person's hand at once, and so do the colors of the look that it `sets`;
+     * `move` and `relight` hear of it afterwards, no faster than they answer, and the page they show then says where
+     * the handles are.
+     */
+    wheel(handles: readonly WheelHandle[], more?: WheelMore): Block;
+    /**
+     * One color of the look by its name in a theme, such as "window" or "accent", and the others that it goes over to:
+     * along a line, out of a point, round one, or between the points of a grid. The person changes the look with it,
+     * and {@link looks.changed} hears of that.
+     */
+    fill(of: string): Block;
+    /**
+     * How well everything that is read in the look is read on each part of the window, in numbers from 1 to 21, and
+     * the eyes that the look can be seen with: without red, green or blue, without color, and in bright sun. What is
+     * on {@link looks.wheel} and {@link looks.fill} on the same page is seen with that eye too.
+     */
+    readings(): Block;
+    /**
+     * The picture behind the window, made of blocks: clouds, stripes and rings that are moved, turned, bent and
+     * painted, each with a small picture of what it does. The person changes the look with it.
+     */
+    blocks(): Block;
+    /**
+     * What falls, rises or drifts over the window: what it is, how much of it there is, in which colors, and the wind
+     * that it goes with.
+     */
+    specks(): Block;
+    /**
+     * The day of the look, from midnight to midnight: the times at which it has other colors, and the time that the
+     * window is seen at while this is on the page.
+     */
+    day(): Block;
+    /**
+     * The kinds of places that the look is another in, such as among music or pictures. The window is seen as it is in
+     * the one that is chosen, while this is on the page.
+     */
+    places(): Block;
+    /**
+     * What is taken hold of in the window itself while this is on the page: the stickers, the place that the light comes
+     * from and how strong it is, and the wind that things drift with. The page says which of them is chosen, and has the
+     * same in rows for the keyboard. With `of` there is only that one.
+     */
+    handles(of?: "stickers" | "light" | "wind"): Block;
+    /**
+     * A pad to draw on by hand, for the drawing that the look has by this name, such as "scene", "folder" or
+     * "frame-card": with a brush, lines from corner to corner, figures and pixels, in the colors of the look or in any
+     * other, once or several times round the middle. What is drawn is in the window at once.
+     */
+    pad(of: string): Block;
     /**
      * Nothing that is seen: what is called when the look has changed, by the options on the page or anywhere else. What
      * the plugin has worn itself is no change.

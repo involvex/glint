@@ -1766,7 +1766,7 @@ fn columns_the_folder_keeps_and_its_view_let_go_of_redraw_what_watches_the_explo
 }
 
 #[gpui_kit::test]
-fn grouping_gives_the_list_headers_and_the_grid_none(cx: &mut TestAppContext) {
+fn grouping_gives_every_view_headers(cx: &mut TestAppContext) {
     let _guard = testing::lock();
     let h = harness(cx);
     standard_disk(&h.disk);
@@ -1779,11 +1779,12 @@ fn grouping_gives_the_list_headers_and_the_grid_none(cx: &mut TestAppContext) {
         assert!(groups.headers.len() >= 2);
         assert_eq!(tab.rows.len(), 4);
     });
-    // The grid has no headers.
-    h.run(cx, |e, cx| e.set_view(ViewMode::Grid, None, cx));
-    h.read(cx, |e| assert!(e.active_tab().expect("a tab").rows.groups().is_none()));
-    h.run(cx, |e, cx| e.set_view(ViewMode::List, None, cx));
-    h.read(cx, |e| assert!(e.active_tab().expect("a tab").rows.groups().is_some()));
+    for view in [ViewMode::Grid, ViewMode::Photos, ViewMode::Columns, ViewMode::List] {
+        h.run(cx, |e, cx| e.set_view(view, None, cx));
+        h.read(cx, |e| {
+            assert!(e.active_tab().expect("a tab").rows.groups().is_some(), "{view:?}");
+        });
+    }
 }
 
 #[gpui_kit::test]
@@ -2300,6 +2301,34 @@ fn the_recent_start_folder_opens_recent(cx: &mut TestAppContext) {
     let task = h.explorer.update(cx, |e, cx| e.init_explorer(Vec::new(), cx));
     cx.foreground_executor().block_test(task);
     assert_eq!(h.path(cx), "shell:Recent");
+}
+
+/// Issue #188.
+#[gpui_kit::test]
+fn a_start_folder_of_ones_own_opens_and_one_that_is_gone_is_told_about(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    for (picked, opens, tells) in [
+        ("", "C:\\a", false),
+        ("C:\\b", "C:\\b", false),
+        ("Z:\\gone", "C:\\a", true),
+    ] {
+        let h = harness(cx);
+        standard_disk(&h.disk);
+        h.disk.set_known(vec![KnownFolder {
+            id: KnownId::Home,
+            name: "Home",
+            path: "C:\\a".into(),
+        }]);
+        cx.update(|cx| {
+            crate::state::update(cx, |s| {
+                (s.start_folder, s.picked_start_folder) = (StartFolder::Picked, picked.into());
+            });
+        });
+        let task = h.explorer.update(cx, |e, cx| e.init_explorer(Vec::new(), cx));
+        cx.foreground_executor().block_test(task);
+        assert_eq!(h.path(cx), opens, "{picked:?}");
+        assert_eq!(!h.notices().is_empty(), tells, "{picked:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -2982,6 +3011,31 @@ fn how_tabs_are_named() {
     let in_german = glint_model::i18n::speaking(glint_model::i18n::Language::De, || name("C:\\"));
     assert_eq!(in_german, "Lokaler Datenträger (C:)");
     assert_eq!(TabId(7).to_string(), "tab7");
+}
+
+#[test]
+fn the_partitions_of_a_usb_disk_are_ejected_as_one() {
+    let drive = |letter: char, label: &str, kind| Drive {
+        path: format!("{letter}:\\"),
+        label: label.into(),
+        kind,
+        fs: "NTFS".into(),
+        total: 0,
+        free: 0,
+    };
+    let drives = [
+        drive('C', "", DriveKind::Fixed),
+        drive('E', "Photos", DriveKind::External(2)),
+        drive('F', "", DriveKind::External(2)),
+        drive('G', "Films", DriveKind::External(3)),
+        drive('H', "", DriveKind::Removable),
+        drive('I', "", DriveKind::Removable),
+    ];
+    let names = drives.each_ref().map(|drive| eject_name(drive, &drives));
+    assert_eq!(names[1], "Photos (E:) and USB Drive (F:)");
+    assert_eq!(names[2], "USB Drive (F:) and Photos (E:)");
+    assert_eq!(names[3], "Films (G:)", "a disk of its own");
+    assert_eq!(names[4], "USB Drive (H:)", "a stick goes alone");
 }
 
 #[gpui_kit::test]

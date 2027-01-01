@@ -1,5 +1,6 @@
 //! Pictures: how sharp they are held, zooming and moving them, their tools, and the ones nobody can draw.
 
+mod corner;
 mod words;
 
 use super::*;
@@ -643,6 +644,7 @@ fn the_row_never_outgrows_its_space(cx: &mut TestAppContext) {
         Language::Pl,
         Language::PtBr,
         Language::He,
+        Language::Vi,
     ] {
         speaking(language, || {
             for width in [180., 224., 300., 345., 420., 560., 700., 900.] {
@@ -1118,6 +1120,44 @@ fn an_eps_drawing_that_stet_cant_draw_says_why(cx: &mut TestAppContext) {
         assert!(!env.has("Install stet"), "it is here: {said}");
         env.select("mark.eps");
     }
+}
+
+/// It is drawn for the size it has, over white, as many are black lines and nothing else.
+#[gpui_kit::test]
+fn a_metafile_is_drawn_over_white_and_can_be_copied(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    env.fake.metafiles.install();
+    env.open_files(
+        "art",
+        &[
+            ("plan.wmf", b"drawn"),
+            ("logo.emf", b"drawn"),
+            ("photo.png", &png(4, 4, |_, _| [1, 2, 3, 255])),
+        ],
+    );
+    for name in ["plan.wmf", "logo.emf"] {
+        env.select(name);
+        assert_eq!(size_shown(&mut env), Some(EPS_SIZE), "{name}");
+        let backdrop = env.picture().read_with(&env.visual, |picture, _| picture.backdrop());
+        assert_eq!(backdrop, Backdrop::Light, "{name}");
+        assert!(!env.fake.metafiles.asked().is_empty(), "{name}");
+    }
+    assert!(env.fake.stet.asked().is_empty(), "stet has no part in it");
+    env.select("photo.png");
+    let backdrop = env.picture().read_with(&env.visual, |picture, _| picture.backdrop());
+    assert_eq!(backdrop, Backdrop::Checks);
+}
+
+/// Another picture with a metafile's name shows as what it is.
+#[gpui_kit::test]
+fn what_is_no_metafile_is_left_to_windows(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let mut env = setup(cx);
+    *env.fake.thumbnail.borrow_mut() = Some(thumbnail_answer(60, 30, [1, 2, 3]));
+    env.open_files("art", &[("plan.wmf", b"something else")]);
+    env.select("plan.wmf");
+    assert_eq!(size_shown(&mut env), Some((60., 30.)));
 }
 
 /// The pane as the window has it: beside the sidebar and the files, as wide as it was dragged. What is in it is measured

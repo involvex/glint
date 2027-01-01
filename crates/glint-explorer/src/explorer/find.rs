@@ -214,17 +214,18 @@ fn inside_plan(query: &str, scope: &Location, wider: &Wider, regex: bool) -> (In
 }
 
 impl Explorer {
-    /// Where instant search stood when last read, if it has been ([`Explorer::refresh_search_index`]).
+    /// Where instant search stood when last read, if it has been ([`Explorer::set_search_index`]).
     #[must_use]
     pub fn search_index(&self) -> Option<&SearchIndex> {
         self.searching.index.as_ref().map(|(index, _)| index)
     }
 
-    /// Tells the explorer where instant search stands (the status bar's poll can hand over what it reads).
+    /// Tells the explorer where instant search stands. The status bar's model hands over each answer of the service, from
+    /// the start on, so that folders show their sizes as they open and nobody has to search first (issue #192).
     pub fn set_search_index(&mut self, index: Option<SearchIndex>, cx: &mut Context<Self>) {
         let changed = self.search_index() != index.as_ref();
         // A folder on screen whose drive just became ready shows its sizes without waiting for a navigation.
-        let before = self.indexed_on_screen();
+        let before = self.sized_on_screen();
         let now = cx.background_executor().now();
         self.searching.index = index.map(|index| (index, now));
         if changed {
@@ -257,7 +258,7 @@ impl Explorer {
     fn searched_drives(&self) -> impl Iterator<Item = &Drive> {
         self.drives
             .iter()
-            .filter(|d| matches!(d.kind, DriveKind::Fixed | DriveKind::Removable))
+            .filter(|d| d.kind.is_hard_disk() || d.kind == DriveKind::Removable)
     }
 
     /// Whether the index has the drive `path` is on, ready to answer (`indexed`).
@@ -272,8 +273,8 @@ impl Explorer {
         self.indexed(&location.text())
     }
 
-    /// Whether a search for `query` from `location` is the index's alone, answered in milliseconds, so it can run as
-    /// it's typed. fd's walks, .gitignore rules and what photos, videos and songs say (read from each file) wait for
+    /// Whether a search for `query` from `location` is the index's or Everything's alone, answered in milliseconds, so it
+    /// can run as it's typed. fd's walks, .gitignore rules and what photos, videos and songs say (read from each file) wait for
     /// Enter, while typing filters what's shown; so do filters and paths while the service is older than the app, as fd
     /// answers them until it's updated. Until where instant search stands is known (see
     /// [`Explorer::refresh_search_index`]) nothing is the index's alone.
@@ -282,14 +283,15 @@ impl Explorer {
             return false;
         }
         let outdated = self.search_index().is_some_and(|index| index.outdated);
-        if outdated && glint_model::entries::has_filter_or_path(query) {
-            return false;
-        }
+        let is_the_index_s = !(outdated && glint_model::entries::has_filter_or_path(query));
+        let is_everything_s = !glint_model::entries::has_marks_filter(query);
+        let at_once =
+            |path: &str| (is_the_index_s && self.indexed(path)) || (is_everything_s && self.everything_finds(path));
         let scope = find_scope(query, location, super::inside::switches(cx).matching.regex);
         if scope.is_this_pc() {
-            self.searched_drives().all(|d| self.indexed(&d.path))
+            self.searched_drives().all(|d| at_once(&d.path))
         } else {
-            self.indexed_location(&scope)
+            at_once(&scope.text())
         }
     }
 
@@ -310,6 +312,7 @@ impl Explorer {
         if known == Some(false) {
             self.refresh_search_index(cx).detach();
         }
+        self.look_at_everything_again(cx);
         if known.is_some() {
             return if self.finds_as_typed(query, &location, cx) {
                 self.run_find_in(tab, query, &Wider::default().names_only(), cx)

@@ -4,6 +4,7 @@ use crate::entries::{FoldersAt, SortKey};
 use crate::grid::TileSize;
 use crate::groups::GroupBy;
 use crate::i18n::Language;
+use crate::menu_rows::RowMenu;
 use crate::paths::KnownId;
 use crate::style::{BarAt, HeadSize};
 use std::ffi::OsString;
@@ -249,6 +250,17 @@ fn pictures_on_folders_stay_out_of_the_file_until_they_are_switched_off() {
 }
 
 #[test]
+fn pictures_lie_on_a_folders_front_once_that_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.grid.pictures_in_front);
+    assert!(!persisted_json(&state).unwrap().contains("folderPicturesInFront"));
+    state.settings.grid.pictures_in_front = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""folderPicturesInFront":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
 fn folders_as_wide_as_photos_are_off_and_kept_once_they_were_chosen() {
     let mut state = AppState::default();
     assert!(!state.settings.grid.wide_folders);
@@ -273,6 +285,17 @@ fn labels_and_tags_have_dots_and_stay_where_they_are_until_that_was_chosen() {
     state.settings.marks.drag = true;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""markRibbons":true,"markDrag":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn one_row_for_the_address_and_the_toolbar_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.title_bar.one_row);
+    assert!(!persisted_json(&state).unwrap().contains("oneRow"));
+    state.settings.title_bar.one_row = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""oneRow":true"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -308,6 +331,58 @@ fn fast_moves_and_glints_own_progress_stay_out_of_the_file_until_they_are_switch
 }
 
 #[test]
+fn windows_menu_on_a_right_click_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.right_click.windows_first);
+    assert!(!persisted_json(&state).unwrap().contains("windowsMenuFirst"));
+    state.settings.right_click.windows_first = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""windowsMenuFirst":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn what_shift_adds_to_windows_menu_waits_for_shift_until_it_is_always_wanted() {
+    let mut state = AppState::default();
+    assert!(!state.settings.right_click.extended);
+    assert!(!persisted_json(&state).unwrap().contains("windowsMenuExtended"));
+    state.settings.right_click.extended = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""windowsMenuExtended":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn glints_menus_stay_in_its_window_until_they_may_go_past_it() {
+    let mut state = AppState::default();
+    assert!(!state.settings.right_click.past_window);
+    assert!(!persisted_json(&state).unwrap().contains("menusPastWindow"));
+    state.settings.right_click.past_window = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""menusPastWindow":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn the_menus_rows_are_as_they_come_until_one_is_hidden_or_moved() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("menuRows"));
+    let rows = &mut state.settings.menu_rows;
+    rows.of_mut(RowMenu::Files).set_hidden("compress", true);
+    rows.of_mut(RowMenu::Space).move_to(RowMenu::Space, &[], 2, 0);
+    let json = persisted_json(&state).unwrap();
+    assert!(
+        json.contains(r#""menuRows":{"files":{"hidden":["compress"]}"#),
+        "{json}"
+    );
+    assert_eq!(load_persisted(&json), state);
+    // What can't be read leaves the menus as they come, and the other settings as they are.
+    let damaged = r#"{"state":{"settings":{"showHidden":true,"menuRows":{"files":7}}},"version":0}"#;
+    let read = load_persisted(damaged).settings;
+    assert!(read.show_hidden && read.menu_rows == crate::menu_rows::MenuRows::default());
+}
+
+#[test]
 fn a_double_click_that_goes_up_is_off_and_kept_once_it_was_chosen() {
     let mut state = AppState::default();
     assert!(!state.settings.list.double_click_up);
@@ -315,6 +390,42 @@ fn a_double_click_that_goes_up_is_off_and_kept_once_it_was_chosen() {
     state.settings.list.double_click_up = true;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""doubleClickUp":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn downloads_by_date_is_off_and_kept_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!state.settings.list.group_downloads);
+    assert!(!persisted_json(&state).unwrap().contains("groupDownloads"));
+    state.settings.list.group_downloads = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""groupDownloads":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn columns_that_do_not_fit_are_left_out_until_they_are_kept() {
+    let mut state = AppState::default();
+    assert!(!state.settings.list.keep_columns);
+    let json = persisted_json(&state).unwrap();
+    assert!(!json.contains("keepColumns"), "{json}");
+    // The names' width counts only in such a list.
+    assert_eq!(state.settings.columns.name, None);
+    state.settings.list.keep_columns = true;
+    state.settings.columns.name = Some(240.);
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""keepColumns":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn everything_is_asked_only_once_it_was_chosen() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("askEverything"));
+    state.settings.instant.everything = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""askEverything":true"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -344,6 +455,28 @@ fn sizes_on_disk_are_off_and_kept_with_their_column_once_they_were_chosen() {
     ] {
         assert!(json.contains(part), "{part} in {json}");
     }
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn thumbnails_are_without_their_types_icon_until_it_is_chosen_and_that_is_kept() {
+    let mut state = AppState::default();
+    assert!(!state.settings.thumbnails.type_icons);
+    assert!(!persisted_json(&state).unwrap().contains("thumbnailTypeIcons"));
+    state.settings.thumbnails.type_icons = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""thumbnailTypeIcons":true"#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
+#[test]
+fn extensions_are_shown_until_they_are_hidden_and_that_is_kept() {
+    let mut state = AppState::default();
+    assert!(!state.settings.naming.hides_extensions);
+    assert!(!persisted_json(&state).unwrap().contains("hideExtensions"));
+    state.settings.naming.hides_extensions = true;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""hideExtensions":true"#), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -390,17 +523,25 @@ fn files_stay_beside_their_archive_until_it_was_chosen_otherwise() {
 fn a_new_tab_opens_behind_and_the_bar_says_the_times_until_that_was_chosen() {
     let mut state = AppState::default();
     assert!(!state.settings.tabs.new_in_front);
-    assert!(!state.settings.status.hide_times);
+    assert_eq!(state.settings.status, StatusSettings::default());
     let json = persisted_json(&state).unwrap();
     assert!(
-        !json.contains("newTabsInFront") && !json.contains("hideTimes"),
+        !json.contains("newTabsInFront")
+            && !json.contains("hideTimes")
+            && !json.contains("statusDates")
+            && !json.contains("noticesInStatusBar"),
         "{json}"
     );
     state.settings.tabs.new_in_front = true;
     state.settings.status.hide_times = true;
+    state.settings.status.dates = true;
+    state.settings.status.notices = true;
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""newTabsInFront":true"#), "{json}");
-    assert!(json.contains(r#""hideTimes":true"#), "{json}");
+    assert!(
+        json.contains(r#""hideTimes":true,"statusDates":true,"noticesInStatusBar":true"#),
+        "{json}"
+    );
     assert_eq!(load_persisted(&json), state);
 }
 
@@ -428,6 +569,21 @@ fn what_a_new_tab_opens_is_saved_once_it_was_chosen() {
     assert_eq!(load_persisted(&later).settings.tabs.opens_at, NewTabAt::Here);
 }
 
+/// Issue #188.
+#[test]
+fn a_start_folder_of_ones_own_is_saved_once_it_was_picked() {
+    let mut state = AppState::default();
+    state.settings.start_folder = StartFolder::Picked;
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""startFolder":"picked""#), "{json}");
+    assert!(!json.contains("pickedStartFolder"), "{json}");
+    assert_eq!(load_persisted(&json), state);
+    state.settings.picked_start_folder = PathBuf::from("D:\\العمل");
+    let json = persisted_json(&state).unwrap();
+    assert!(json.contains(r#""pickedStartFolder":"D:\\العمل""#), "{json}");
+    assert_eq!(load_persisted(&json), state);
+}
+
 #[test]
 fn deleting_for_good_asks_and_is_saved_once_it_doesnt() {
     let mut state = AppState::default();
@@ -447,8 +603,10 @@ fn what_the_list_the_tiles_quick_look_properties_the_panes_and_this_pc_show_is_k
         "tileNames",
         "listStripes",
         "quickLookPlays",
+        "quickLookWindow",
         "ownProperties",
         "videoCovers",
+        "textsEdited",
         "panePaths",
         "thisPcFolders",
         "keepRecent",
@@ -458,13 +616,14 @@ fn what_the_list_the_tiles_quick_look_properties_the_panes_and_this_pc_show_is_k
     let settings = &mut state.settings;
     (settings.grid.names, settings.list.stripes) = (false, true);
     (settings.quick_look.plays, settings.videos.covers) = (false, true);
+    (settings.quick_look.own_window, settings.texts.edited) = (true, true);
     settings.properties.own_window = false;
     (settings.panes.paths, settings.this_pc.folders) = (true, false);
     settings.recent.keeps = false;
     let json = persisted_json(&state).unwrap();
     let kept = concat!(
-        r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"ownProperties":false,"#,
-        r#""videoCovers":true,"panePaths":true,"thisPcFolders":false,"keepRecent":false,"#
+        r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"quickLookWindow":true,"ownProperties":false,"#,
+        r#""videoCovers":true,"textsEdited":true,"panePaths":true,"thisPcFolders":false,"keepRecent":false,"#
     );
     assert!(json.contains(kept), "{json}");
     assert_eq!(load_persisted(&json), state);
@@ -559,7 +718,8 @@ fn what_is_hidden_of_the_window_is_kept_once_it_was_chosen_and_no_theme_changes_
 #[test]
 fn the_types_with_windows_icons_are_kept_once_they_were_chosen() {
     let mut state = AppState::default();
-    assert!(!persisted_json(&state).unwrap().contains("windowsIcon"));
+    let json = persisted_json(&state).unwrap();
+    assert!(!json.contains("windowsIcon") && !json.contains("windowsFolderIcons"));
     let icons = &mut state.settings.windows_icons;
     assert!(!icons.has("docx"), "no type has one until they are switched on");
     icons.on = true;
@@ -574,11 +734,12 @@ fn the_types_with_windows_icons_are_kept_once_they_were_chosen() {
         written("docx، xlsx；zip、rar，7z"),
         ["docx", "xlsx", "zip", "rar", "7z"]
     );
+    icons.folders = true;
     icons.types = written(".docx, *.XLSX;zip  report.tar.gz,?,*.*, *");
     assert_eq!(icons.types, ["docx", "xlsx", "zip", "gz"]);
     assert!(icons.has("zip") && !icons.has("rar"));
     let json = persisted_json(&state).unwrap();
-    let kept = r#""windowsIcons":true,"windowsIconTypes":["docx","xlsx","zip","gz"],"#;
+    let kept = r#""windowsFolderIcons":true,"windowsIcons":true,"windowsIconTypes":["docx","xlsx","zip","gz"],"#;
     assert!(json.contains(kept), "{json}");
     assert_eq!(load_persisted(&json), state);
 }
@@ -673,6 +834,19 @@ fn notices_and_recent_tags_are_saved_and_loaded() {
     let odd = load_persisted(r#"{"state":{"recentTags":5,"notices":{"a":"b"}},"version":0}"#);
     assert_eq!(odd.recent_tags, Vec::<String>::new());
     assert_eq!(odd.notices.get("a").map(String::as_str), Some("b"));
+}
+
+#[test]
+fn the_widths_of_plugins_dialogs_are_written_only_once_there_are_any() {
+    let mut state = AppState::default();
+    assert!(!persisted_json(&state).unwrap().contains("pluginWidths"));
+    state.plugin_widths.insert("font-desk/Sort fonts".into(), 920.);
+    let json = persisted_json(&state).unwrap();
+    assert!(
+        json.contains(r#""pluginWidths":{"font-desk/Sort fonts":920.0}"#),
+        "{json}"
+    );
+    assert_eq!(load_persisted(&json), state);
 }
 
 #[test]
