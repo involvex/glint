@@ -23,7 +23,9 @@ Running the script never installs, runs or signs anything. The setup is not run 
 
 ## What it installs
 
-Per user, with no administrator rights, into `%LOCALAPPDATA%\Glint` (or the folder an earlier install used):
+Per user, with no administrator rights, into `%LOCALAPPDATA%\Glint` (or the folder an earlier install used). In a folder
+that only an administrator can change, such as Program Files, it asks Windows for the approval and has an administrator put
+these files there (`admin.nsh`). All the rest is still done as the user, and Glint starts as the user:
 
 | File | Where it comes from |
 | :--- | :--- |
@@ -42,7 +44,9 @@ closes itself), `/UPDATE` (install over the running version without asking, keep
 `/NS` (no shortcuts), `/R` and `/ARGS <args>` (start Glint when a silent or passive install is done),
 `/D=<folder>` (install folder), `/TOOLS=difftastic,jaq` and `/INSTANTSEARCH` (tools.nsh). One came later: `/UNPACK`
 (`portable.nsh`) updates the portable copy in the folder above the one that `/D=` names, and changes nothing else on
-the PC. The updater's
+the PC. With `/UNINSTALLER` beside it, which only the setup itself passes (`admin.nsh`), it writes `uninstall.exe` too. A
+silent run asks nothing: in a folder that only an administrator can change it changes nothing and ends with the code 2,
+unless it was started as administrator. The updater's
 passive mode passes `/P /UPDATE /R /ARGS <the arguments Glint was started with>` (compatible with
 `tauri-plugin-updater` 2.14's `updater_parameters` from pre-0.10 installs: `/P`, then `/UPDATE`, then, when it restarts
 the app, `/R` and `/ARGS`, in that order); the app's `updater/installer.rs` builds and tests the same line, and `installer.nsi` reads each of the
@@ -72,6 +76,10 @@ All under the current user:
   `HKCU\Software\shado`, and `Glint.exe data-folder remove` deletes the data in a folder that the person chose for it
   and the passwords in Windows Credential Manager (`data_folder/uninstall.rs` in glint-core). A silent or passive
   uninstall (`/S`, `/P`) always keeps the data.
+- In a folder that only an administrator can change, the uninstaller asks Windows for the approval before it changes
+  anything, in a silent run too. An administrator's run of it, with `/ONLYFILES`, which only the uninstaller itself
+  passes (`admin.nsh`), then deletes the files and the instant search service, and all the rest is still done as the
+  user. When it isn't approved, everything stays as it was, Windows still lists Glint, and it ends with the code 2.
 
 No file associations or deep links are registered at install time: the Tauri build registered none either.
 File Explorer's entries and the default-folder-handler are written by the app from its settings
@@ -90,6 +98,7 @@ before), and no language chooser (English only, as before).
 | `hooks.nsh` | Glint's install and uninstall steps: the old-name migration, Explorer entries, the service, the tools |
 | `look.nsh` | font, welcome and finish words, artwork picked for the screen's scaling |
 | `portable.nsh` | `/UNPACK`, the update of a portable copy |
+| `admin.nsh` | the files in a folder that only an administrator can change |
 | `tools.nsh` | the Extra tools page (a test in `crates/glint-core/src/tools.rs` checks it against the tool list) |
 | `logo.svg` | the logo `scripts/installer-art.mjs` draws the pictures from |
 | `utils.nsh` | Tauri's helper macros (shortcuts, the "close it first" check) minus the plugin call |
