@@ -11,7 +11,7 @@ pub mod words;
 
 pub use agents::{Agents, At, STOPPED, Uses, Wished};
 pub use around::{Answers as Talks, Asked, Others, Played, Programs, Replied, Started};
-pub use files::{Draws, File, Files, Pixels};
+pub use files::{Draws, Encodes, File, Files, Pixels};
 pub use window::{Around, List, Looks, Page, Plain, Window, keeps};
 
 use super::fault::Fault;
@@ -440,7 +440,7 @@ impl Glint {
         true
     }
 
-    fn takes(&self, Message { said, bytes }: Message) {
+    fn takes(&self, Message { said, bytes, .. }: Message) {
         match said.read() {
             Said::Call { id, method, params } => self.asked_for(id, &method, params, &bytes),
             Said::Tell { method, params } if method == "show" => self.shows(&params, bytes),
