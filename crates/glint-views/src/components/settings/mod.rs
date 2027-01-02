@@ -61,6 +61,8 @@ mod tests_look;
 #[cfg(test)]
 mod tests_menu_rows;
 #[cfg(test)]
+mod tests_moved;
+#[cfg(test)]
 mod tests_plugins;
 #[cfg(test)]
 mod tests_services;
@@ -69,6 +71,8 @@ pub use backend::{Backend, CoreBackend, Fetch, Fut, IndexInfo};
 pub use pages::Page;
 pub(crate) use widgets::side_names;
 
+use crate::components::miniature::SHAPE;
+use crate::components::moved::{Moved, Moves, moving};
 use crate::components::style::rows::Knobs;
 use crate::kit::prelude::*;
 use crate::notices::OFFER_FOR;
@@ -218,7 +222,15 @@ pub struct SettingsView {
     pub(crate) integration: Entity<integration::FileExplorerRows>,
     pub about: Option<AnyView>,
     pub(crate) editors: Vec<Opener>,
+    /// Where they were dragged to.
+    moved: Moved,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Moves for SettingsView {
+    fn moved(&mut self) -> &mut Moved {
+        &mut self.moved
+    }
 }
 
 impl SettingsView {
@@ -399,6 +411,7 @@ impl SettingsView {
             integration,
             about,
             editors: Vec::new(),
+            moved: Moved::default(),
             _subscriptions: subscriptions,
         };
         this.load_editors(window, cx);
@@ -692,6 +705,23 @@ impl SettingsView {
     }
 }
 
+/// How high Settings are: as high as the window leaves room for, and 48 rem at the most.
+fn height(window: &Window, cx: &App) -> Pixels {
+    (window.viewport_size().height * 0.88).min(theme::rem_size(cx) * 48.)
+}
+
+/// How wide the picture of the window is that stays over the page *Layout* while that scrolls, so that each change is seen
+/// in it ([#206](https://github.com/shadijhade/glint/issues/206)). None where Settings are too low for both: it is a part of
+/// the page there.
+fn kept_picture(window: &Window, cx: &App) -> Option<Pixels> {
+    /// How low Settings can be for it, in rem.
+    const LOWEST: f32 = 30.;
+    /// How much of their height it has.
+    const HIGH: f32 = 0.3;
+    let height = height(window, cx);
+    (height >= theme::rem_size(cx) * LOWEST).then(|| height * (HIGH / SHAPE))
+}
+
 impl SettingsView {
     /// The sections of the page on screen, each arriving with it, and the order they are in.
     fn page_body(&mut self, window: &mut Window, t: &theme::Tokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -766,15 +796,15 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::tokens(cx).clone();
-        let viewport = window.viewport_size();
-        // min(88vh, 48rem).
-        let height = (viewport.height * 0.88).min(theme::rem_size(cx) * 48.);
-        let narrow = viewport.width < theme::rem_size(cx) * 48.;
+        let height = height(window, cx);
+        let narrow = window.viewport_size().width < theme::rem_size(cx) * 48.;
         let query = self.search.read(cx).value().trim().to_string();
         let found = (!query.is_empty()).then(|| pages::find(&query));
 
         self.dim_mark(window, cx);
         widgets::on_page(found.is_none().then(|| self.page.name()));
+        let picture = kept_picture(window, cx).filter(|_| found.is_none() && self.page == Page::Layout);
+        let picture = picture.map(|wide| self.in_small(wide.into(), cx));
         let body = match &found {
             None => self.page_body(window, &t, cx),
             Some(found) => {
@@ -799,6 +829,7 @@ impl Render for SettingsView {
             .role(Role::Group)
             .aria_label(t!("Settings"))
             .test_support()
+            .relative()
             .h(height)
             .w_full()
             .text_size(theme::size::SM)
@@ -823,9 +854,10 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.page_header(found.map(|found| found.len()), narrow, &t))
+                    .child(self.page_header(found.map(|found| found.len()), narrow, picture, &t, cx))
                     .child(self.page_scroll(body, cx)),
             )
+            .child(moving(self, cx))
     }
 }
 
@@ -879,7 +911,7 @@ pub fn open_with(
     cx.set_global(Open(view.downgrade()));
     // 58 rem wide, but never wider than 92% of the window.
     let width = (window.viewport_size().width * 0.92).min(theme::rem_size(cx) * 58.);
-    dialogs::show_whole(window, cx, width, view.clone());
+    dialogs::show_moving(window, cx, width, view.clone());
     let focus = view.read(cx).focus.clone();
     window.defer(cx, move |window, cx| window.focus(&focus, cx));
     view

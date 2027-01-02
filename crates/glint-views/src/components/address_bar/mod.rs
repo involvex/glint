@@ -19,6 +19,7 @@ mod roots;
 mod search;
 mod typing;
 
+use crate::components::held_files::HeldFiles;
 use crate::components::keyed::keyed;
 use crate::components::peek_card::{self, PeekHost};
 use crate::components::tab_strip::menu::Popup;
@@ -338,6 +339,8 @@ impl Seen {
 
 /// What stands between two folders of a path, `across` wide: an arrow along the path, or the stroke that a theme has
 /// there. In `color`, or in the color of what it is in.
+///
+/// Before a folder that stands on a pill or on a tag there is nothing to see: [`are_on_tags`].
 pub(crate) fn between_folders(across: Rems, color: Option<Hsla>, cx: &App) -> AnyElement {
     if theme::crumb_style(cx) == glint_model::style::CrumbStyle::Slashes {
         return div()
@@ -359,6 +362,13 @@ pub(crate) fn between_folders(across: Rems, color: Option<Hsla>, cx: &App) -> An
         .flex_none()
         .when_some(color, Styled::text_color)
         .into_any_element()
+}
+
+/// Whether each folder of the address stands on a pill or on a tag of its own, so that they are told apart without
+/// anything between them.
+fn are_on_tags(cx: &App) -> bool {
+    use glint_model::style::CrumbStyle;
+    matches!(theme::crumb_style(cx), CrumbStyle::Pills | CrumbStyle::Ribbons)
 }
 
 /// "This PC" at the start of the crumbs, with its chevron.
@@ -455,8 +465,9 @@ pub struct AddressBar {
     find_timer: Option<Task<()>>,
     /// A crumb pressed, and where: dragged past [`DRAG_THRESHOLD`] with the button down, it drags its folder out.
     crumb_press: Option<(PathBuf, Point<Pixels>)>,
-    /// The crumb dragged files are held over, lit while they are.
+    /// The crumb dragged files are held over, lit while they are, and the wait for its folder to open.
     drop_over: Option<usize>,
+    held: HeldFiles,
     /// Where the button that shows how the panes are laid out was drawn, and its menu while it is open.
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     panes_menu: Option<Popup>,
@@ -563,6 +574,7 @@ impl AddressBar {
             find_timer: None,
             crumb_press: None,
             drop_over: None,
+            held: HeldFiles::default(),
             panes_at: Rc::default(),
             panes_menu: None,
             flyout_shut: None,

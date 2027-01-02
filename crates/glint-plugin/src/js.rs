@@ -1,7 +1,9 @@
 //! Numbers and texts as JavaScript has them. The plugin was a script first, and what it made of a seed or a name is
 //! to stay what it was: a number is rounded, cut and written here as it was there.
 
+pub use super::dates::{date, iso};
 use super::letters;
+use super::url::{escaped, unescaped};
 use glint_num::{nearest_f64, saturating_i64};
 use serde_json::{Map, Value as Json};
 use std::cmp::Ordering;
@@ -52,6 +54,23 @@ pub fn to_uint32(number: f64) -> u32 {
 #[must_use]
 pub fn to_int32(number: f64) -> i32 {
     i32::from_ne_bytes(to_uint32(number).to_ne_bytes())
+}
+
+/// `bytes.toBase64()`: bytes as letters, as they go through what takes only text.
+#[must_use]
+pub fn to_base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let bits = (0..3).fold(0, |bits, at| {
+            (bits << 8) | usize::from(three.get(at).copied().unwrap_or(0))
+        });
+        for at in 0..4 {
+            let sign = SIGNS[(bits >> (18 - 6 * at)) & 63];
+            text.push(if at > three.len() { '=' } else { char::from(sign) });
+        }
+    }
+    text
 }
 
 /// `Uint8Array.fromBase64(text)`: the bytes that are written so, or nothing when it isn't that. Blanks count for nothing, and
@@ -308,6 +327,32 @@ fn whole_of(digits: &str, radix: u32) -> f64 {
     (0..left.min(2048)).fold(head, |size, _| size * 2.0)
 }
 
+/// `encodeURIComponent(text)`: a text as a part of an address.
+#[must_use]
+pub fn encode_uri(text: &str) -> String {
+    escaped(text, |byte| {
+        !(byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte))
+    })
+}
+
+/// `decodeURIComponent(text)`: what a part of an address stands for. `None` where that isn't a text in UTF-8.
+#[must_use]
+pub fn decode_uri(text: &str) -> Option<String> {
+    let is_digit = |part: &str, at: usize| part.as_bytes().get(at).is_some_and(u8::is_ascii_hexdigit);
+    let is_whole = text
+        .split('%')
+        .skip(1)
+        .all(|part| is_digit(part, 0) && is_digit(part, 1));
+    String::from_utf8(unescaped(text)).ok().filter(|_| is_whole)
+}
+
+/// `new TextDecoder().decode(bytes)`: a text in UTF-8, without the mark that can stand before it. What isn't one in it is
+/// "\u{fffd}".
+#[must_use]
+pub fn from_utf8(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).into_owned()
+}
+
 /// `text.length`: how long a text is as JavaScript counts, where a sign beyond the first 65,536 counts twice.
 #[must_use]
 pub fn length(text: &str) -> usize {
@@ -455,6 +500,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_text_goes_into_an_address_and_comes_back() {
+        for (text, written) in [
+            ("a b/ü.txt", "a%20b%2F%C3%BC.txt"),
+            ("-_.!~*'()", "-_.!~*'()"),
+            ("100 % + 1 & 2", "100%20%25%20%2B%201%20%26%202"),
+            ("😀", "%F0%9F%98%80"),
+        ] {
+            assert_eq!(encode_uri(text), written);
+            assert_eq!(decode_uri(written).as_deref(), Some(text));
+        }
+        assert_eq!(decode_uri("a+b%2fc ü").as_deref(), Some("a+b/c ü"));
+        for wrong in ["%", "%4", "%zz", "a%", "%E4", "%C3ü", "%C3%28", "%ED%A0%80"] {
+            assert_eq!(decode_uri(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_number_can_have_only_so_many_digits() {
         for (number, near) in [
             (999_950.0, 1_000_000.0),
@@ -494,6 +556,20 @@ mod tests {
             let own: f64 = written.parse().expect("a number");
             assert_eq!(own.to_bits(), float.to_bits());
             assert_eq!(text(float), written.trim_end_matches('0'));
+        }
+    }
+
+    #[test]
+    fn bytes_go_through_letters_and_come_back() {
+        for (bytes, text) in [
+            ("", ""),
+            ("M", "TQ=="),
+            ("Ma", "TWE="),
+            ("Man", "TWFu"),
+            ("\u{fb}\u{ff}?", "w7vDvz8="),
+        ] {
+            assert_eq!(to_base64(bytes.as_bytes()), text);
+            assert_eq!(from_base64(text).as_deref(), Some(bytes.as_bytes()));
         }
     }
 

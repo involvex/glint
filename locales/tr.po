@@ -3048,6 +3048,11 @@ msgstr "Gizli öğeler"
 msgid "Preview pane"
 msgstr "Önizleme bölmesi"
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr "Kenar çubuğunu daralt veya genişlet"
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr "Atla: görünen her şeyde harfler belirir, gitmek için o harfleri yazın"
@@ -3701,6 +3706,7 @@ msgstr "Dosya Gezgini'nde sabitlenenleri ekle"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr "Değiştirilme tarihi"
 
@@ -13852,6 +13858,7 @@ msgstr "Sütunlar: üst klasör, bu klasör ve odaklanılan klasördekiler ({0})
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -16907,6 +16914,15 @@ msgstr "Duvar kağıdını göster"
 msgid "Next wallpaper"
 msgstr "Sonraki duvar kağıdı"
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr "Kenar çubuğunu daralt"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr "Kenar çubuğunu genişlet"
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -19256,6 +19272,16 @@ msgstr ""
 "göstermeye devam eder"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr "Durum çubuğundaki düğmeleri gizle"
+
+#. X-Ray is the word on that button.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "X-Ray for one selected file. The right-click menu has it too"
+msgstr "Seçili tek dosya için “Röntgen”. Sağ tıklama menüsünde de var"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Dosyalara daha çok yer"
 
@@ -19294,6 +19320,10 @@ msgstr "Durum çubuğunda"
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
 msgstr "Durum çubuğu"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
+msgstr "Oluşturulma tarihi"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "System"
@@ -19798,16 +19828,6 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Double-click an empty part to go up"
-msgstr "Yukarı çıkmak için boş bir yere çift tıkla"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. {0} does the same"
-msgstr "Dosyaların yanında, listede ve ızgarada. {0} aynı işi yapar"
-
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "A folder's README above the list"
 msgstr "README dosyasını listenin üstünde göster"
 
@@ -19818,6 +19838,31 @@ msgstr "README.md dosyasını genişletene kadar yalnızca başlığı görünü
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The list"
 msgstr "Liste"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Double-click an empty part to go up"
+msgstr "Yukarı çıkmak için boş bir yere çift tıkla"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "Dosyaların yanında, listede ve ızgarada. {0} aynı işi yapar"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open folders under dragged files"
+msgstr "Sürüklenen dosyaların altındaki klasörleri aç"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
+msgstr ""
+"Dosyalar bir klasörün üzerinde yarım saniye tutulunca klasör açılır; böylece "
+"onları daha içeride bırakabilirsiniz. Sekmeler ile kenar çubuğundaki ve "
+"adres çubuğundaki klasörler her durumda açılır"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -20017,6 +20062,7 @@ msgstr "Yeniden adlandırma"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr "Üzerine gelindiğinde kenar çubuğunu genişlet"
 
@@ -22558,6 +22604,11 @@ msgstr "Glint tarafından indirildi"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
 msgstr "Bu bilgisayarda yüklü"
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
+msgstr "Bu bilgisayardaki sürümde {file} yok"
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Not installed"
@@ -30837,6 +30888,14 @@ msgstr "İzin ver…"
 msgid "The plugin “{name}” needs {engine}, which runs its code."
 msgstr ""
 "“{name}” eklentisi, kodunu çalıştıran {engine} programına ihtiyaç duyuyor."
+
+#~ msgid ""
+#~ "X-Ray for one selected file, and Rename, Zip and Copy paths for several. "
+#~ "The right-click menu has them too"
+#~ msgstr ""
+#~ "Seçili tek dosya için “Röntgen”, birden çok dosya için “Yeniden "
+#~ "adlandır”, “ZIP oluştur” ve “Yolları kopyala”. Bunlar sağ tıklama "
+#~ "menüsünde de var"
 
 #~ msgid "The dark"
 #~ msgstr "Koyu mod"

@@ -1344,10 +1344,11 @@ fn monitor_info(monitor: HMONITOR) -> Result<MONITORINFO, CallError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWL_ID, GetDesktopWindow, WS_CHILD, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GWL_ID, GetDesktopWindow, GetTopWindow, WS_CHILD, WS_POPUP,
     };
     use windows::core::w;
 
@@ -1493,16 +1494,40 @@ mod tests {
     #[ignore = "a test above runs it in a process on a desktop that nobody sees"]
     fn a_window_is_next_to_the_one_that_it_is_put_above_or_under() {
         let (window, other) = (Hidden::new(), Hidden::new());
-        // SAFETY: the window is this test's, and the relation is a number.
-        let is_above = || unsafe { GetWindow(other.0.get(), GW_HWNDPREV) }.is_ok_and(|above| above == window.0.get());
+        // Others have windows on this desktop too, such as the console of this process, and can come in between the two. They
+        // say then that they aren't neighbors.
+        let stand = |[high, low]: [Hwnd; 2]| {
+            let all = every_window();
+            let place = |window: Hwnd| all.iter().position(|one| *one == window).expect("it is there");
+            let are_neighbors = place(high) + 1 == place(low);
+            place(high) < place(low) && [high.is_next_to(low), low.is_next_to(high)] == [are_neighbors; 2]
+        };
+        // Another window can come just as one is put in its place, so it has a second to get there.
+        let comes = |put: fn(Hwnd, Hwnd), order: [Hwnd; 2]| {
+            let is_there = (0..100).any(|_| {
+                put(window.0, other.0);
+                stand(order) || {
+                    std::thread::sleep(Duration::from_millis(10));
+                    false
+                }
+            });
+            let named = |one: Hwnd| {
+                (
+                    one.raw(),
+                    one.class_name(),
+                    one.owner().map(Hwnd::raw),
+                    one.is_topmost(),
+                )
+            };
+            let all: Vec<_> = every_window().into_iter().map(named).collect();
+            assert!(is_there, "{order:?} isn't the order of {all:#?}");
+        };
         for _ in 0..2 {
-            window.0.put_above(other.0);
-            assert!(window.0.is_next_to(other.0) && other.0.is_next_to(window.0) && is_above());
-            window.0.put_under(other.0);
-            assert!(window.0.is_next_to(other.0) && other.0.is_next_to(window.0) && !is_above());
+            comes(Hwnd::put_above, [window.0, other.0]);
+            comes(Hwnd::put_under, [other.0, window.0]);
         }
         window.0.put_under(Hwnd::from_raw(0x7FFF_0000));
-        assert!(window.0.is_next_to(other.0) && !window.0.is_next_to(Hwnd::from_raw(0x7FFF_0000)));
+        assert!(stand([other.0, window.0]) && !window.0.is_next_to(Hwnd::from_raw(0x7FFF_0000)));
     }
 
     #[test]
@@ -1776,6 +1801,16 @@ mod tests {
         assert!(!window.0.is_topmost());
         assert!(dialog.0.is_topmost());
         assert!(layer.0.is_topmost());
+    }
+
+    /// Every window of this desktop, from the highest to the lowest: also those that [`each_top_level`] doesn't hear of, as
+    /// Windows leaves some of its own out there.
+    fn every_window() -> Vec<Hwnd> {
+        // SAFETY: no window is named, so it gives the desktop's highest.
+        let first = unsafe { GetTopWindow(None) }.ok().map(Hwnd::from);
+        // SAFETY: Windows checks the handle, and the relation is a number.
+        let under = |window: &Hwnd| unsafe { GetWindow(window.get(), GW_HWNDNEXT) }.ok().map(Hwnd::from);
+        std::iter::successors(first, under).collect()
     }
 
     /// `windows`, from the highest to the lowest.

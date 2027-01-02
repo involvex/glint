@@ -34,7 +34,7 @@ All builds go to `target/ui` (set in `.cargo/config.toml`); do not create a seco
 - Rust, edition 2024, MSRV 1.95 (`Cargo.toml`), stable MSVC toolchain with Visual C++ build tools
 - GPUI (vendored and patched in `vendor/`; see `docs/gpui/VENDOR.md`), with `gpui-component` for styled controls
 - `windows` / `windows-registry` 0.101 crates for Win32 calls
-- Workspace crates: `glint`, `glint-ui`, `glint-views`, `glint-explorer`, `glint-kit`, `glint-core`, `glint-model`, `glint-query`, `glint-num`, `glint-win`, `glint-index`, `glint-plugin`, `glint-studio`, `glint-data-peek`, `glint-font-desk`, `glint-git`, `glint-models`
+- Workspace crates: `glint`, `glint-ui`, `glint-views`, `glint-explorer`, `glint-kit`, `glint-core`, `glint-model`, `glint-query`, `glint-num`, `glint-win`, `glint-index`, `glint-plugin`, `glint-studio`, `glint-data-peek`, `glint-font-desk`, `glint-git`, `glint-media-desk`, `glint-models`, `glint-programs`, `glint-servers`
 - Bundled sidecar tools: ripgrep 15.2.0, fd 10.5.2, pdu 0.24.0 engine (versions + SHA-256 in `crates/glint/binaries/pinned.json`)
 
 **Build / release tooling**

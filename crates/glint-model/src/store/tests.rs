@@ -528,21 +528,41 @@ fn a_new_tab_opens_behind_and_the_bar_says_the_times_until_that_was_chosen() {
     assert!(
         !json.contains("newTabsInFront")
             && !json.contains("hideTimes")
+            && !json.contains("hideStatusButtons")
             && !json.contains("statusDates")
             && !json.contains("noticesInStatusBar"),
         "{json}"
     );
     state.settings.tabs.new_in_front = true;
-    state.settings.status.hide_times = true;
-    state.settings.status.dates = true;
-    state.settings.status.notices = true;
+    state.settings.status = StatusSettings {
+        hide_times: true,
+        hide_buttons: true,
+        dates: StatusDates {
+            created: true,
+            modified: true,
+        },
+        notices: true,
+    };
     let json = persisted_json(&state).unwrap();
     assert!(json.contains(r#""newTabsInFront":true"#), "{json}");
-    assert!(
-        json.contains(r#""hideTimes":true,"statusDates":true,"noticesInStatusBar":true"#),
-        "{json}"
-    );
+    let kept = r#""hideTimes":true,"hideStatusButtons":true,"statusDates":true,"noticesInStatusBar":true"#;
+    assert!(json.contains(kept), "{json}");
     assert_eq!(load_persisted(&json), state);
+}
+
+/// [#209](https://github.com/shadijhade/glint/issues/209)
+#[test]
+fn a_date_that_the_bar_says_alone_is_kept_by_its_name() {
+    let mut state = AppState::default();
+    for (created, modified, kept) in [
+        (true, false, r#""statusDates":"created""#),
+        (false, true, r#""statusDates":"modified""#),
+    ] {
+        state.settings.status.dates = StatusDates { created, modified };
+        let json = persisted_json(&state).unwrap();
+        assert!(json.contains(kept), "{json}");
+        assert_eq!(load_persisted(&json), state);
+    }
 }
 
 #[test]
@@ -609,6 +629,7 @@ fn what_the_list_the_tiles_quick_look_properties_the_panes_and_this_pc_show_is_k
         "textsEdited",
         "panePaths",
         "thisPcFolders",
+        "dragOpensFolders",
         "keepRecent",
     ] {
         assert!(!json.contains(key), "{key} in {json}");
@@ -619,11 +640,12 @@ fn what_the_list_the_tiles_quick_look_properties_the_panes_and_this_pc_show_is_k
     (settings.quick_look.own_window, settings.texts.edited) = (true, true);
     settings.properties.own_window = false;
     (settings.panes.paths, settings.this_pc.folders) = (true, false);
-    settings.recent.keeps = false;
+    (settings.drag.opens_folders, settings.recent.keeps) = (false, false);
     let json = persisted_json(&state).unwrap();
     let kept = concat!(
         r#""tileNames":false,"listStripes":true,"quickLookPlays":false,"quickLookWindow":true,"ownProperties":false,"#,
-        r#""videoCovers":true,"textsEdited":true,"panePaths":true,"thisPcFolders":false,"keepRecent":false,"#
+        r#""videoCovers":true,"textsEdited":true,"panePaths":true,"thisPcFolders":false,"dragOpensFolders":false,"#,
+        r#""keepRecent":false,"#
     );
     assert!(json.contains(kept), "{json}");
     assert_eq!(load_persisted(&json), state);
