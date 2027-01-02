@@ -36,11 +36,14 @@
 
 pub mod agents;
 mod alloc;
+mod dates;
 pub mod fault;
 pub mod files;
 pub mod format;
 pub mod js;
+pub mod known;
 pub mod letters;
+mod listing;
 pub mod looks;
 pub mod math;
 pub mod net;
@@ -62,5 +65,6 @@ pub mod test;
 mod tests;
 pub mod threads;
 pub mod unpack;
+pub mod url;
 pub mod wire;
 pub mod words;

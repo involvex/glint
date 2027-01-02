@@ -8,9 +8,11 @@
 //! 4. A headless test opens it with fake data from a `Source` the model takes, so no test touches the real core.
 //! 5. An action (`ShowRecentChanges`), and where it makes sense a button, opens it; the workspace handles the action.
 
+use crate::components::moved::{LINE, Moves, edges};
 use crate::kit::breaks_at_folders;
 use crate::kit::prelude::*;
 use crate::{i18n, theme};
+use glint_model::num::nearest_f32;
 use std::path::Path;
 
 pub mod action_run;
@@ -213,7 +215,19 @@ pub fn show<V: Render>(window: &mut Window, cx: &mut App, title: SharedString, w
 /// [`show`] for a view that is the whole dialog, from edge to edge, and says itself what it is: Settings, whose list of
 /// pages goes up to the dialog's corners. The dialog's close button lies over its top end corner.
 pub fn show_whole<V: Render>(window: &mut Window, cx: &mut App, width: Pixels, view: Entity<V>) {
-    show_with(window, cx, view, Around::view_alone(width));
+    show_with(window, cx, view, Around::view_alone(move |_, _| width));
+}
+
+/// [`show_whole`] for a view that is dragged by its top and pulled by its edges: Settings, beside which one sees what they
+/// change. What is behind it is dimmed until then.
+pub(crate) fn show_moving<V: Moves>(window: &mut Window, cx: &mut App, view: Entity<V>) {
+    let (wide, moves, pulled) = (view.clone(), view.clone(), view.clone());
+    let around = Around {
+        over: Some(Box::new(move |_, cx| pulled.update(cx, |_, cx| edges(cx)))),
+        moved: Some(Box::new(move |window, cx| moves.read(cx).moved_by(window, cx))),
+        ..Around::view_alone(move |window, cx| wide.read(cx).size(window, cx).width + LINE * 2.)
+    };
+    show_with(window, cx, view, around);
 }
 
 /// [`show`] for a dialog about one item of the pane the keyboard is in: it opens out of that item's row or tile
@@ -267,12 +281,13 @@ pub fn show_live<V: Live>(window: &mut Window, cx: &mut App, view: Entity<V>) {
     let (head, width, left, over) = (view.clone(), view.clone(), view.clone(), view.clone());
     let around = Around {
         title: Some(Box::new(move |cx| head.read(cx).head(cx))),
-        width: Box::new(move |cx| width.read(cx).width(cx)),
+        width: Box::new(move |_, cx| width.read(cx).width(cx)),
         leave: std::rc::Rc::new(move |window, cx| left.update(cx, |view, cx| view.leave(window, cx))),
         over: Some(Box::new(move |window, cx| {
             over.update(cx, |view, cx| view.over(window, cx))
         })),
         opens_from: None,
+        moved: None,
     };
     show_with(window, cx, view, around);
 }
@@ -283,6 +298,12 @@ type Now<T> = Box<dyn Fn(&App) -> T>;
 /// What lies over all of a dialog ([`Live::over`]).
 type Over = Box<dyn Fn(&mut Window, &mut App) -> Vec<AnyElement>>;
 
+/// How wide a dialog is.
+type Width = Box<dyn Fn(&Window, &App) -> Pixels>;
+
+/// How far a dialog was moved from where it is by itself, if it was.
+type MovedBy = Box<dyn Fn(&Window, &App) -> Option<Point<Pixels>>>;
+
 /// What a person's wish to leave a dialog comes to. Whether it closes.
 type Leaving = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
@@ -290,11 +311,13 @@ type Leaving = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 struct Around {
     /// What stands at its top. Without it the view is the whole dialog, from edge to edge.
     title: Option<Now<AnyElement>>,
-    width: Now<Pixels>,
+    width: Width,
     leave: Leaving,
     over: Option<Over>,
     /// The path of the item it opens out of.
     opens_from: Option<String>,
+    /// It can be dragged, and is so far from where it was.
+    moved: Option<MovedBy>,
 }
 
 impl Around {
@@ -302,17 +325,18 @@ impl Around {
         Self {
             title: Some(Box::new(move |_| title.clone().into_any_element())),
             leave: std::rc::Rc::new(move |_, cx| !busy(cx)),
-            ..Self::view_alone(width)
+            ..Self::view_alone(move |_, _| width)
         }
     }
 
-    fn view_alone(width: Pixels) -> Self {
+    fn view_alone(width: impl Fn(&Window, &App) -> Pixels + 'static) -> Self {
         Self {
             title: None,
-            width: Box::new(move |_| width),
+            width: Box::new(width),
             leave: std::rc::Rc::new(|_, _| true),
             over: None,
             opens_from: None,
+            moved: None,
         }
     }
 }
@@ -348,10 +372,20 @@ fn show_with<V: Render>(window: &mut Window, cx: &mut App, view: Entity<V>, arou
             Some(over) => dialog.over(over(window, cx)),
             None => dialog,
         };
+        let dialog = match &around.moved {
+            Some(moved) => {
+                let by = moved(window, cx);
+                // Whoever moves it wants to see what is behind it.
+                let dark = usize::from(by.is_none());
+                let share = nearest_f32(dark) + settling(("dialog-dims", id), dark, true, window, cx);
+                dialog.moved_by(by.unwrap_or_default()).dims_by(share)
+            }
+            None => dialog,
+        };
         let leave = around.leave.clone();
         dialog
             .right_to_left(i18n::is_rtl())
-            .w((around.width)(cx))
+            .w((around.width)(window, cx))
             .on_cancel(move |_, window, cx| leave(window, cx))
             .on_ok(move |_, window, cx| {
                 // The key goes on to the button the keyboard is on, and also where there is no main action.

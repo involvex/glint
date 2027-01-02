@@ -56,8 +56,12 @@ pub type Pixels = fn(u32, u32) -> Vec<u8>;
 pub struct File {
     /// What is in it. A folder has nothing.
     pub bytes: Option<Vec<u8>>,
+    /// How many bytes Windows says that it has, where that isn't how many there are here.
+    pub length: Option<u64>,
     /// How large the picture is that it is, if it is one.
     pub size: Option<(u32, u32)>,
+    /// How many pictures there are in it, if that is more than one.
+    pub pages: Option<u32>,
     /// The pixels of that picture. Without them it is grey.
     pub pixels: Option<Pixels>,
     /// When it was changed, in milliseconds since 1970.
@@ -95,6 +99,15 @@ impl File {
         }
     }
 
+    /// The same, and Windows says that it has so many bytes: a test needn't hold those of a film.
+    #[must_use]
+    pub fn as_large_as(self, length: u64) -> Self {
+        Self {
+            length: Some(length),
+            ..self
+        }
+    }
+
     /// The same, changed at this time.
     #[must_use]
     pub fn changed_at(self, modified: u64) -> Self {
@@ -116,6 +129,14 @@ impl File {
     /// A folder.
     pub fn folder() -> Self {
         Self::default()
+    }
+
+    /// What looks like a folder and leads to another place.
+    pub fn link_to_folder() -> Self {
+        Self {
+            is_link: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -163,6 +184,10 @@ pub(super) type Answer = Result<(Json, Vec<u8>), Failure>;
 /// What draws a text in as many pixels: four bytes each.
 pub type Draws = fn(&str, u32, u32) -> Vec<u8>;
 
+/// What makes the file that is written of a picture, which is said as Glint hears it: with its steps, its size after them, and
+/// `as` what it is written. Beside that are the bytes that it is made of.
+pub type Encodes = fn(&Json, &[u8]) -> Vec<u8>;
+
 /// All files that there are, by their paths.
 pub struct Files {
     /// What the plugin may do, as its `plugin.json` has it.
@@ -181,6 +206,8 @@ pub struct Files {
     last: u64,
     /// What a drawing is where it is asked for its pixels. Without this it is grey.
     pub drawn: Option<Draws>,
+    /// What the file is that is written of a picture. Without this it is a text that says what it is made of.
+    pub encodes: Option<Encodes>,
 }
 
 impl Default for Files {
@@ -204,6 +231,7 @@ impl Files {
             finds: HashMap::new(),
             last: 0,
             drawn: None,
+            encodes: None,
         }
     }
 
@@ -529,7 +557,9 @@ impl Files {
                 (json!({ "size": whole.len() }), part(&whole))
             }
             "total" => {
-                self.there(path, Way::Read)?;
+                if let Some(why) = &self.there(path, Way::Read)?.1.fails {
+                    return Err(failed(path, why));
+                }
                 let mut found = vec![path.to_owned()];
                 self.below(path, &[], &mut Vec::new(), &mut found);
                 let files = found.iter().filter_map(|path| self.at(path)?.1.bytes.as_ref());
@@ -781,7 +811,13 @@ impl Files {
         let (width, height) = self.size_of(picture, bytes)?;
         let size = json!({ "width": width, "height": height });
         Ok(match what {
-            "size" => (size, Vec::new()),
+            "size" => {
+                let own = picture["file"]
+                    .as_str()
+                    .and_then(|path| self.items.get(&path.to_lowercase()));
+                let pages = own.and_then(|(_, file)| file.pages).unwrap_or(1);
+                (json!({ "width": width, "height": height, "pages": pages }), Vec::new())
+            }
             "pixels" => {
                 assert!(width * height <= MOST_PIXELS, "Glint gives no more pixels at once");
                 (size, self.pixels_of(picture, bytes, (width, height)))
@@ -794,8 +830,10 @@ impl Files {
                 written.insert("quality".into(), params["quality"].clone());
                 written.extend(picture.as_object().cloned().unwrap_or_default());
                 written.extend(size.as_object().cloned().unwrap_or_default());
+                let written = Json::Object(written);
                 let mark: &[u8] = if format == "png" { b"\x89PNG" } else { b"\xff\xd8\xff" };
-                let file = [mark, Json::Object(written).to_string().as_bytes()].concat();
+                let plainly = || [mark, written.to_string().as_bytes()].concat();
+                let file = self.encodes.map_or_else(plainly, |encodes| encodes(&written, bytes));
                 (json!({ "size": file.len(), "rest": null }), file)
             }
             _ => panic!("there is no `picture.{what}`"),
@@ -816,10 +854,12 @@ impl Files {
         } else {
             name_of(path)
         };
+        let held = file.bytes.as_ref().map_or(0, Vec::len);
+        let size = file.length.map_or_else(|| json!(held), |length| json!(length));
         Some(json!({
             "path": whole, "name": name, "isFolder": file.bytes.is_none(), "isLink": file.is_link,
             "isHidden": file.is_hidden, "isOnline": file.is_online,
-            "size": file.bytes.as_ref().map_or(0, Vec::len), "modified": file.modified.unwrap_or(MODIFIED),
+            "size": size, "modified": file.modified.unwrap_or(MODIFIED),
         }))
     }
 
@@ -903,6 +943,9 @@ fn after(step: &Json, size: (u32, u32)) -> (u32, u32) {
         let wide = number("crop", 2).min(width - number("crop", 0));
         return (whole(wide), whole(number("crop", 3).min(height - number("crop", 1))));
     }
+    if step["turn"].as_f64().is_some_and(|degrees| degrees % 180.0 != 0.0) {
+        return (size.1, size.0);
+    }
     for key in ["resize", "on"] {
         if step[key].is_array() {
             return (whole(number(key, 0)), whole(number(key, 1)));
@@ -911,11 +954,33 @@ fn after(step: &Json, size: (u32, u32)) -> (u32, u32) {
     size
 }
 
-/// How wide and high the PNG or the SVG is that these `bytes` are. Nothing is said of any other.
+/// How wide and high a JPEG is. The part says it that begins with C0 to CF, but for C4, C8 and CC.
+fn size_in_jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
+    let short = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let mut at = 2;
+    while at + 9 < bytes.len() {
+        let kind = bytes[at + 1];
+        if kind & 0xf0 == 0xc0 && ![0xc4, 0xc8, 0xcc].contains(&kind) {
+            return Some((short(at + 7)?.into(), short(at + 5)?.into()));
+        }
+        at += 2 + usize::from(short(at + 2)?);
+    }
+    None
+}
+
+/// How wide and high the PNG, the JPEG or the SVG is that these `bytes` are. Nothing is said of any other.
 fn size_in(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\xff\xd8") {
+        return size_in_jpeg(bytes);
+    }
     if bytes.starts_with(b"\x89PNG") {
         let side = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
         return side(16).zip(side(20));
+    }
+    // One that the plugin has written, where a test writes them as texts that say what they are made of.
+    if let Ok(made) = serde_json::from_slice::<Json>(bytes) {
+        let side = |key: &str| made[key].as_u64().and_then(|side| u32::try_from(side).ok());
+        return side("width").zip(side("height"));
     }
     let text = std::str::from_utf8(bytes).ok()?;
     let (_, view) = text.split_once("viewBox=\"")?;

@@ -169,7 +169,10 @@ pub fn said(sentence: &str, values: &[(&str, Value)]) -> String {
         }
     };
     let line = sides::filled(&sides::in_order(line), |name, is_code| {
-        let value = values.iter().find(|(own, _)| *own == name);
+        // A name that Rust has for itself, such as `type`, is written as `r#type` there.
+        let value = values
+            .iter()
+            .find(|(own, _)| own.strip_prefix("r#").unwrap_or(own) == name);
         value.map(|(_, value)| value.written(is_code))
     });
     sides::from_its_side(&line)
@@ -210,9 +213,9 @@ pub fn form_of(code: &str, number: f64) -> Form {
         "he" if is_one || (!is_whole && is(whole, 0.0)) => Form::One,
         "he" if is_whole && is(whole, 2.0) => Form::Two,
         "pl" if is_one => Form::One,
-        "ru" if is_whole && is(ten, 1.0) && !is(hundred, 11.0) => Form::One,
-        "pl" | "ru" if is_whole && within(ten, 2.0, 4.0) && !is_teen => Form::Few,
-        "pl" | "ru" if is_whole => Form::Many,
+        "ru" | "uk" if is_whole && is(ten, 1.0) && !is(hundred, 11.0) => Form::One,
+        "pl" | "ru" | "uk" if is_whole && within(ten, 2.0, 4.0) && !is_teen => Form::Few,
+        "pl" | "ru" | "uk" if is_whole => Form::Many,
         "pt" if within(whole, 0.0, 1.0) => Form::One,
         "pt" | "es" if is_of_millions => Form::Many,
         "en" | "de" | "es" | "tr" if is_one => Form::One,

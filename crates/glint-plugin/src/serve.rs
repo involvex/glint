@@ -7,7 +7,7 @@ pub use hooks::{Found, Mark};
 use super::agents;
 use super::fault::{Done, Fault, Stop};
 use super::files::Item;
-use super::now::{self, App, Call, TIDIES};
+use super::now::{self, App, Call, TIDIES, locale_of};
 use super::page::{Cell as Value, Filled, Pressed, Shown, View};
 use super::picture::Picture;
 use super::run::{self, Later, Turns};
@@ -254,6 +254,7 @@ impl Served {
                     language: text("language", "en"),
                     is_right_to_left: params.get("isRightToLeft").and_then(Json::as_bool).unwrap_or(false),
                     region: text("region", "en-US"),
+                    locale: locale_of(&text("region", "en-US"), &text("calendar", ""), &text("hourCycle", "")),
                     decimal: text("decimal", "."),
                     group: text("group", ","),
                 };
@@ -355,8 +356,7 @@ impl Served {
             Ok(())
         };
         let end = page.runs(does, &stop).await;
-        page.settles();
-        end
+        page.settles(end)
     }
 }
 
@@ -458,6 +458,16 @@ impl Stay {
         self.page.show(None)
     }
 
+    /// The same for news that come many at a time while somebody reads the page: it is drawn anew for them only once in so many
+    /// `milliseconds`. Whether it is now.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::show`].
+    pub fn renew_once_in(&self, milliseconds: f64) -> Done<bool> {
+        self.page.renews_once_in(milliseconds)
+    }
+
     /// Says how far the function is that runs: `done` of `of`, or only a `text` for what is under way.
     ///
     /// # Errors
@@ -552,6 +562,9 @@ struct Page {
     /// When `progress` last let in what Glint has to say, and for how long a function calculates before it does.
     rested: Cell<f64>,
     calculates: f64,
+    /// How long a page stays as it was drawn, and when it was drawn anew for news that come many at a time.
+    stays: f64,
+    renewed: Cell<Option<f64>>,
     /// Has Glint draw the page, and how far the function is that runs.
     draws: Paced,
     tells: Paced,
@@ -581,18 +594,15 @@ impl Page {
                 tools: Turns::default(),
                 rested: Cell::new(run::now()),
                 calculates: times.calculates,
-                draws: Paced::new(times.stays, move || {
-                    if let Some(page) = draws.upgrade()
-                        && let Err(fault) = page.draw()
-                    {
-                        eprintln!("{fault}");
-                    }
-                }),
+                stays: times.stays,
+                renewed: Cell::new(None),
+                draws: Paced::new(times.stays, move || draws.upgrade().map_or(Ok(()), |page| page.draw())),
                 tells: Paced::new(times.stays, move || {
                     if let Some(page) = tells.upgrade() {
                         let far = page.far.borrow().clone();
                         page.tell("progress", Json::Object(far));
                     }
+                    Ok(())
                 }),
                 far: RefCell::default(),
                 is_moving: Cell::new(false),
@@ -608,14 +618,25 @@ impl Page {
         if let Some(view) = view {
             *self.view.borrow_mut() = Some(view);
         }
-        self.draws.asks();
-        Ok(())
+        self.draws.asks()
     }
 
-    /// A function has ended, and nobody waits for more of it. What it has done is to be seen, also when it failed.
-    fn settles(&self) {
+    fn renews_once_in(&self, milliseconds: f64) -> Done<bool> {
+        let now = run::now();
+        // A test sees each state of a page.
+        let is_read = self.stays > 0.0 && self.renewed.get().is_some_and(|last| now - last < milliseconds);
+        if !is_read {
+            self.renewed.set(Some(now));
+            self.show(None)?;
+        }
+        Ok(!is_read)
+    }
+
+    /// A function has come to this `end`, and nobody waits for more of it. What it has done is to be seen, also when it failed.
+    /// Where that can't be shown, the person hears why.
+    fn settles(&self, end: Done) -> Done {
         self.tells.drops();
-        self.draws.does();
+        self.draws.does().and(end)
     }
 
     /// Does what the person did on the page. One thing after another: a function never finds another one halfway.
@@ -640,7 +661,7 @@ impl Page {
             Some(state) => self.runs(self.does(params, state, stop.clone()), &stop).await,
             None => Ok(()),
         };
-        self.settles();
+        let end = self.settles(end);
         if is_move {
             self.rest();
         }
@@ -662,7 +683,7 @@ impl Page {
     async fn aside<T>(self: &Rc<Self>, does: impl Future<Output = Done<T>>, stop: Stop) -> Done<T> {
         self.stops.borrow_mut().push(stop.clone());
         let end = self.runs(does, &stop).await;
-        self.draws.asks();
+        self.draws.asks()?;
         end
     }
 
@@ -671,7 +692,9 @@ impl Page {
         let page = Rc::clone(self);
         let rests = move || {
             page.is_moving.set(false);
-            page.draws.asks();
+            if let Err(fault) = page.draws.asks() {
+                eprintln!("{fault}");
+            }
         };
         if self.rests > 0.0 {
             let dropped = Stop::new();
@@ -883,7 +906,7 @@ impl Page {
 
     async fn progress(&self, far: Map<String, Json>) -> Done {
         *self.far.borrow_mut() = far;
-        self.tells.asks();
+        self.tells.asks()?;
         if run::now() - self.rested.get() >= self.calculates {
             run::pause().await;
             self.rested.set(run::now());
@@ -948,13 +971,13 @@ struct Paced {
 
 struct PacedHeld {
     rests: f64,
-    does: Box<dyn Fn()>,
+    does: Box<dyn Fn() -> Done>,
     done: Cell<f64>,
     timer: RefCell<Option<Stop>>,
 }
 
 impl Paced {
-    fn new(rests: f64, does: impl Fn() + 'static) -> Self {
+    fn new(rests: f64, does: impl Fn() -> Done + 'static) -> Self {
         Self {
             held: Rc::new(PacedHeld {
                 rests,
@@ -965,11 +988,13 @@ impl Paced {
         }
     }
 
-    fn asks(&self) {
+    /// Does it now or in a while. Only what fails now can be told to whoever has asked.
+    fn asks(&self) -> Done {
         let left = self.held.done.get() + self.held.rests - run::now();
         if left <= 0.0 {
-            self.does();
-        } else if self.held.timer.borrow().is_none() {
+            return self.does();
+        }
+        if self.held.timer.borrow().is_none() {
             let dropped = Stop::new();
             *self.held.timer.borrow_mut() = Some(dropped.clone());
             let held = Rc::downgrade(&self.held);
@@ -977,18 +1002,21 @@ impl Paced {
                 run::sleep(left).await;
                 if !dropped.is_stopped()
                     && let Some(held) = held.upgrade()
+                    && let Err(fault) = (Self { held }).does()
                 {
-                    Self { held }.does();
+                    eprintln!("{fault}");
                 }
             });
         }
+        Ok(())
     }
 
     /// Does it now.
-    fn does(&self) {
+    fn does(&self) -> Done {
         self.drops();
-        (self.held.does)();
+        let end = (self.held.does)();
         self.held.done.set(run::now());
+        end
     }
 
     /// Whoever has asked doesn't wait for it any more.

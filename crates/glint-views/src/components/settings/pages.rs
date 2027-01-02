@@ -354,7 +354,7 @@ pub const SEARCH: &[Entry] = &[
         Page::Appearance,
         glint_model::english!("Interface language"),
         "translation locale speak words english german deutsch spanish español polish polski portuguese português brasil \
-         turkish türkçe russian русский hebrew עברית arabic العربية vietnamese tiếng việt chinese 简体中文 中文",
+         turkish türkçe russian русский ukrainian українська hebrew עברית arabic العربية vietnamese tiếng việt chinese 简体中文 中文",
     ),
     entry(
         Page::Appearance,
@@ -656,6 +656,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Layout,
         glint_model::english!("Hide the loading times"),
         "status bar bottom corner speed milliseconds ms seconds read in shown in found in time count remove off",
+    ),
+    entry(
+        Page::Layout,
+        glint_model::english!("Hide the buttons in the status bar"),
+        "bottom selection x-ray xray remove off space room",
     ),
     entry(
         Page::Layout,
@@ -1042,6 +1047,11 @@ pub const SEARCH: &[Entry] = &[
     ),
     entry(
         Page::Files,
+        glint_model::english!("Open folders under dragged files"),
+        "drag and drop hover hold spring loaded enter accidentally move mouse",
+    ),
+    entry(
+        Page::Files,
         glint_model::english!("Rename with a second click"),
         "slow double click twice single name edit f2 mouse pen file explorer",
     ),
@@ -1079,6 +1089,11 @@ pub const SEARCH: &[Entry] = &[
         Page::Files,
         glint_model::english!("Size on disk"),
         "allocated allocation space taken compressed sparse cluster column sort real actual onedrive",
+    ),
+    entry(
+        Page::Files,
+        glint_model::english!("Folder sizes on the network"),
+        "measure calculate automatically by itself lan nas smb share server mapped drive unc directory",
     ),
     entry(
         Page::Files,
@@ -1599,7 +1614,7 @@ mod tests {
         // Which has all the others too.
         let _pretended = glint_core::portable::testing::as_portable(r"E:\Glint");
         assert!(has_row(KEEP_PASSWORDS));
-        for language in [Language::De, Language::ZhHans, Language::Ar, Language::Ru] {
+        for language in [Language::De, Language::ZhHans, Language::Ar, Language::Ru, Language::Uk] {
             speaking(language, || {
                 for entry in SEARCH {
                     let shown = crate::i18n::translate(entry.label);

@@ -26,6 +26,8 @@ pub struct App {
     pub is_right_to_left: bool,
     /// Windows' region, whose dates and numbers Glint writes: "de-DE".
     pub region: String,
+    /// The same as `Intl` has it, with the calendar and the clock that the person has set: `de-DE-u-ca-gregory-hc-h23-nu-latn`.
+    pub locale: String,
     /// What stands before the decimals of a number there, and between its groups of digits.
     pub decimal: String,
     /// See `decimal`.
@@ -39,10 +41,26 @@ impl Default for App {
             language: "en".into(),
             is_right_to_left: false,
             region: "en-US".into(),
+            locale: locale_of("en-US", "", ""),
             decimal: ".".into(),
             group: ",".into(),
         }
     }
+}
+
+/// What `Intl` has to be given to write as the rest of Glint does: a `region`, its `calendar` and its `clock`, and the digits
+/// that Glint has everywhere.
+pub(crate) fn locale_of(region: &str, calendar: &str, clock: &str) -> String {
+    let is_tag = |tag: &str| (1..=8).contains(&tag.len()) && tag.bytes().all(|sign| sign.is_ascii_alphanumeric());
+    // Windows can have regions that somebody has made, by any name.
+    let mut locale = if region.split('-').all(is_tag) { region } else { "en-US" }.to_owned();
+    locale.push_str("-u");
+    for (name, value) in [("ca", calendar), ("hc", clock), ("nu", "latn")] {
+        if !value.is_empty() {
+            locale.extend(["-", name, "-", value]);
+        }
+    }
+    locale
 }
 
 /// The call of Glint's that the code which runs is for.
@@ -102,6 +120,14 @@ pub fn call() -> Option<Rc<Call>> {
 /// What the works for one call of Glint's have in common, as those for all values in the columns of a list.
 #[derive(Clone)]
 pub struct Together(Weak<RefCell<Vec<run::Later<()>>>>);
+
+impl Together {
+    /// Whether that call is still being answered.
+    #[must_use]
+    pub fn goes_on(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
 
 impl PartialEq for Together {
     fn eq(&self, other: &Self) -> bool {
@@ -195,6 +221,20 @@ pub async fn ask_with(method: &str, params: Json, bytes: Arc<[u8]>) -> Done<Answ
     talk.ask(method, params, bytes, signal()).await
 }
 
+/// [`ask`] for what has many files in its answer. They can be in [`Answered::items`] then, and not in the answer itself.
+///
+/// # Errors
+///
+/// As [`ask`].
+pub async fn ask_for_files(method: &str, params: Json) -> Done<Answered> {
+    let talk = TALK.with(|talk| talk.borrow().clone());
+    match talk {
+        Some(talk) => talk.ask_for_files(method, params, signal()).await,
+        // It says why there is none.
+        None => ask(method, params).await,
+    }
+}
+
 /// Has Glint begin something that takes a while, and that ends with the call it is for.
 ///
 /// # Errors
@@ -228,6 +268,20 @@ pub fn even_so<T>(work: impl Future<Output = T> + 'static) -> Within<T> {
     within(Call { signal: None, ..call }, work)
 }
 
+/// The same for what is on its way already, such as a file to its place: the call waits a while for it when it is stopped, as
+/// whoever goes on later has to know what came of it.
+pub async fn to_its_end<T>(work: impl Future<Output = T> + 'static) -> T {
+    let known = run::Later::new();
+    if let Some(call) = call() {
+        let mut waits = call.tidies.borrow_mut();
+        waits.retain(|other| !other.is_there());
+        waits.push(known.clone());
+    }
+    let end = even_so(work).await;
+    known.give(());
+    end
+}
+
 /// The same for what has to be put right after something. It has a while for that, and the call waits for it.
 pub async fn tidy<T: 'static>(work: impl Future<Output = T> + 'static) -> T {
     let call = call().map(|call| (*call).clone()).unwrap_or_default();
@@ -245,8 +299,19 @@ pub async fn tidy<T: 'static>(work: impl Future<Output = T> + 'static) -> T {
 /// Does `work` by itself, still for the call that the code which runs is for. Nobody waits for it, so what goes wrong in
 /// it is only in the log.
 pub fn goes_on(work: impl Future<Output = Done> + 'static) {
+    run::spawn(noted(work));
+}
+
+/// The same, and `work` has gone on already as far as it can by itself when this returns: what it changes at its beginning is
+/// on the page that whoever pressed something sees next.
+pub fn goes_on_at_once(work: impl Future<Output = Done> + 'static) {
+    run::spawn_at_once(noted(work));
+}
+
+/// Does `work` for the call that the code which runs is for, and notes what goes wrong in it.
+fn noted(work: impl Future<Output = Done> + 'static) -> Within<()> {
     let call = call().map(|call| (*call).clone()).unwrap_or_default();
-    run::spawn(within(call, async move {
+    within(call, async move {
         let fault = match run::caught(work).await {
             Ok(Ok(())) => return,
             Ok(Err(fault)) => fault,
@@ -256,7 +321,7 @@ pub fn goes_on(work: impl Future<Output = Done> + 'static) {
         if let Some(logs) = logs.filter(|_| fault != Fault::Stopped) {
             logs(&fault);
         }
-    }));
+    })
 }
 
 #[cfg(test)]
@@ -359,6 +424,33 @@ mod tests {
             [Fault::broken("it broke"), Fault::said("Nothing there")]
         );
         assert_eq!((owner.get(), call().is_none()), (Some(5), true));
+    }
+
+    #[test]
+    fn what_is_on_its_way_goes_to_its_end_after_a_stop_and_is_known_to_its_call() {
+        run::stand_still(0.0);
+        let stop = Stop::new();
+        let call = Call {
+            signal: Some(stop.clone()),
+            ..Call::default()
+        };
+        let waits = Rc::clone(&call.tidies);
+        let came = Rc::new(Cell::new(None));
+        let sets = Rc::clone(&came);
+        run::spawn(within(call, async move {
+            let end = to_its_end(async {
+                run::sleep(5.0).await;
+                signal().is_none()
+            });
+            sets.set(Some((end.await, check())).map(|(is_even_so, checked)| (is_even_so, checked.is_err())));
+        }));
+        run::until_idle();
+        stop.stop();
+        run::until_idle();
+        let is_known = || waits.borrow().iter().all(run::Later::is_there);
+        assert_eq!((came.get(), is_known()), (None, false));
+        run::pass(6.0);
+        assert_eq!((came.get(), is_known()), (Some((true, true)), true));
     }
 
     #[test]

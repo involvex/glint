@@ -1,10 +1,11 @@
 //! The files that a plugin has. It gets those that the person chose, and asks Glint for what is in them.
 
 use super::fault::{Done, Fault};
-use super::now::{self, ask, ask_with, begin, even_so};
+use super::now::{self, ask, ask_with, begin, even_so, to_its_end};
 use super::picture::Picture;
 use super::run;
 use super::sides;
+use super::talk::Answered;
 use super::threads::{Coming, Home};
 use glint_num::{nearest_f64, saturating_u64};
 use serde_json::{Map, Value as Json, json};
@@ -58,6 +59,13 @@ pub struct Identity {
 fn items_in(said: &Json) -> Vec<Item> {
     let items = said.as_array().map(Vec::as_slice).unwrap_or_default();
     items.iter().map(Item::read).collect()
+}
+
+/// Asks for files. What came: them, and what there is in the answer beside them.
+async fn ask_for_items(method: &str, params: Json) -> Done<(Vec<Item>, Json)> {
+    let Answered { answer, items, .. } = now::ask_for_files(method, params).await?;
+    let items = items.unwrap_or_else(|| items_in(answer.get("items").unwrap_or(&answer)));
+    Ok((items, answer))
 }
 
 /// The item that Glint has answered with, if it has.
@@ -226,7 +234,8 @@ impl Item {
     ///
     /// When Glint may not look there, or can't.
     pub async fn list(&self) -> Done<Vec<Self>> {
-        Ok(items_in(&ask("fs.list", json!({ "path": self.path })).await?.answer))
+        let (items, _) = ask_for_items("fs.list", json!({ "path": self.path })).await?;
+        Ok(items)
     }
 
     /// All that is in this folder and in the folders below it. It doesn't follow links.
@@ -811,6 +820,9 @@ pub struct Place {
     pub path: String,
 }
 
+/// For how many milliseconds a program that was ended can hold its file. A function has a second after it was stopped.
+const LETS_GO: f64 = 400.0;
+
 /// How a file is written.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Writes {
@@ -866,8 +878,17 @@ impl Place {
         F: Future<Output = Done>,
     {
         let writing = Writing::begun(&self.path, writes, true).await?;
-        by(writing.path.clone()).await?;
-        writing.finish().await
+        match by(writing.path.clone()).await {
+            Ok(()) => writing.finish().await,
+            Err(fault) => {
+                // Glint ends a program that nobody waits for any more, and that one holds the file for a moment still.
+                // Glint 1.3 tries only once to remove it then.
+                if fault == Fault::Stopped {
+                    run::sleep(LETS_GO).await;
+                }
+                Err(fault)
+            }
+        }
     }
 
     /// Makes a folder there. When the name is taken, it is another one.
@@ -964,7 +985,7 @@ impl Writing {
         now::check()?;
         // From here on it is there, though somebody stops the function now.
         let finish = json!({ "file": self.file.take() });
-        let item = even_so(async move {
+        let item = to_its_end(async move {
             let item = ask("fs.finish", finish.clone()).await;
             if item.is_err() {
                 let _ = ask("fs.drop", finish).await;
@@ -1086,11 +1107,11 @@ impl Found {
                 return Ok(Some(item));
             }
             let Some(find) = &self.find else { return Ok(None) };
-            let answer = ask("find.next", json!({ "find": find })).await?.answer;
+            let (items, answer) = ask_for_items("find.next", json!({ "find": find })).await?;
             if answer.get("isDone").and_then(Json::as_bool).unwrap_or(true) {
                 self.find = None;
             }
-            self.ready.extend(answer.get("items").map(items_in).unwrap_or_default());
+            self.ready.extend(items);
             for missed in answer.get("missed").and_then(Json::as_array).into_iter().flatten() {
                 let why = missed.get("why").and_then(Json::as_str).unwrap_or_default();
                 let folder = missed.get("item").map(Item::read).unwrap_or_default();

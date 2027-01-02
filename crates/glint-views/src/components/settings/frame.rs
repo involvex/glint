@@ -3,6 +3,7 @@
 
 use super::pages::{self, Group, Page};
 use super::{SettingsView, widgets};
+use crate::components::moved::drags_by;
 use crate::kit::prelude::*;
 use crate::theme::glass::{Pane, is_glass};
 use crate::{i18n, t, theme};
@@ -10,6 +11,14 @@ use crate::{i18n, t, theme};
 /// How wide the list of pages is, in spacing units, and the strip of their signs that takes its place in a narrow window.
 const LIST: f32 = 56.;
 const STRIP: f32 = 13.;
+/// What is free on each side of what is on a page.
+pub(super) const PAGE_PAD: f32 = 8.;
+
+/// How much room there is for what is on a page, from side to side, in Settings that are so `wide`.
+pub(super) fn room_of_page(wide: Pixels, narrow: bool, cx: &App) -> Pixels {
+    let list = if narrow { STRIP } else { LIST };
+    wide - space(list + PAGE_PAD * 2.).to_pixels(theme::rem_size(cx))
+}
 
 /// How a page's row in the list looks.
 #[derive(Clone, Copy)]
@@ -122,18 +131,17 @@ impl SettingsView {
         if narrow {
             return side.pt(space(3.)).child(list);
         }
-        side.child(
-            div()
-                .flex_none()
-                .px(space(4.5))
-                .pt(space(4.5))
-                .pb(space(3.))
-                .text_size(theme::size::SM)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(t!("Settings")),
-        )
-        .child(self.search_box(t).px(space(2.5)).pb(space(2.)))
-        .child(list)
+        let top = div()
+            .flex_none()
+            .px(space(4.5))
+            .pt(space(4.5))
+            .pb(space(3.))
+            .text_size(theme::size::SM)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(t!("Settings"));
+        side.child(drags_by(top, "settings-side-top", cx))
+            .child(self.search_box(t).px(space(2.5)).pb(space(2.)))
+            .child(list)
     }
 
     /// Whether the list can scroll to a page. The first time it is drawn it doesn't know yet where its pages are, and
@@ -253,13 +261,16 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The top of the page: its name and what it is for, or how the search went. It stays while the page scrolls under it,
-    /// since the dialog's close button is over its end. In a `narrow` window it has the search box.
+    /// The top of the page: its name and what it is for, or how the search went, and a `picture` under that where the page
+    /// has one. It stays while the page scrolls under it, since the dialog's close button is over its end. In a `narrow`
+    /// window it has the search box. Settings are dragged by it, as by what is over the list of pages.
     pub(super) fn page_header(
         &self,
         found: Option<usize>,
         narrow: bool,
+        picture: Option<Div>,
         t: &theme::Tokens,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let page = self.page;
         let (title, about) = match found {
@@ -271,19 +282,16 @@ impl SettingsView {
             ),
         };
         let scrolled = self.scroll.offset().y < px(-1.);
-        col()
+        let words = col()
             .id("settings-page-header")
             .role(Role::Heading)
             .aria_label(title.clone())
             .aria_description(about.clone())
             .test_support()
-            .flex_none()
             .gap(space(3.))
-            .px(space(8.))
+            .px(space(PAGE_PAD))
             .pt(space(6.))
             .pb(space(4.))
-            .border_b_1()
-            .border_color(if scrolled { t.border } else { transparent_black() })
             .child(
                 col()
                     // Clear of the close button.
@@ -305,7 +313,18 @@ impl SettingsView {
                     )
                     .child(div().text_color(t.muted_foreground).child(about)),
             )
-            .children(narrow.then(|| self.search_box(t)))
+            .children(narrow.then(|| {
+                // What is pressed in it is its own.
+                self.search_box(t)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            }));
+        let top = col()
+            .flex_none()
+            .border_b_1()
+            .border_color(if scrolled { t.border } else { transparent_black() })
+            .child(words)
+            .children(picture.map(|picture| picture.px(space(PAGE_PAD)).pb(space(4.))));
+        drags_by(top, "settings-page-top", cx)
     }
 
     /// What the search found: a row for each, which opens its page.

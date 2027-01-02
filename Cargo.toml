@@ -1,11 +1,11 @@
 # Glint: a file explorer for Windows, in Rust on GPUI.
 [workspace]
 resolver = "3"
-members = ["crates/glint-model", "crates/glint-query", "crates/glint-num", "crates/glint-win", "crates/glint-core", "crates/glint-kit", "crates/glint-explorer", "crates/glint-views", "crates/glint-ui", "crates/glint", "crates/glint-index", "crates/glint-plugin", "crates/glint-studio", "crates/plugins/data-peek", "crates/plugins/font-desk", "crates/plugins/git", "crates/plugins/models"]
+members = ["crates/glint-model", "crates/glint-query", "crates/glint-num", "crates/glint-win", "crates/glint-core", "crates/glint-kit", "crates/glint-explorer", "crates/glint-views", "crates/glint-ui", "crates/glint", "crates/glint-index", "crates/glint-plugin", "crates/glint-studio", "crates/plugins/data-peek", "crates/plugins/font-desk", "crates/plugins/git", "crates/plugins/mail-desk", "crates/plugins/media-desk", "crates/plugins/media-info", "crates/plugins/models", "crates/plugins/pdf-desk", "crates/plugins/photo-facts", "crates/plugins/picture-workshop", "crates/plugins/programs", "crates/plugins/projects", "crates/plugins/servers", "crates/plugins/tidy"]
 exclude = ["vendor", "crates/glint-index/fuzz"]
 
 [workspace.package]
-version = "1.3.1"
+version = "1.3.2"
 edition = "2024"
 # The oldest Rust that builds the workspace. The msrv job in .github/workflows/ci.yml checks it on every push.
 rust-version = "1.95"
@@ -128,6 +128,36 @@ opt-level = "s"
 codegen-units = 1
 opt-level = "s"
 [profile.release.package.glint-git]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-media-desk]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-mail-desk]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-media-info]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-pdf-desk]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-photo-facts]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-picture-workshop]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-programs]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-projects]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-servers]
+codegen-units = 1
+opt-level = "s"
+[profile.release.package.glint-tidy]
 codegen-units = 1
 opt-level = "s"
 # A model can have millions of triangles, and it is drawn for each step that somebody turns it: this one is built for speed.

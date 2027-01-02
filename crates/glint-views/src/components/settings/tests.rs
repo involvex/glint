@@ -162,6 +162,7 @@ pub(crate) fn tool(id: &str, name: &str, origin: Option<Origin>) -> ToolInfo {
         used_for: "Searching inside files",
         source: "release".into(),
         origin,
+        lacks: None,
         path: origin.map(|_| format!("C:\\tools\\{id}.exe")),
         version: origin.map(|_| "1.0.0".into()),
         pinned: Some("1.0.0".into()),
@@ -603,6 +604,37 @@ fn the_scrollbar_stays_where_it_is_as_the_page_scrolls(cx: &mut TestAppContext) 
     assert!(page_at(&visual) < px(-900.), "{:?}", page_at(&visual));
 }
 
+/// [#206](https://github.com/shadijhade/glint/issues/206)
+#[gpui_kit::test]
+fn the_picture_on_layout_stays_in_sight_as_the_page_scrolls(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let fake = Arc::new(Fake::new());
+    let (mut visual, view) = open_settings(cx, &fake, None);
+    let places = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let picture = window.try_find("settings-picture").map(|picture| picture.bounds());
+            (picture, window.find("settings-body").bounds())
+        })
+    };
+    go_to(&mut visual, "files");
+    assert_eq!(places(&mut visual).0, None);
+    go_to(&mut visual, "layout");
+    let (picture, body) = places(&mut visual);
+    let picture = picture.expect("the window in small");
+    assert!(
+        picture.bottom() <= body.top() && picture.size.height > px(100.),
+        "{picture:?} over {body:?}"
+    );
+    visual.update(|_, cx| view.read(cx).scroll_by(px(600.)));
+    assert_eq!(places(&mut visual), (Some(picture), body));
+    // Low as they are here, Settings leave the room to what is chosen, and it scrolls with that.
+    visual.simulate_resize(gpui_kit::size(px(1000.), px(420.)));
+    let (picture, body) = places(&mut visual);
+    let picture = picture.expect("it is on the page");
+    assert!(picture.top() < body.top(), "{picture:?} and {body:?}");
+}
+
 /// A page with room for all of it has nowhere to scroll: the scrollbar's own layer counted as a part of it.
 #[gpui_kit::test]
 fn a_page_that_fits_does_not_scroll(cx: &mut TestAppContext) {
@@ -790,6 +822,17 @@ fn the_size_on_disk_is_off_and_brings_its_column_when_it_is_switched_on(cx: &mut
     assert_eq!(after.list_columns.last(), Some(&glint_model::columns::ColumnId::OnDisk));
     click(&mut visual, "settings-switch-size-on-disk");
     assert_eq!(settings(&mut visual).list_columns, before.list_columns);
+}
+
+/// [#211](https://github.com/shadijhade/glint/issues/211)
+#[gpui_kit::test]
+fn folders_on_the_network_are_measured_by_themselves_once_that_is_switched_on(cx: &mut TestAppContext) {
+    let _guard = testing::lock();
+    let (mut visual, _) = open_settings(cx, &Arc::new(Fake::new()), None);
+    go_to(&mut visual, "files");
+    assert!(!settings(&mut visual).list.network_sizes);
+    click(&mut visual, "settings-switch-network-sizes");
+    assert!(settings(&mut visual).list.network_sizes);
 }
 
 #[gpui_kit::test]

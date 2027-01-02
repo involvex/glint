@@ -3023,6 +3023,11 @@ msgstr "Mục ẩn"
 msgid "Preview pane"
 msgstr "Ngăn xem trước"
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr "Thu gọn hoặc mở rộng thanh bên"
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr ""
@@ -3676,6 +3681,7 @@ msgstr "Thêm các mục ghim của File Explorer"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr "Ngày sửa đổi"
 
@@ -13812,6 +13818,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -16858,6 +16865,15 @@ msgstr "Hiện hình nền"
 msgid "Next wallpaper"
 msgstr "Hình nền tiếp theo"
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr "Thu gọn thanh bên"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr "Mở rộng thanh bên"
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -19193,6 +19209,16 @@ msgstr ""
 "Chi tiết của thư mục, mở bằng cách bấm vào đó, vẫn hiện chúng"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr "Ẩn các nút trên thanh trạng thái"
+
+#. X-Ray is the word on that button.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "X-Ray for one selected file. The right-click menu has it too"
+msgstr "“Soi” cho một tệp đã chọn. Menu chuột phải cũng có lệnh này"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Thêm chỗ cho các tệp"
 
@@ -19230,6 +19256,10 @@ msgstr "Trong thanh trạng thái"
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
 msgstr "Thanh trạng thái"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
+msgstr "Ngày tạo"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "System"
@@ -19726,16 +19756,6 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Double-click an empty part to go up"
-msgstr "Bấm đúp vào chỗ trống để đi lên"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. {0} does the same"
-msgstr "Bên cạnh các tệp, trong danh sách và lưới. {0} cũng làm như vậy"
-
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "A folder's README above the list"
 msgstr "README của thư mục phía trên danh sách"
 
@@ -19746,6 +19766,31 @@ msgstr "README.md của thư mục, thu gọn còn tiêu đề cho đến khi b�
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The list"
 msgstr "Danh sách"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Double-click an empty part to go up"
+msgstr "Bấm đúp vào chỗ trống để đi lên"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "Bên cạnh các tệp, trong danh sách và lưới. {0} cũng làm như vậy"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open folders under dragged files"
+msgstr "Mở thư mục bên dưới các tệp đang kéo"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
+msgstr ""
+"Giữ các tệp trên một thư mục trong nửa giây thì thư mục đó mở ra, để bạn thả "
+"chúng vào sâu hơn. Tab, cùng với thư mục trong thanh bên và thanh địa chỉ, "
+"luôn mở theo cách này"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -19796,6 +19841,20 @@ msgstr ""
 "Dung lượng mà tệp và thư mục thực sự chiếm, bên cạnh kích thước: một cột, "
 "một cách sắp xếp và một lựa chọn trong bản đồ Dung lượng đĩa. Tệp được nén "
 "và tệp trên đám mây có thể chiếm ít hơn"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folder sizes on the network"
+msgstr "Kích thước thư mục trên mạng"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Measured as you open a folder on another computer or a network drive. Glint "
+"reads everything in it for that, which can take a while. Leaving the folder "
+"stops it"
+msgstr ""
+"Được đo khi bạn mở một thư mục trên máy tính khác hoặc ổ đĩa mạng. Glint đọc "
+"mọi thứ trong đó để đo, có thể mất một lúc. Rời khỏi thư mục sẽ dừng việc đo"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
@@ -19943,6 +20002,7 @@ msgstr "Đổi tên"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr "Mở rộng thanh bên khi rê chuột"
 
@@ -22464,6 +22524,11 @@ msgstr "Do Glint tải xuống"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
 msgstr "Đã cài trên PC này"
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
+msgstr "Bản trên PC này thiếu {file}"
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Not installed"
@@ -30713,6 +30778,13 @@ msgstr "Cho phép…"
 #: crates/glint-views/src/plugins/showing.rs
 msgid "The plugin “{name}” needs {engine}, which runs its code."
 msgstr "Plugin “{name}” cần {engine} để chạy mã của nó."
+
+#~ msgid ""
+#~ "X-Ray for one selected file, and Rename, Zip and Copy paths for several. "
+#~ "The right-click menu has them too"
+#~ msgstr ""
+#~ "“Soi” cho một tệp đã chọn; “Đổi tên”, “Nén zip” và “Sao chép các đường "
+#~ "dẫn” cho nhiều tệp. Menu chuột phải cũng có các lệnh này"
 
 #~ msgid ""
 #~ "Drag them in the window. The dots size them and turn them, and the arrow "

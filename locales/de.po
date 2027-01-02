@@ -3152,6 +3152,11 @@ msgstr "Ausgeblendete Elemente"
 msgid "Preview pane"
 msgstr "Vorschaufenster"
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr "Seitenleiste ein- oder ausklappen"
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr "Hop: Buchstaben auf allem Sichtbaren, per Eingabe dorthin springen"
@@ -3807,6 +3812,7 @@ msgstr "Angeheftetes aus dem Datei-Explorer hinzufügen"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr "Änderungsdatum"
 
@@ -14011,6 +14017,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -17087,6 +17094,15 @@ msgstr "Hintergrundbild einblenden"
 msgid "Next wallpaper"
 msgstr "Nächstes Hintergrundbild"
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr "Seitenleiste einklappen"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr "Seitenleiste ausklappen"
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -19450,6 +19466,16 @@ msgstr ""
 "weiterhin"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr "Schaltflächen in der Statusleiste ausblenden"
+
+#. X-Ray is the word on that button.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "X-Ray for one selected file. The right-click menu has it too"
+msgstr "„X-Ray“ für eine ausgewählte Datei. Im Kontextmenü steht es auch"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Mehr Platz für die Dateien"
 
@@ -19488,6 +19514,10 @@ msgstr "In der Statusleiste"
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
 msgstr "Statusleiste"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
+msgstr "Erstellungsdatum"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "System"
@@ -19995,16 +20025,6 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Double-click an empty part to go up"
-msgstr "Mit einem Doppelklick auf eine leere Stelle nach oben"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. {0} does the same"
-msgstr "Neben den Dateien, in der Liste und im Raster. {0} tut dasselbe"
-
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "A folder's README above the list"
 msgstr "README eines Ordners über der Liste"
 
@@ -20015,6 +20035,31 @@ msgstr "Seine README.md, auf den Titel eingeklappt, bis Sie sie öffnen"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The list"
 msgstr "Die Liste"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Double-click an empty part to go up"
+msgstr "Mit einem Doppelklick auf eine leere Stelle nach oben"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "Neben den Dateien, in der Liste und im Raster. {0} tut dasselbe"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open folders under dragged files"
+msgstr "Ordner unter gezogenen Dateien öffnen"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
+msgstr ""
+"Dateien, die eine halbe Sekunde über einen Ordner gehalten werden, öffnen "
+"ihn, damit Sie sie weiter innen ablegen können. Registerkarten sowie Ordner "
+"in der Seitenleiste und der Adressleiste öffnen sich in jedem Fall"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -20065,6 +20110,21 @@ msgstr ""
 "Was Dateien und Ordner wirklich belegen, neben ihrer Größe: eine Spalte, "
 "eine Sortierung und eine Auswahl in der Karte der Speicherbelegung. "
 "Komprimierte Dateien und Dateien in der Cloud können weniger belegen"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Folder sizes on the network"
+msgstr "Ordnergrößen im Netzwerk"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Measured as you open a folder on another computer or a network drive. Glint "
+"reads everything in it for that, which can take a while. Leaving the folder "
+"stops it"
+msgstr ""
+"Werden gemessen, sobald Sie einen Ordner auf einem anderen Computer oder "
+"einem Netzlaufwerk öffnen. Dafür liest Glint alles, was darin ist, und das "
+"kann dauern. Wenn Sie den Ordner verlassen, hört es damit auf"
 
 #. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
 #: crates/glint-views/src/components/settings/files.rs
@@ -20216,6 +20276,7 @@ msgstr "Umbenennen"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr "Seitenleiste beim Darüberfahren ausklappen"
 
@@ -22781,6 +22842,11 @@ msgstr "Von Glint heruntergeladen"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
 msgstr "Auf diesem PC installiert"
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
+msgstr "Der Version auf diesem PC fehlt {file}"
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Not installed"
@@ -31132,6 +31198,13 @@ msgstr "Zulassen…"
 #: crates/glint-views/src/plugins/showing.rs
 msgid "The plugin “{name}” needs {engine}, which runs its code."
 msgstr "Das Plugin „{name}“ braucht {engine}, das seinen Code ausführt."
+
+#~ msgid ""
+#~ "X-Ray for one selected file, and Rename, Zip and Copy paths for several. "
+#~ "The right-click menu has them too"
+#~ msgstr ""
+#~ "„X-Ray“ für eine ausgewählte Datei sowie „Umbenennen“, „Zippen“ und "
+#~ "„Pfade kopieren“ für mehrere. Im Kontextmenü stehen sie auch"
 
 #~ msgid "The dark"
 #~ msgstr "Dunkel"

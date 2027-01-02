@@ -25,8 +25,10 @@ use windows::Win32::UI::Shell::{
     FILEOPERATION_FLAGS, FO_COPY, FO_DELETE, FOF_NOCONFIRMATION, FileOperation, IFileOperation,
     IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHFILEOPSTRUCTW, SHFileOperationW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_CHILD};
-use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, implement};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, HMENU, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+};
+use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, implement, w};
 
 /// What a program has Windows do with the files of a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +232,15 @@ pub fn from_and_to(folder: &Path) -> (PathBuf, PathBuf) {
     (folder.join("from here"), folder.join("to there"))
 }
 
+/// Whether `title`, which Windows wrote, has each of `names`. Its words are only known for a Windows in English: in another
+/// language the title is taken as it is, as long as there is one.
+#[must_use]
+pub fn is_titled(title: &str, names: &[&str]) -> bool {
+    let is_english =
+        crate::locale::user_languages().is_ok_and(|all| all.first().is_some_and(|name| name.starts_with("en")));
+    !title.is_empty() && (!is_english || names.iter().all(|name| title.contains(name)))
+}
+
 /// Has Windows do `work` with `files` new files in `folder`, waiting for as long as `each` before each of them. Says
 /// whether it did all of it, which it didn't when someone cancelled. Its window and its questions are on the desktop that
 /// this process was started on, so this is for one that [`unseen`](crate::desktop::unseen) runs.
@@ -329,6 +340,45 @@ pub fn keep_a_window(folder: &Path) -> ! {
             has_begun = true;
             make_bar(window.handle());
         }
+    }
+}
+
+/// Does what a process of File Explorer does that has folders open, and no window for its operations, which another process
+/// shows: it has a question about one of them open in a dialog box. Nobody can answer this one, and it stays until the program
+/// is stopped.
+///
+/// # Panics
+///
+/// When Windows doesn't make what is needed.
+pub fn ask_for_another() -> ! {
+    let make = |class: PCWSTR, style: WINDOW_STYLE, parent: Option<Hwnd>, id: i32| {
+        // A control has its number in the place of a menu.
+        let id = (id != 0).then(|| HMENU(std::ptr::without_provenance_mut(id.unsigned_abs() as usize)));
+        // SAFETY: a class of Windows' own, whose name is static, a parent of this thread's or none, and no creation data.
+        let made = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                None,
+                style,
+                0,
+                0,
+                100,
+                100,
+                parent.map(Hwnd::get),
+                id,
+                None,
+                None,
+            )
+        };
+        Hwnd::from(made.expect("a window"))
+    };
+    let question = make(w!("#32770"), WS_POPUP | WS_VISIBLE, None, 0);
+    for part in crate::delete_question::PARTS {
+        make(w!("Static"), WS_CHILD, Some(question), part);
+    }
+    loop {
+        message::wait(Duration::from_millis(5)).expect("it waits");
     }
 }
 
