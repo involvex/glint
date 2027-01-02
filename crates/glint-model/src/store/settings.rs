@@ -414,6 +414,8 @@ pub struct Settings {
     pub tabs: TabSettings,
     /// What This PC shows.
     pub this_pc: ThisPcSettings,
+    /// What dragged files do to the folders under them.
+    pub drag: DragSettings,
     /// What Recent lists.
     pub recent: RecentSettings,
     /// How Glint starts and stays.
@@ -681,6 +683,13 @@ pub struct TabSettings {
     pub folder: PathBuf,
 }
 
+/// What happens while files are dragged over the folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragSettings {
+    /// Whether a folder in the list, the grid or the columns opens once files rest on it, on by default.
+    pub opens_folders: bool,
+}
+
 /// What This PC shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThisPcSettings {
@@ -787,10 +796,59 @@ pub struct HiddenSettings {
 pub struct StatusSettings {
     /// Whether it leaves out how long things took, off by default.
     pub hide_times: bool,
-    /// Whether it says when the one selected item was made and changed, off by default.
-    pub dates: bool,
+    /// Whether it leaves out the buttons for what is selected, off by default.
+    pub hide_buttons: bool,
+    /// The dates of the one selected item that it says.
+    pub dates: StatusDates,
     /// Whether the notices are on it and not over the files, off by default.
     pub notices: bool,
+}
+
+/// The dates of the one selected item that the bar under the files says, none by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedDates", into = "SavedDates")]
+pub struct StatusDates {
+    /// Whether it says when the item was made.
+    pub created: bool,
+    /// Whether it says when the item was changed.
+    pub modified: bool,
+}
+
+/// [`StatusDates`] as the file has them. Up to 1.3 they were one switch, whose answer still stands for both.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedDates {
+    Both(bool),
+    Only(OneDate),
+}
+
+/// The one date that is said, without the other.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum OneDate {
+    Created,
+    Modified,
+}
+
+impl From<SavedDates> for StatusDates {
+    fn from(saved: SavedDates) -> Self {
+        let (created, modified) = match saved {
+            SavedDates::Both(on) => (on, on),
+            SavedDates::Only(OneDate::Created) => (true, false),
+            SavedDates::Only(OneDate::Modified) => (false, true),
+        };
+        Self { created, modified }
+    }
+}
+
+impl From<StatusDates> for SavedDates {
+    fn from(dates: StatusDates) -> Self {
+        match (dates.created, dates.modified) {
+            (true, false) => Self::Only(OneDate::Created),
+            (false, true) => Self::Only(OneDate::Modified),
+            (on, _) => Self::Both(on),
+        }
+    }
 }
 
 /// What the title bar has besides the address or the tabs.
@@ -1087,6 +1145,7 @@ impl Default for Settings {
             panes: PanesSettings::default(),
             tabs: TabSettings::default(),
             this_pc: ThisPcSettings { folders: true },
+            drag: DragSettings { opens_folders: true },
             recent: RecentSettings { keeps: true },
             startup: StartupSettings::default(),
             tray: TraySettings::default(),
@@ -1210,7 +1269,8 @@ impl Settings {
             self.hides.column_heads,
             self.hides.toolbar,
             self.status.hide_times,
-            self.status.dates,
+            self.status.hide_buttons,
+            is_chosen(&self.status.dates),
             self.status.notices,
             self.title_bar.mode_switch,
             self.title_bar.one_row,
@@ -1244,6 +1304,7 @@ impl Settings {
             is_chosen(&self.tabs.folder),
             is_chosen(&self.picked_start_folder),
             !self.this_pc.folders,
+            !self.drag.opens_folders,
             !self.recent.keeps,
             !self.for_good.confirm,
             self.list.double_click_up,
@@ -1383,6 +1444,7 @@ impl Serialize for Settings {
             out.serialize_field("newTabFolder", &PathOut(&self.tabs.folder))?;
         }
         write_switched_off(&mut out, "thisPcFolders", self.this_pc.folders)?;
+        write_switched_off(&mut out, "dragOpensFolders", self.drag.opens_folders)?;
         write_switched_off(&mut out, "keepRecent", self.recent.keeps)?;
         out.serialize_field("confirmDelete", &self.file_ops.confirm_delete)?;
         write_switched_off(&mut out, "confirmDeleteForGood", self.for_good.confirm)?;
@@ -1421,6 +1483,7 @@ impl Serialize for Settings {
         write_chosen(&mut out, "hideColumnHeads", &self.hides.column_heads)?;
         write_chosen(&mut out, "hideToolbar", &self.hides.toolbar)?;
         write_chosen(&mut out, "hideTimes", &self.status.hide_times)?;
+        write_chosen(&mut out, "hideStatusButtons", &self.status.hide_buttons)?;
         write_chosen(&mut out, "statusDates", &self.status.dates)?;
         write_chosen(&mut out, "noticesInStatusBar", &self.status.notices)?;
         write_chosen(&mut out, "modeSwitch", &self.title_bar.mode_switch)?;
@@ -1571,6 +1634,7 @@ lenient_deserialize!(Settings {
     "newTabsOpen" => tabs.opens_at,
     "newTabFolder" => tabs.folder with path_json::deserialize,
     "thisPcFolders" => this_pc.folders,
+    "dragOpensFolders" => drag.opens_folders,
     "keepRecent" => recent.keeps,
     "confirmDelete" => file_ops.confirm_delete,
     "confirmDeleteForGood" => for_good.confirm,
@@ -1624,6 +1688,7 @@ lenient_deserialize!(Settings {
     "hideColumnHeads" => hides.column_heads,
     "hideToolbar" => hides.toolbar,
     "hideTimes" => status.hide_times,
+    "hideStatusButtons" => status.hide_buttons,
     "statusDates" => status.dates,
     "noticesInStatusBar" => status.notices,
     "modeSwitch" => title_bar.mode_switch,

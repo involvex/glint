@@ -3026,6 +3026,11 @@ msgstr "פריטים מוסתרים"
 msgid "Preview pane"
 msgstr "חלונית תצוגה מקדימה"
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr "כווץ או הרחב את סרגל הצד"
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr "קפיצה: אותיות על כל פריט גלוי, הקלידו אותן כדי לקפוץ אליו"
@@ -3669,6 +3674,7 @@ msgstr "הוסף את המוצמדים מסייר הקבצים"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr "תאריך שינוי"
 
@@ -13765,6 +13771,7 @@ msgstr "עמודות: תיקיית האב, תיקייה זו, ותוכן התי�
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -16895,6 +16902,15 @@ msgstr "הצג את הרקע"
 msgid "Next wallpaper"
 msgstr "הרקע הבא"
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr "כווץ את סרגל הצד"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr "הרחב את סרגל הצד"
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -19321,6 +19337,20 @@ msgstr ""
 "התיקייה, שנפתחים בלחיצה שם, עדיין מציגים אותם"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr "הסתר את הלחצנים בשורת המצב"
+
+#. X-Ray, Rename, Zip and Copy paths are the words on those buttons.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"X-Ray for one selected file, and Rename, Zip and Copy paths for several. The "
+"right-click menu has them too"
+msgstr ""
+"שיקוף (X-Ray) לקובץ נבחר אחד, וכן שינוי שם, דחיסה ל-zip והעתקת נתיבים לכמה "
+"קבצים. כל אלה נמצאים גם בתפריט הלחיצה הימנית"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "יותר מקום לקבצים"
 
@@ -19356,6 +19386,10 @@ msgstr "בשורת המצב"
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
 msgstr "שורת מצב"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
+msgstr "תאריך יצירה"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "System"
@@ -19839,16 +19873,6 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Double-click an empty part to go up"
-msgstr "לחיצה כפולה על מקום ריק עולה תיקייה אחת"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. {0} does the same"
-msgstr "ליד הקבצים, ברשימה וברשת. {0} עושה אותו דבר"
-
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "A folder's README above the list"
 msgstr "ה-README של תיקייה מעל הרשימה"
 
@@ -19859,6 +19883,31 @@ msgstr "קובץ README.md שלה, מקופל לכותרת שלו עד שתפת�
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The list"
 msgstr "הרשימה"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Double-click an empty part to go up"
+msgstr "לחיצה כפולה על מקום ריק עולה תיקייה אחת"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "ליד הקבצים, ברשימה וברשת. {0} עושה אותו דבר"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open folders under dragged files"
+msgstr "פתח תיקיות מתחת לקבצים נגררים"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
+msgstr ""
+"קבצים שמוחזקים מעל תיקייה במשך חצי שנייה פותחים אותה, כדי שאפשר יהיה לשחרר "
+"אותם בתיקייה שבתוכה. כרטיסיות, ותיקיות בסרגל הצד ובשורת הכתובת, נפתחות בכל "
+"מקרה"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -20051,6 +20100,7 @@ msgstr "שינוי שם"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr "הרחב את סרגל הצד כשהסמן מעליו"
 
@@ -22551,6 +22601,11 @@ msgstr "הורד על ידי Glint"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
 msgstr "מותקן במחשב זה"
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
+msgstr "בגרסה שבמחשב זה חסר {file}"
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Not installed"

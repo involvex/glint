@@ -195,6 +195,24 @@ fn a_dialog_window_keeps_the_title_the_program_gave_it(cx: &mut TestAppContext) 
     assert_eq!(named, None, "a dialog's window keeps the program's title");
 }
 
+/// "&Save" is Alt+S, as the key for the sidebar is in every other window.
+#[gpui_kit::test]
+fn the_key_for_the_sidebar_saves_in_a_dialogs_window_and_changes_no_sidebar(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, Wants::Save);
+    rig.dialog.then([Outcome::Closed]);
+    rig.select("report.txt");
+    rig.press("alt-s");
+    let calls = rig.dialog.calls();
+    assert!(matches!(&calls[..], [Call::Give(Answer::Save(_))]), "{calls:?}");
+    rig.files_have_the_keyboard();
+    rig.visual.dispatch_action(actions::ToggleSidebar);
+    rig.visual.run_until_parked();
+    let opens_on_hover = rig
+        .visual
+        .update(|_, cx| crate::state::settings(cx).rail.opens_on_hover);
+    assert!(!opens_on_hover);
+}
+
 #[gpui_kit::test]
 fn the_tools_that_open_over_the_files_do_nothing_in_a_dialogs_window(cx: &mut TestAppContext) {
     let mut rig = rig(cx, Wants::Open { several: false });

@@ -2885,6 +2885,11 @@ msgstr ""
 msgid "Preview pane"
 msgstr ""
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr ""
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr ""
@@ -3523,6 +3528,7 @@ msgstr ""
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr ""
 
@@ -13505,6 +13511,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -16428,6 +16435,15 @@ msgstr ""
 msgid "Next wallpaper"
 msgstr ""
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr ""
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr ""
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -18716,6 +18732,18 @@ msgid ""
 msgstr ""
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr ""
+
+#. X-Ray, Rename, Zip and Copy paths are the words on those buttons.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"X-Ray for one selected file, and Rename, Zip and Copy paths for several. The "
+"right-click menu has them too"
+msgstr ""
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr ""
 
@@ -18749,6 +18777,10 @@ msgstr ""
 #: crates/glint-views/src/components/settings/appearance.rs
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
+msgstr ""
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
 msgstr ""
 
 #: crates/glint-views/src/components/settings/appearance.rs
@@ -19197,6 +19229,19 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+msgid "A folder's README above the list"
+msgstr ""
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Its README.md, folded to its title until you open it"
+msgstr ""
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid "The list"
+msgstr ""
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
 msgid "Double-click an empty part to go up"
 msgstr ""
 
@@ -19207,15 +19252,14 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "A folder's README above the list"
+msgid "Open folders under dragged files"
 msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
-msgid "Its README.md, folded to its title until you open it"
-msgstr ""
-
-#: crates/glint-views/src/components/settings/files.rs
-msgid "The list"
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
 msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
@@ -19384,6 +19428,7 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr ""
 
@@ -21721,6 +21766,11 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
+msgstr ""
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
 msgstr ""
 
 #: crates/glint-views/src/components/settings/tools.rs

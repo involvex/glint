@@ -56,6 +56,8 @@ pub type Pixels = fn(u32, u32) -> Vec<u8>;
 pub struct File {
     /// What is in it. A folder has nothing.
     pub bytes: Option<Vec<u8>>,
+    /// How many bytes Windows says that it has, where that isn't how many there are here.
+    pub length: Option<u64>,
     /// How large the picture is that it is, if it is one.
     pub size: Option<(u32, u32)>,
     /// The pixels of that picture. Without them it is grey.
@@ -95,6 +97,15 @@ impl File {
         }
     }
 
+    /// The same, and Windows says that it has so many bytes: a test needn't hold those of a film.
+    #[must_use]
+    pub fn as_large_as(self, length: u64) -> Self {
+        Self {
+            length: Some(length),
+            ..self
+        }
+    }
+
     /// The same, changed at this time.
     #[must_use]
     pub fn changed_at(self, modified: u64) -> Self {
@@ -116,6 +127,14 @@ impl File {
     /// A folder.
     pub fn folder() -> Self {
         Self::default()
+    }
+
+    /// What looks like a folder and leads to another place.
+    pub fn link_to_folder() -> Self {
+        Self {
+            is_link: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -816,10 +835,12 @@ impl Files {
         } else {
             name_of(path)
         };
+        let held = file.bytes.as_ref().map_or(0, Vec::len);
+        let size = file.length.map_or_else(|| json!(held), |length| json!(length));
         Some(json!({
             "path": whole, "name": name, "isFolder": file.bytes.is_none(), "isLink": file.is_link,
             "isHidden": file.is_hidden, "isOnline": file.is_online,
-            "size": file.bytes.as_ref().map_or(0, Vec::len), "modified": file.modified.unwrap_or(MODIFIED),
+            "size": size, "modified": file.modified.unwrap_or(MODIFIED),
         }))
     }
 

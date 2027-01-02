@@ -3192,6 +3192,11 @@ msgstr "العناصر المخفية"
 msgid "Preview pane"
 msgstr "جزء المعاينة"
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr "طي الشريط الجانبي أو توسيعه"
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr "القفز: أحرف على كل ما يظهر، اكتبها للانتقال إليه"
@@ -3839,6 +3844,7 @@ msgstr "إضافة ما هو مثبّت في مستكشف الملفات"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr "تاريخ التعديل"
 
@@ -14033,6 +14039,7 @@ msgstr "أعمدة: المجلد الأعلى، وهذا المجلد، ومحت
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -17464,6 +17471,15 @@ msgstr "إظهار الخلفية"
 msgid "Next wallpaper"
 msgstr "الخلفية التالية"
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr "طي الشريط الجانبي"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr "توسيع الشريط الجانبي"
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -20152,6 +20168,20 @@ msgstr ""
 "وتبقى ظاهرة في تفاصيل المجلد التي تفتحها نقرة هناك"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr "إخفاء الأزرار في شريط الحالة"
+
+#. X-Ray, Rename, Zip and Copy paths are the words on those buttons.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"X-Ray for one selected file, and Rename, Zip and Copy paths for several. The "
+"right-click menu has them too"
+msgstr ""
+"«X-Ray» لملف واحد محدد، و«إعادة تسمية» و«ضغط» و«نسخ المسارات» لعدة ملفات. "
+"وهي موجودة في القائمة المختصرة أيضًا"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "مساحة أكبر للملفات"
 
@@ -20186,6 +20216,10 @@ msgstr "في شريط الحالة"
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
 msgstr "شريط الحالة"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
+msgstr "تاريخ الإنشاء"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "System"
@@ -20668,16 +20702,6 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Double-click an empty part to go up"
-msgstr "النقر المزدوج على مكان فارغ للانتقال إلى الأعلى"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. {0} does the same"
-msgstr "بجانب الملفات، في القائمة والشبكة. ويفعل {0} الشيء نفسه"
-
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "A folder's README above the list"
 msgstr "ملف README للمجلد فوق القائمة"
 
@@ -20688,6 +20712,31 @@ msgstr "ملف README.md الخاص به، مطويًا إلى عنوانه حت
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The list"
 msgstr "القائمة"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Double-click an empty part to go up"
+msgstr "النقر المزدوج على مكان فارغ للانتقال إلى الأعلى"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "بجانب الملفات، في القائمة والشبكة. ويفعل {0} الشيء نفسه"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open folders under dragged files"
+msgstr "فتح المجلدات تحت الملفات المسحوبة"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
+msgstr ""
+"إذا أبقيت الملفات المسحوبة فوق مجلد لنصف ثانية فإنه يُفتح، لتتمكن من إفلاتها "
+"في مجلد بداخله. أما علامات التبويب ومجلدات الشريط الجانبي وشريط العناوين "
+"فتُفتح في كل الأحوال"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -20883,6 +20932,7 @@ msgstr "إعادة التسمية"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr "توسيع الشريط الجانبي عند تمرير المؤشر فوقه"
 
@@ -23477,6 +23527,11 @@ msgstr "نزّله Glint"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
 msgstr "مثبّت على هذا الكمبيوتر"
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
+msgstr "النسخة الموجودة على هذا الكمبيوتر ينقصها {file}"
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Not installed"

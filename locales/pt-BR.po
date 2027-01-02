@@ -3069,6 +3069,11 @@ msgstr "Itens ocultos"
 msgid "Preview pane"
 msgstr "Painel de visualização"
 
+#. a collapsed sidebar is a strip of icons, and is as wide as before while the pointer is on it.
+#: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
+msgid "Collapse or expand the sidebar"
+msgstr "Recolher ou expandir a barra lateral"
+
 #: crates/glint-kit/src/actions.rs crates/glint-kit/src/shortcuts/commands.rs
 msgid "Hop: letters on everything in sight, type them to jump there"
 msgstr ""
@@ -3720,6 +3725,7 @@ msgstr "Adicionar os itens fixados no Explorador de Arquivos"
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/miniature/files.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "Date modified"
 msgstr "Data de modificação"
 
@@ -13877,6 +13883,7 @@ msgstr "Colunas: pasta acima, pasta atual e conteúdo da pasta em foco ({0})"
 
 #: crates/glint-views/src/components/command_bar/groups.rs
 #: crates/glint-views/src/components/command_bar/menus.rs
+#: crates/glint-views/src/components/disk_usage/view.rs
 #: crates/glint-views/src/components/menus/folder.rs
 #: crates/glint-views/src/components/palette/commands/groups.rs
 msgid "Back to the file list"
@@ -16936,6 +16943,15 @@ msgstr "Mostrar papel de parede"
 msgid "Next wallpaper"
 msgstr "Próximo papel de parede"
 
+#. it is a strip of icons then, and as wide as before while the pointer is on it.
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Collapse the sidebar"
+msgstr "Recolher a barra lateral"
+
+#: crates/glint-views/src/components/palette/commands/groups.rs
+msgid "Expand the sidebar"
+msgstr "Expandir a barra lateral"
+
 #: crates/glint-views/src/components/palette/commands/groups.rs
 #: crates/glint-views/src/components/sidebar/draw.rs
 #: crates/glint-views/src/dialogs/remote.rs
@@ -19285,6 +19301,20 @@ msgstr ""
 "continuam a mostrá-los"
 
 #: crates/glint-views/src/components/settings/appearance.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Hide the buttons in the status bar"
+msgstr "Ocultar os botões da barra de status"
+
+#. X-Ray, Rename, Zip and Copy paths are the words on those buttons.
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid ""
+"X-Ray for one selected file, and Rename, Zip and Copy paths for several. The "
+"right-click menu has them too"
+msgstr ""
+"“Raio X” para um arquivo selecionado, e “Renomear”, “Criar ZIP” e “Copiar "
+"caminhos” para vários. Eles também estão no menu do botão direito"
+
+#: crates/glint-views/src/components/settings/appearance.rs
 msgid "More room for the files"
 msgstr "Mais espaço para os arquivos"
 
@@ -19323,6 +19353,10 @@ msgstr "Na barra de status"
 #: crates/glint-views/src/components/status_bar/mod.rs
 msgid "Status bar"
 msgstr "Barra de status"
+
+#: crates/glint-views/src/components/settings/appearance.rs
+msgid "Date created"
+msgstr "Data de criação"
 
 #: crates/glint-views/src/components/settings/appearance.rs
 msgid "System"
@@ -19828,16 +19862,6 @@ msgstr ""
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
-msgid "Double-click an empty part to go up"
-msgstr "Clicar duas vezes em uma área vazia para subir um nível"
-
-#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
-#: crates/glint-views/src/components/settings/files.rs
-msgid "Beside the files, in the list and the grid. {0} does the same"
-msgstr "Ao lado dos arquivos, na lista e na grade. {0} faz o mesmo"
-
-#: crates/glint-views/src/components/settings/files.rs
-#: crates/glint-views/src/components/settings/pages.rs
 msgid "A folder's README above the list"
 msgstr "README da pasta acima da lista"
 
@@ -19848,6 +19872,31 @@ msgstr "Mostra apenas o título do README.md até você expandi-lo"
 #: crates/glint-views/src/components/settings/files.rs
 msgid "The list"
 msgstr "Lista"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Double-click an empty part to go up"
+msgstr "Clicar duas vezes em uma área vazia para subir um nível"
+
+#. {0}, {1}: the keys that do it (Ctrl+X), which Glint fills in
+#: crates/glint-views/src/components/settings/files.rs
+msgid "Beside the files, in the list and the grid. {0} does the same"
+msgstr "Ao lado dos arquivos, na lista e na grade. {0} faz o mesmo"
+
+#: crates/glint-views/src/components/settings/files.rs
+#: crates/glint-views/src/components/settings/pages.rs
+msgid "Open folders under dragged files"
+msgstr "Abrir pastas sob os arquivos arrastados"
+
+#: crates/glint-views/src/components/settings/files.rs
+msgid ""
+"Files held over a folder for half a second open it, so you can drop them "
+"further in. Tabs, and folders in the sidebar and the address bar, open "
+"either way"
+msgstr ""
+"Arquivos mantidos sobre uma pasta por meio segundo a abrem, para você "
+"soltá-los mais adentro. As guias e as pastas da barra lateral e da barra de "
+"endereços se abrem de qualquer forma"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
@@ -20044,6 +20093,7 @@ msgstr "Renomeação"
 
 #: crates/glint-views/src/components/settings/files.rs
 #: crates/glint-views/src/components/settings/pages.rs
+#: crates/glint-views/src/components/sidebar/interact.rs
 msgid "Expand the sidebar on hover"
 msgstr "Expandir a barra lateral ao passar o mouse"
 
@@ -22581,6 +22631,11 @@ msgstr "Baixado pelo Glint"
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Installed on this PC"
 msgstr "Instalado neste computador"
+
+#. under the name of a program in Settings → Tools, beside a button that installs it. The PC has that program, but not another one that Glint needs with it: an FFmpeg without ffprobe.exe, say.
+#: crates/glint-views/src/components/settings/tools.rs
+msgid "The one on this PC comes without {file}"
+msgstr "A versão deste computador vem sem {file}"
 
 #: crates/glint-views/src/components/settings/tools.rs
 msgid "Not installed"
